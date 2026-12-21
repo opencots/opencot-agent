@@ -2,6 +2,7 @@ import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { Core, chat } from './core.mjs'
+import { Identity } from './cloud.mjs'
 import { conversations } from './workspace.mjs'
 import { lockHome, load, version } from './profile.mjs'
 import { listen, status } from './ipc.mjs'
@@ -24,21 +25,24 @@ export async function serve(home, report, transport, host, system) {
   }
   // User-scoped DPAPI credentials stay untouched. The virtual account
   // registers its own transient endpoint using the protected service copy.
-  if (host && config.auth === 'stored') config = { ...config, auth: 'env', providerId: config.providerId + '-svc' }
+  if (host && config.auth === 'stored') config = { ...config, slot:undefined, auth: 'env', providerId: config.providerId + '-svc' }
   const source = host?.credentials ?? system?.secrets
   const key = config.auth === 'env' ? source?.key ?? process.env.OPENCOT_AGENT_API_KEY?.trim() : undefined
   const token = source?.token ?? process.env.OPENCOT_AGENT_TELEGRAM_TOKEN?.trim()
   delete process.env.OPENCOT_AGENT_TELEGRAM_TOKEN
   delete process.env.OPENCOT_AGENT_API_KEY
+  delete process.env.OPENCOT_AGENT_FALLBACK_API_KEY
   let core, timer, watchdog, closeIpc, telegram, tasks, shuttingDown = false
   let health, accepting = false, mutations = 0
   let state = 'starting', lastError, restarts = 0, failures = 0, since
   const busy = new Set()
+  const identity=new Identity(home,!!host)
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
     restarts, since, lastError, active: busy.size,
     workspace: config.workspace, model: config.model, auth: config.auth,
+    source:config.name, fallback:config.fallback, lastSelection:core?.lastSelection,
     telegram: telegram?.snapshot(),
     scheduler: tasks?.snapshot(),
   })
@@ -60,9 +64,9 @@ export async function serve(home, report, transport, host, system) {
   }
 
   async function launch() {
-    const child = core = new Core(home, config, crashed)
+    const child = core = new Core(home, config, crashed,!!host)
     try {
-      await child.bootstrap(key)
+      await child.bootstrap(key,host?.credentials.fallbackKey)
       if (shuttingDown || core !== child) throw new Error('Service stopped during startup.')
       state = 'ready'
       if (restarts) host?.event('kernel-ready')
@@ -80,6 +84,7 @@ export async function serve(home, report, transport, host, system) {
   async function shutdown() {
     if (shuttingDown) return
     shuttingDown = true
+    identity.close()
     state = 'stopping'
     clearTimeout(timer)
     clearInterval(watchdog)
@@ -105,6 +110,13 @@ export async function serve(home, report, transport, host, system) {
     if (!accepting) throw new Error('Service is starting.')
     if (method === 'status') return snapshot()
     if (method === 'health') return health.sample()
+    if (method==='account' && host && config.auth==='account') {
+      if (action==='wallet') {
+        if (state!=='ready'||!core) throw new Error('Service not ready.')
+        return core.balance(id)
+      }
+      return identity.command(action,id)
+    }
     if (method === 'update' || method === 'backup') {
       if (!ops || state !== 'ready') throw new Error('Maintenance unavailable.')
       return ops.command(method, action)
@@ -120,6 +132,7 @@ export async function serve(home, report, transport, host, system) {
     if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
     if (method === 'conversation') return conversations(core, action, session, busy)
+    if (method === 'wallet') return core.balance(id)
     if (method === 'task' || method === 'memory') {
       mutations++
       try {

@@ -2,20 +2,80 @@
 
 用 Web 控制台或命令行管理个人智能体。默认仅在本机访问，可选用 HTTPS 为自己的其他设备授权。它在后台运行 OpenCoT Rust 内核，支持本地多会话与 Telegram 主人私聊。你可以定时检查工作区、在手机上跟踪任务、审批新建文件，让智能体只在结果变化时主动通知你。Windows x64 可选安装系统服务，开机自动启动，注销后继续运行。无需 Electron 或 OpenCoT 桌面端。
 
-[下载 v0.8.0](https://github.com/opencots/opencot-agent/releases/tag/v0.8.0) · [桌面端三种模式](#桌面端三种模式) · [Web 管理控制台](#web-管理控制台) · [远程访问与操作审计](#远程访问与操作审计) · [自动升级](#自动升级) · [备份与恢复](#备份与恢复) · [健康监控](#健康监控) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
+[下载 v0.9.0](https://github.com/opencots/opencot-agent/releases/tag/v0.9.0) · [OpenCoT ID 与模型管理](#opencot-id-与模型管理) · [桌面端三种模式](#桌面端三种模式) · [Web 管理控制台](#web-管理控制台) · [远程访问与操作审计](#远程访问与操作审计) · [自动升级](#自动升级) · [备份与恢复](#备份与恢复) · [健康监控](#健康监控) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
 
 ## Windows x64 快速开始
 
 安装 **64 位 Node.js 22.16 或更高版本**，确认 `node -v` 和 `npm -v` 可用。在 PowerShell 中执行以下命令。安装包包含已编译的 Rust 内核，无需安装 Rust。
 
 ```powershell
-npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.8.0/opencot-agent-0.8.0-win32-x64.tgz
+npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.9.0/opencot-agent-0.9.0-win32-x64.tgz
 opencot-agent --version
 ```
 
-如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.8.0-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.8.0-win32-x64.tgz`。
+如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.9.0-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.9.0-win32-x64.tgz`。
 
-**升级到 v0.8.0** 时，普通实例先运行 `opencot-agent stop`。若旧版本已注册 Windows 服务，请在原用户的管理员终端先运行 `opencot-agent service uninstall`，再执行上面的 npm 安装命令，最后[重新安装服务](#安装和检查)。这会重建服务运行副本和凭据，原有配置、会话、任务和记忆保留，无需重新初始化。使用自定义数据目录时每一步都指定相同的 `--home`。
+**升级到 v0.9.0** 时，普通实例先运行 `opencot-agent stop`。若旧版本已注册 Windows 服务，请在原用户的管理员终端先运行 `opencot-agent service uninstall`，再执行上面的 npm 安装命令，最后[重新安装服务](#安装和检查)。这会重建服务运行副本和凭据，原有配置、会话、任务和记忆保留，无需重新初始化。使用自定义数据目录时每一步都指定相同的 `--home`。
+
+## OpenCoT ID 与模型管理
+
+在运行智能体的 Windows 电脑上执行 `opencot-agent web`，从左侧进入「账号与模型」。P7 桌面端的本机服务模式也使用同一页面。首次保存的模型会成为主模型。已配置的实例可继续使用原来的模型，升级后它的名称为 `default`。账号登录、授权设备、模型配置和钱包查询仅在本机提供，远程 HTTPS 控制台的管理角色也不能操作这些接口。
+
+| 来源 | 配置方式 | 用量和余额 |
+| --- | --- | --- |
+| 账户模型 | 登录 OpenCoT ID 后添加，选择账号可用的模型 ID | 使用该账号的账户余额 |
+| 独立 Token | 填入 `oct_` 开头的独立模型凭据，点击「读取 Token 可用模型」 | 每个 Token 单独计费 |
+| 自有服务商 BYOK | 输入兼容 OpenAI Chat Completions 的根地址、模型 ID 及服务商密钥，也可使用本机免密模型 | 在对应服务商查看 |
+
+### 登录与设备
+
+```powershell
+opencot-agent account login
+opencot-agent account status
+opencot-agent balance --account
+opencot-agent models add cloud --kind account --model MODEL_ID
+```
+
+在当前电脑的系统浏览器打开临时链接，两分钟内完成授权。CLI 等待授权完成，`--json` 模式先输出一行登录地址和流程编号，再输出一行登录结果。链接只用于本人本次登录，请勿转发或写入共享日志。桌面窗口若拦截了外部链接，可在对话框中复制地址。把 `MODEL_ID` 换成实际可用的模型 ID。
+
+- 账号登录使用 `id.opencot.ai` 的授权码和 PKCE、本机回环回调及 Windows 当前身份加密存储。内核校验身份后获取平台模型，授权过期时尝试刷新一次。撤销设备或会话后需要重新登录。每个账户模型配置固定关联一个账号，换账号不会把原配置的请求转交给新账号。
+- `opencot-agent account bind` 需要本人在本机系统窗口确认。`account status` 可查看设备编号，`account revoke DEVICE_ID` 撤销目标设备，`account logout` 清除本机登录并尝试注销云端会话。若出现 `pending: true`，请在账号中心核对远端会话。绑定与撤销不会改变 Telegram 主人或控制台设备角色。
+- 账号会话保存在实例内独立的 `runtime.agent-id.sqlite` 中。Windows 系统服务使用 `runtime.agent-service.sqlite`。业务快照不包含这两个登录库。还原配置不会恢复旧的登录状态，迁移到新机器需要重新授权。
+
+### 独立 Token 和 BYOK
+
+以下 Windows PowerShell 7 示例隐藏键盘输入。分别运行所需命令，替换模型名和第三方服务地址。添加或切换模型前先停止普通实例。若已注册 Windows 服务，按升级说明先卸载服务。切换主模型或备用模型前需解除已有 Telegram 绑定。
+
+```powershell
+Read-Host "OpenCoT Token" -MaskInput | opencot-agent models add studio --kind token --model MODEL_ID --key-stdin
+Read-Host "Provider key" -MaskInput | opencot-agent models add work --kind byok --base-url https://api.example.com/v1 --model MODEL_ID --key-stdin
+opencot-agent models add local --kind byok --base-url http://127.0.0.1:11434/v1 --model qwen2.5:7b --auth none
+opencot-agent models list
+opencot-agent models use studio
+opencot-agent start
+opencot-agent balance studio
+```
+
+- 可保留 24 组配置。名称仅含英文字母、数字、下划线及短横线，最长 40 位，`off` 为保留字。`models remove NAME` 移除未使用的配置及其专用密钥。已经生成的历史备份仍可能包含受保护的模型密钥，请妥善保管。
+- `--key-stdin` 在 Windows 上使用加密存储。使用 `--auth env` 时，启动前为当前模型设置 `OPENCOT_AGENT_API_KEY`。切换服务商时请同步替换环境变量。独立 Token 固定使用 `https://dev.opencot.ai/v1`，不能将它填给第三方服务。BYOK 直接连接自行配置的服务商。请勿使用账号登录凭据、控制台设备凭据或管理员凭据作为模型 Key。
+- `balance` 默认读取主模型，也可指定配置名称。`balance --account` 查询当前登录账号。结果包括可用模型、美元余额、累计消费、到期信息、每次调用的输入、缓存和输出 Token 数及费用，按平台实际响应展示。可在命令中加 `--before NEXT` 读取下一页，`NEXT` 来自上页的 `usage.next`。暂时取不到的数据留空。充值和发放额度仍由平台处理。
+
+### 可选备用模型
+
+仅当主模型使用平台账号或独立 Token 时，可以显式选择使用 Windows 加密存储或免密的 BYOK 作为备用。请先确认该服务商可信。切换时，消息、上下文、相关记忆和任务数据会发给备用服务商。可在停止实例后执行以下命令。
+
+```powershell
+opencot-agent models fallback local --confirm
+opencot-agent models fallback off
+```
+
+上面两行分别开启和关闭备用。开启后，每轮调用前检查平台钱包和模型列表。平台无法访问、可用余额为零或模型已下线时，改用备用模型。已发出的请求即使失败也不会自动重放。`status` 的 `lastSelection` 显示最近一次选择。切换主模型会清除备用配置。变更模型或备用配置可能使旧任务变为 `blocked`，请核对后重新建立计划。
+
+### Windows 服务使用账号模型
+
+先在交互用户下登录并选好账号模型，再安装 Windows 服务。服务启动后，在同一台机器上执行 `opencot-agent account login --service`，使用与主模型关联的账号授权。`account status --service`、`balance --account --service` 和 `account logout --service` 分别查询、查看账单及退出服务身份。服务使用自己的凭据，登录前平台模型不可用，明确配置的备用模型仍可工作。
+
+安装或刷新服务时，独立 Token 和 BYOK 主模型需通过 `OPENCOT_AGENT_API_KEY` 提供本次凭据。若备用模型使用加密存储，还需单独提供 `OPENCOT_AGENT_FALLBACK_API_KEY`。服务将凭据保护在专用运行目录中。命令执行后请清除终端中的临时变量。
 
 ## 桌面端三种模式
 
@@ -45,7 +105,7 @@ pnpm --dir apps/desktop build
 
 ### 连接本机服务
 
-1. 在本机安装完整的 v0.8.0 包。已有实例可运行 `opencot-agent start`。首次使用也可在桌面上直接连接空目录，按下方「Web 管理控制台」步骤配置并启动实例。
+1. 在本机安装完整的 v0.9.0 包。已有实例可运行 `opencot-agent start`。首次使用也可在桌面上直接连接空目录，按下方「Web 管理控制台」步骤配置并启动实例。
 2. 选择「本机服务模式」，填写与 CLI 的 `--home` 一致的绝对路径。默认使用 `OPENCOT_AGENT_HOME` 或 `~/.opencot-agent`。这里填写智能体数据目录，工作区路径另在实例配置中指定。
 3. 桌面端从 PATH 查找 Node.js 和全局安装的 CLI。自定义 npm 前缀可在启动桌面前设置 `OPENCOT_AGENT_CLI` 为受信任的 `opencot-agent/src/cli.mjs` 绝对路径。桌面端启动仅监听回环地址的临时控制台，以一次性链接登录，通过现有本机管道连接后台。窗口关闭或桌面进程退出后，管道断开，临时控制台随之退出。
 
@@ -65,7 +125,7 @@ opencot-agent web --remote --listen 192.168.1.10 --port 8443 --cert chain.pem --
 
 ## Web 管理控制台
 
-在本机终端执行以下命令。可从空目录开始，也可直接打开现有实例。**从 v0.7.0 或更早版本升级时要安装上面的完整包**，后台自动升级仅更新运行时与内核，不会添加全局命令或替换控制台。
+在本机终端执行以下命令。可从空目录开始，也可直接打开现有实例。**从 v0.8.0 或更早版本升级时要安装上面的完整包**，后台自动升级仅更新运行时与内核，不会添加全局命令或替换控制台。
 
 ```powershell
 opencot-agent web
@@ -78,6 +138,7 @@ opencot-agent web
 
 | 页面 | 能做什么 |
 | --- | --- |
+| 账号与模型 | 在本机登录 OpenCoT ID，管理独立 Token、BYOK、主备模型及余额 |
 | 运行概览 | 查看实例状态、运行时版本、内核与进程、工作区和最近 5 个任务。启动或停止普通后台和已注册的 Windows 服务 |
 | 智能对话 | 新建或续接命名会话，查看最近的消息，通过 Ctrl+Enter 发送 |
 | 长期记忆 | 查看最近 100 条工作区记忆，手动保存新笔记 |
@@ -450,7 +511,7 @@ opencot-agent stop
 
 默认工作区为数据目录下的 `workspace`。用 `--workspace` 指定可供模型阅读的文件夹，请只放愿意提交给当前模型服务的数据。工作区不能等于或包含数据目录。`init --force` 会替换设置并保留历史记录。如果不同项目或模型服务之间需要隔离历史，请分别使用不同的 `--home`。
 
-### P7 范围
+### P8 范围
 
 - CLI 和 Web 控制台通过 Windows 命名管道或 Unix 套接字连接后台进程。后台通过标准输入输出调用内核。Web 页面由单独运行的 `web` 命令提供。
 - 本地对话只提供只读文件工具。Telegram 私聊额外允许经主人逐次审批的新建文件。需要交互补充输入的轮次会取消。请在受信任的本机账户下运行，工具过滤不能替代操作系统隔离。
@@ -467,7 +528,7 @@ cd opencot-agent
 npm run build
 npm test
 npm pack
-npm install -g ./opencot-agent-0.8.0.tgz
+npm install -g ./opencot-agent-0.9.0.tgz
 ```
 
 测试使用临时数据目录、独立内核、本地模拟模型服务和模拟 Telegram Bot API，无需真实密钥。`npm test` 不注册 Windows 服务。HTTPS 测试使用 OpenSSL 在临时目录生成测试证书。缺少 OpenSSL 时对应测试会跳过，也可用 `OPENCOT_TEST_OPENSSL` 指定可执行文件。另可在管理员 PowerShell 中显式运行以下集成测试。它会在独立目录中创建、启动、故意终止并卸载临时测试服务，不会重启计算机或注销账户。

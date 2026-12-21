@@ -15,6 +15,13 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  init [--model NAME] [--base-url URL] [--workspace DIR] [--force]',
   '       [--auth env|none | --key-stdin (Windows)]',
   '  start [--foreground]      Start the background service',
+  '  account login|status|logout [--service]  OpenCoT ID (Windows)',
+  '  account bind | account revoke DEVICE',
+  '  models list | models use NAME | models remove NAME',
+  '  models add NAME --kind account|token|byok --model ID [--base-url URL]',
+  '       [--key-stdin | --auth env|none] [--workspace DIR]',
+  '  models fallback NAME --confirm | models fallback off',
+  '  balance [NAME | --account [--service]] [--before ID]  Models and usage',
   '  web [--port PORT]         Local web console. Keep this terminal open',
   '  web --remote --listen IP --cert CHAIN.pem --key KEY.pem [--hostname DNS] [--port 8443]',
   '      [--allow-workspace]   Allow owner devices to chat and access local notes',
@@ -55,12 +62,13 @@ const help = 'opencot-agent ' + version + '\n' + [
 
 const taskFlags = ['name', 'cron', 'at', 'every', 'tz', 'missed', 'notify', 'quiet', 'limit', 'watch', 'message']
 const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir',
-  'port', 'listen','cert','key','hostname','role','days','before', ...taskFlags]
+  'port', 'listen','cert','key','hostname','role','days','before','kind', ...taskFlags]
 const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm', 'remote', 'desktop', 'allow-workspace']
-const options = Object.fromEntries([...strings, ...switches].map(k => [k, {
+const options = Object.fromEntries([...strings, ...switches,'service','account'].map(k => [k, {
   type: strings.includes(k) ? 'string' : 'boolean',
 }]))
 const allowed = {
+  account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session'],
   telegram: ['owner', 'bot', 'approval-ttl'],
@@ -85,13 +93,17 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
   }
 
   const home = directory(flags.home)
+  if (['account','models','balance'].includes(cmd)) {
+    const {modelCLI}=await import('./models.mjs')
+    return console.log(JSON.stringify(await modelCLI(home,cmd,args,flags,input),null,flags.json?0:2))
+  }
   if (cmd === 'web') {
     if (args.length) {
       const { accessCommand } = await import('./web-access.mjs')

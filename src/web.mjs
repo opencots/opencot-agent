@@ -18,8 +18,10 @@ import { health, history } from './health.mjs'
 import { listBackups, verifyBackup } from './backup.mjs'
 import { localZone } from './time.mjs'
 import { checkSession } from './workspace.mjs'
+import { Models } from './models.mjs'
 
 const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
+  ['/models.js', ['models.js', 'text/javascript']],
   ['/theme.css', ['theme.css', 'text/css']]])
 const token = () => randomBytes(32).toString('hex')
 const valid = (expected, supplied) => expected && /^Bearer [a-f0-9]{64}$/.test(supplied) &&
@@ -108,8 +110,8 @@ async function overview(home) {
   return {
     version, platform: process.platform, zone: localZone(), home, defaultWorkspace: join(home, 'workspace'),
     config: config && { model: config.model, baseUrl: config.baseUrl, workspace: config.workspace, auth: config.auth,
-      bound: !!config.telegram, revision: revision(config) },
-    instance: { state, version: runtime, pid, kernelPid, service: service?.name, since,
+      source:config.name, fallback:config.fallback, bound: !!config.telegram, revision: revision(config) },
+    instance: { state, version: runtime, pid, kernelPid, service: service?.name, since,lastSelection:instance.lastSelection,
       memory: scheduler?.memory && { clock: scheduler.memory.clock, zone: scheduler.memory.zone, next: scheduler.memory.nextLocal } },
     now, samples, tasks: tasks.tasks,
   }
@@ -245,6 +247,7 @@ export async function openConsole(home, port, flags = {}) {
   const initial = await profile(home)
   const remote = await remoteOptions(flags, initial)
   const store = new AccessStore(home,!!initial)
+  const models = remote?null:new Models(home)
   const options = { requestTimeout:15000, headersTimeout:10000, maxHeaderSize:16384 }
   const server = remote ? createSecureServer({...options,...remote.tls}) : createServer(options)
   server.maxConnections=128
@@ -318,6 +321,7 @@ export async function openConsole(home, port, flags = {}) {
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
       const read=['overview','instance','policies','verify','devices','audit','task.show','task.history',
+        'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'conversation.list','conversation.history','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
       // or an unrelated task while waiting for a model response.
@@ -337,8 +341,11 @@ export async function openConsole(home, port, flags = {}) {
           if (remote) {
             sessions.lookup(req,true)
             sessions.setCookie(res,'',0)
-          } else session=null
+          } else {session=null; models.close()}
           result={ok:true}
+        } else if (route==='cloud'||route==='models') {
+          requireInput(!remote && models,'仅限本机管理。',403)
+          result=route==='cloud'?await models.account(body):await models.command(body)
         } else {
           result=await dispatch(home,route,body,initial,store,{source,role,actor,expires:ctx.expires,...(workspace?{workspace:true}:{})})
           if (remote && workspace && ['conversation','notes'].includes(route)) {
@@ -366,6 +373,7 @@ export async function openConsole(home, port, flags = {}) {
   if (remote) sessions=new RemoteSessions(store,actual)
   return { url:origin.href+(remote?'':'#'+login), close() {
     session=login=null
+    models?.close()
     sessions?.sessions.clear()
     server.close()
     server.closeAllConnections()

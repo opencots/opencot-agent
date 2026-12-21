@@ -20,11 +20,13 @@ const allowed = {
     'update.enable','update.disable','update.check','task.show','task.history',
     'task.run','task.pause','task.resume','task.add','task.edit','task.cancel'],
 }
-const operations = new Set([...allowed.owner, 'login','configure','devices','grant','revoke'])
+const operations = new Set([...allowed.owner, 'login','configure','devices','grant','revoke',
+  'cloud.login','cloud.status','cloud.logout','cloud.poll','cloud.cancel','cloud.bind','cloud.revoke','cloud.wallet',
+  'models.list','models.add','models.use','models.fallback','models.remove','models.discover','models.wallet'])
 export const permitted = (role, op) => roles.includes(role) && allowed[role].includes(op)
 
 export function operation(route, body) {
-  const key = ['power','backup','task','update','conversation','notes'].includes(route) ?
+  const key = ['power','backup','task','update','conversation','notes','cloud','models'].includes(route) ?
     route + '.' + (typeof body.action === 'string' ? body.action : '') : route
   return operations.has(key) ? key : 'unknown'
 }
@@ -46,7 +48,7 @@ export class AccessStore {
     if (!initialized) {
       mkdirSync(home, { recursive:true, mode:0o700 })
       const known = ['workspace','instance.lock.sqlite','instance.lock.sqlite-journal',
-        'web-access.sqlite','web-access.sqlite-journal','.initializing.json']
+        'web-access.sqlite','web-access.sqlite-journal','.initializing.json','runtime.agent-id.sqlite','runtime.agent-id.sqlite-journal']
       if (readdirSync(home).some(name => !known.includes(name))) throw new Error('Use a dedicated --home directory.')
     }
     this.path = join(home, 'web-access.sqlite')

@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MIT
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { createInterface } from 'node:readline'
+import { join } from 'node:path'
+import { binary, checkKey, sourceKind } from './profile.mjs'
+
+const id = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
+const clean = value => typeof value==='string'?value.replace(/[\x00-\x1f\x7f]/g,'').slice(0,128):''
+const unavailable = () => new Error('OpenCoT ID 或钱包暂不可用，请检查连接、授权、凭据和 Windows 用户身份。')
+export function loginAddress(raw) {
+  const url=URL.parse(raw)
+  const p=url?.searchParams
+  if (!url || url.origin!=='https://id.opencot.ai' || url.pathname!=='/realms/opencot-dev/protocol/openid-connect/auth' ||
+      url.username || url.password || url.hash || p.get('client_id')!=='opencot-desktop' ||
+      p.get('response_type')!=='code' || p.get('code_challenge_method')!=='S256' ||
+      !['nonce','state','code_challenge'].every(k=>/^[a-zA-Z0-9_-]{32,128}$/.test(p.get(k)||'')) ||
+      !/^http:\/\/127\.0\.0\.1:\d{1,5}\/callback$/.test(p.get('redirect_uri')||'')) throw unavailable()
+  return url.href
+}
+
+function accountView(data) {
+  if (data.signedIn===false) return {signedIn:false,expired:!!data.expired,pending:!!data.pending}
+  if (!data.signedIn || !id(data.accountId)) throw unavailable()
+  return {signedIn:true,accountId:data.accountId,displayName:clean(data.displayName),canBind:!!data.canBind,
+    current:id(data.current)?data.current:null,devices:(data.devices||[]).filter(d=>id(d.deviceId)).map(d=>({
+      id:d.deviceId,name:clean(d.deviceName),status:clean(d.status),
+    })),models:data.accountModels,balance:data.accountBalance}
+}
+
+// The native process owns the loopback receiver, PKCE, token validation,
+// credential encryption, rotation and fixed-origin wallet requests.
+function invoke(home, service, args, input, onURL, signal) {
+  const env={OPENCOT_CLOUD_LOGIN:service?'agent-service':'agent',OPENCOT_RUNTIME_DB:join(home,'runtime.sqlite'),OPENCOT_HOME:home}
+  for (const k of ['PATH','SystemRoot','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','ProgramData']) {
+    if (process.env[k]) env[k]=process.env[k]
+  }
+  return new Promise((resolve,reject)=>{
+    const child=spawn(binary,['--cloud',...args],{cwd:home,env,windowsHide:true,stdio:['pipe','pipe','ignore'],
+      signal,timeout:onURL?210000:60000})
+    let result, sent=false
+    child.on('error',()=>reject(unavailable()))
+    child.stdin.on('error',()=>{})
+    child.stdin.end(input || '')
+    const lines=createInterface({input:child.stdout})
+    lines.on('line',line=>{
+      try {
+        if (line.length>256*1024 || result) throw unavailable()
+        const value=JSON.parse(line)
+        if (value.loginUrl && onURL && !sent) {
+          sent=true
+          onURL(loginAddress(value.loginUrl))
+        } else result=value
+      } catch { child.kill();reject(unavailable()) }
+    })
+    child.once('close',code=>{
+      if (code!==0 || !result || result.error || (onURL && !sent)) return reject(unavailable())
+      resolve(result)
+    })
+  })
+}
+
+export function wallet(home,source,{before,service=false,key}={}) {
+  const kind=sourceKind(source)
+  if (kind==='byok') throw new Error('BYOK 由所选服务商计费，请在服务商处查看余额。')
+  if (before!=null && (typeof before!=='string'||!/^[\w.:-]{1,160}$/.test(before))) throw new Error('无效的账单游标。')
+  const stored=source.auth==='stored' && !service
+  const slot=kind==='account'?source.accountId:stored?source.providerId:'-'
+  if (slot==='-') checkKey(source,key)
+  return invoke(home,service,['wallet',kind,slot,...(before?[before]:[])],slot==='-'?key:undefined)
+}
+
+export class Identity {
+  constructor(home, service=false, runner=invoke) {
+    this.home=home
+    this.service=service
+    this.run=runner
+  }
+  close() {
+    this.flow?.controller.abort()
+    this.flow=null
+  }
+  async command(action,target) {
+    if (action==='poll') {
+      const flow=this.flow
+      if (!flow || flow.id!==target) throw new Error('登录请求已失效，请重试。')
+      if (!flow.done) return {waiting:true}
+      this.flow=null
+      if (!flow.result) throw unavailable()
+      return flow.result
+    }
+    if (action==='cancel') {
+      if (!target || this.flow?.id===target) this.close()
+      return {cancelled:true}
+    }
+    if (!['login','logout','status','bind','revoke'].includes(action)) throw new Error('Unknown account action.')
+    if (action==='revoke' && !id(target)) throw new Error('Invalid device ID.')
+    if (action==='logout') this.close()
+    if (this.flow && !this.flow.done && action!=='status') throw new Error('正在等待浏览器授权。')
+    if (action==='login') {
+      if (process.platform!=='win32') throw new Error('OpenCoT ID login requires Windows credential storage.')
+      const flow=this.flow={id:randomUUID(),controller:new AbortController()}
+      return new Promise((resolve,reject)=>{
+        const ready=url=>resolve({loginUrl:url,id:flow.id})
+        this.run(this.home,this.service,['login'],null,ready,flow.controller.signal)
+          .then(data=>{flow.result=accountView(data)})
+          .catch(()=>reject(unavailable()))
+          .finally(()=>{flow.done=true})
+      })
+    }
+    if (action==='bind' && this.service) throw new Error('绑定设备需要本机交互式确认。')
+    const args=action==='revoke'?[action,target]:[action]
+    return accountView(await this.run(this.home,this.service,args))
+  }
+}

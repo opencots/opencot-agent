@@ -1,5 +1,5 @@
 import { setTimeout as wait } from 'node:timers/promises'
-import { answer, prepareSession } from './core.mjs'
+import { answer, prepareSession, selectModel } from './core.mjs'
 import { mailbox } from './mailbox.mjs'
 import { botApi, DeliveryError } from './bot-api.mjs'
 import { recall } from './memory.mjs'
@@ -143,7 +143,7 @@ export async function openTelegram(home, binding, token, current, transport, tas
     if (row.state === 'queued') {
       if (!verified) return
       await prepareSession(core, row.session, true)
-      const { model, providerId } = core.config
+      const { model, providerId } = await selectModel(core)
       const injectedContext = await recall(core, source(row).message.text, true)
       const start = await core.call('telegram.start', { ...source(row), model, providerId, injectedContext })
       if (start.id !== row.run || start.sessionId !== row.session) throw new Error('Run mismatch.')

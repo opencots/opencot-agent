@@ -36,27 +36,76 @@ export async function lockHome(home, recover = false) {
   }
 }
 
-export function validate(config) {
-  const tg = config?.telegram
-  if (tg && (!/^[a-f0-9]{32}$/.test(tg.id) || ![tg.botId, tg.ownerId, tg.since, tg.ttl].every(
-    n => Number.isSafeInteger(n) && n > 0) || tg.ttl < 5 || tg.ttl > 300)) throw new Error('Invalid Telegram binding.')
-  if (config?.product !== 'opencot-agent') throw new Error('Not an opencot-agent profile.')
-  if (typeof config.workspace !== 'string' || !isAbsolute(config.workspace)) throw new Error('Invalid workspace path.')
-  if (config.version !== 1 || typeof config.model !== 'string' ||
-      !config.model.trim() || /[\x00-\x1f]/.test(config.model) || config.model.length > 256) {
-    throw new Error('Invalid profile version or model.')
+export const platformURL='https://dev.opencot.ai/v1'
+export const sourceKind = src=>src.auth==='account'?'account':src.baseUrl===platformURL?'token':'byok'
+
+export function checkKey(src,key) {
+  if (typeof key!=='string'||!key.trim()||/[\r\n\0]/.test(key)||key.length>16384) throw new Error('Set OPENCOT_AGENT_API_KEY or enter one API key.')
+  if (sourceKind(src)==='account' || (sourceKind(src)==='token'?!/^oct_[!-~]+$/.test(key):key.trim().startsWith('oct_'))) {
+    throw new Error('OpenCoT 独立 Token 仅可用于 https://dev.opencot.ai/v1，该地址不接受第三方密钥。')
   }
-  const url = new URL(config.baseUrl)
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+}
+
+export function validateSource(config) {
+  if (!config || typeof config.model!=='string' || !config.model.trim() || /[\x00-\x1f]/.test(config.model) ||
+      config.model.length>256 || config.model.startsWith('opencot-account-')) throw new Error('Invalid model.')
+  const url=new URL(config.baseUrl)
+  const loopback=['localhost','127.0.0.1','[::1]'].includes(url.hostname)
   if (url.username || url.password || url.search || url.hash ||
-      (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:'))) {
+      (url.protocol!=='https:' && !(loopback && url.protocol==='http:'))) {
     throw new Error('Use an HTTPS base URL without secrets or query parameters. HTTP is allowed on localhost.')
   }
-  if (!['stored', 'env', 'none'].includes(config.auth)) throw new Error('Use --auth env or --auth none.')
-  if (config.auth === 'stored' && process.platform !== 'win32') throw new Error('Use --auth env on this platform.')
-  const baseUrl = url.href.replace(/\/+$/, '')
-  const id = createHash('sha256').update(JSON.stringify([baseUrl, config.model, config.auth])).digest('hex').slice(0, 24)
-  return { ...config, baseUrl, providerId: 'agent-' + id }
+  if (!['stored','env','none','account'].includes(config.auth)) throw new Error('Invalid authentication mode.')
+  if (['account','stored'].includes(config.auth) && process.platform!=='win32') throw new Error('Use --auth env on this platform.')
+  const baseUrl=url.href.replace(/\/+$/,'')
+  const source={name:config.name??'default',baseUrl,model:config.model,auth:config.auth}
+  if (typeof source.name!=='string'||!/^[A-Za-z0-9_-]{1,40}$/.test(source.name)||source.name==='off') throw new Error('模型配置名称需为 1 至 40 个英文字母、数字、短横线或下划线。')
+  const parts=[baseUrl,source.model,source.auth]
+  if (url.hostname.replace(/\.$/,'')==='dev.opencot.ai' || source.auth==='account') {
+    if (baseUrl!==platformURL || source.auth==='none'||!/^[a-zA-Z0-9_.:/-]{1,128}$/.test(source.model)) throw new Error('Invalid OpenCoT endpoint, authentication or model.')
+    if (source.auth==='account') {
+      if (typeof config.accountId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(config.accountId)) throw new Error('Sign in to OpenCoT ID first.')
+      source.accountId=config.accountId
+      parts.push(config.accountId)
+    }
+  }
+  if (config.slot!==undefined) {
+    if (!/^[a-f0-9]{32}$/.test(config.slot)||source.auth!=='stored') throw new Error('Invalid credential slot.')
+    source.slot=config.slot
+    parts.push(config.slot)
+  }
+  const hash=createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0,24)
+  return {...source,providerId:'agent-'+hash}
+}
+
+export function allSources(config) {
+  const entries=[config,...(config.catalog||[])].map(validateSource)
+  if (entries.length>24 || entries.length!==new Set(entries.map(s=>s.name)).size) throw new Error('Duplicate or too many model profiles.')
+  return entries
+}
+
+export function fallbackSource(config) {
+  if (!config.fallback) return
+  const backup=allSources(config).slice(1).find(s=>s.name===config.fallback)
+  if (!backup || sourceKind(config)==='byok' || sourceKind(backup)!=='byok' || backup.auth==='env') {
+    throw new Error('备用模型需使用已保存的 BYOK 密钥或本地免密模型，主模型需使用平台账号或独立 Token。')
+  }
+  return backup
+}
+
+export const routeId=config=>config.fallback?config.providerId+'+'+fallbackSource(config).providerId:config.providerId
+
+export function validate(config) {
+  const tg=config?.telegram
+  if (tg && (!/^[a-f0-9]{32}$/.test(tg.id) || ![tg.botId,tg.ownerId,tg.since,tg.ttl].every(
+    n=>Number.isSafeInteger(n)&&n>0) || tg.ttl<5 || tg.ttl>300)) throw new Error('Invalid Telegram binding.')
+  if (config?.product!=='opencot-agent') throw new Error('Not an opencot-agent profile.')
+  if (typeof config.workspace!=='string'||!isAbsolute(config.workspace)) throw new Error('Invalid workspace path.')
+  if (config.version!==1) throw new Error('Invalid profile version or model.')
+  const [active,...catalog]=allSources(config)
+  const result={...config,...active,catalog}
+  fallbackSource(result)
+  return result
 }
 
 async function checkWorkspace(home, workspace) {
@@ -106,7 +155,7 @@ export async function configureTelegram(home, action, flags) {
 }
 
 export function revision(config) {
-  return createHash('sha256').update(JSON.stringify([config.providerId, config.workspace, config.telegram])).digest('hex')
+  return createHash('sha256').update(JSON.stringify([routeId(config), config.workspace, config.telegram])).digest('hex')
 }
 
 export async function initialize(home, flags, storeKey, expected) {
@@ -120,7 +169,7 @@ export async function initialize(home, flags, storeKey, expected) {
       const current = JSON.parse(await readFile(join(home, name), 'utf8'))
       if (current.product !== 'opencot-agent') throw new Error('Not an opencot-agent profile.')
     } else if (contents.some(f => !['workspace', 'instance.lock.sqlite', 'instance.lock.sqlite-journal',
-      'web-access.sqlite', 'web-access.sqlite-journal'].includes(f))) {
+      'web-access.sqlite', 'web-access.sqlite-journal', 'runtime.agent-id.sqlite', 'runtime.agent-id.sqlite-journal'].includes(f))) {
       throw new Error('Select a dedicated, empty --home directory.')
     }
     return existing
@@ -135,17 +184,19 @@ export async function initialize(home, flags, storeKey, expected) {
     if (existing && JSON.parse(await readFile(join(home, 'config.json'), 'utf8')).telegram) {
       throw new Error('Unbind Telegram before replacing the workspace or provider.')
     }
+    const previous=existing?await load(home):null
     const url = flags['base-url'] || 'http://127.0.0.1:11434/v1'
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname)
     const auth = flags['key-stdin'] ? 'stored' : (flags.auth || (local ? 'none' : 'env'))
     const config = validate({
       product: 'opencot-agent', version: 1, baseUrl: url, model: flags.model || 'qwen2.5:7b', auth,
+      ...(flags.source??{name:previous?.name}),catalog:previous?.catalog||[],
       workspace: resolve(flags.workspace || join(home, 'workspace')),
     })
     await mkdir(config.workspace, { recursive: true, mode: 0o700 })
     config.workspace = await checkWorkspace(home, config.workspace)
     const marker = join(home, '.initializing.json')
-    if (auth === 'stored') {
+    if (config.auth === 'stored') {
       // Kernel bootstrap can create its databases even if the key is rejected.
       if (!existing) await save(marker, { product: config.product })
       await storeKey(config)

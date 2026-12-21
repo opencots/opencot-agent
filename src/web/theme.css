@@ -274,3 +274,16 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 .stream .mine p { background:#ddf6ee }
 .stream .blank { margin:auto }
 #compose .panel-top { margin-top:10px }
+.model-pair .panel { display:flex; flex-direction:column; align-items:stretch; gap:10px; min-width:0 }
+.model-pair .row { margin-top:auto; padding-top:6px; flex-wrap:wrap }
+.model-number { color:var(--ink); font-size:clamp(18px,2vw,24px); font-weight:600; overflow-wrap:anywhere }
+.model-pair .panel:first-child { background:linear-gradient(115deg,#f6fffc,#e1f6f0); border-color:#c2e3d9 }
+.model-pair .panel:first-child .model-number { color:#086655 }
+.model-item { display:flex; flex-wrap:wrap; gap:14px; align-items:center; justify-content:space-between; border-top:1px solid var(--line); padding:17px 22px }
+.model-item small,.wallet small { display:block; color:var(--muted); overflow-wrap:anywhere; margin-top:4px }
+.model-item .badge { margin-left:10px }
+.model-item .row { flex-wrap:wrap }
+#sign-url { margin-top:12px; height:80px }
+.wallet h3 { margin:20px 0 12px }
+.wallet th,.wallet td { padding:10px 8px }
+@media (max-width:800px){ .model-pair { grid-template-columns:minmax(0,1fr) } }

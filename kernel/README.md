@@ -6,6 +6,8 @@ The standalone export replaces example names and paths in three test fixtures wi
 
 Version 0.3 reuses the existing five-field cron parser and the host run store through private stdio methods in `runtime/scheduled.rs`. The supervisor handles wall time, durable dispatch and delivery. Scheduled turns are restricted to workspace reads in the tool adapter. Standalone daily and manual memory maintenance preserve archives and leave approximate matches for review.
 
+Version 0.9 adapts `opencot-host-core/src/cloud.rs` for separate interactive and Windows service identities, single-use browser callbacks and fixed-origin account and Token wallet reads. Account authorization and refresh credentials remain in the native host. These changes use the existing dependency lockfile.
+
 ## Rebuild and replace the executable
 
 Windows service mode uses a private copy of the runtime. Run `opencot-agent service uninstall` before replacing it in the package, then `opencot-agent service install` with the required credentials. Disable automatic updates for a custom kernel. If `update status` shows a running version different from the launcher, use a fresh profile to test the rebuilt package without a cached update.

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
+import { createPanel } from './models.js'
 const $ = selector => document.querySelector(selector)
 const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 const icons = {
   conversation:'M4 4h16v13H9l-5 4zM8 9h8m-8 4h5',
   notes:'M5 3h14v13l-5 5H5zM14 21v-5h5M9 8h6m-6 4h4',
+  models:'M12 3a4 4 0 1 0 0 8 4 4 0 1 0 0-8M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2',
   overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   tasks: 'M5 4h14q2 0 2 2v13q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM7 2v4m10-4v4M3 9h18m-13 6 2.5 2.5L16 12',
   health: 'M2 12h5l3-9 4 18 3-9h5',
@@ -33,7 +35,7 @@ function icon(name, size = 18) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${icons[name]}"/></svg>`
 }
 icons.security=icons.shield
-const pages = { overview: '运行概览', conversation:'智能对话', notes:'长期记忆', tasks: '任务管理', health: '健康监控', maintenance: '备份与升级', settings: '实例配置', security:'访问与审计' }
+const pages = { overview: '运行概览', conversation:'智能对话', notes:'长期记忆', tasks: '任务管理', health: '健康监控', maintenance: '备份与升级', models:'账号与模型', settings: '实例配置', security:'访问与审计' }
 const labels = { valid:'有效', revoked:'已撤销', expired:'已过期', success:'成功', denied:'已拒绝', started:'待确认', ready: '运行中', stopped: '已停止', recovering: '恢复中', updating: '升级中', stopping: '停止中',
   healthy: '健康', degraded: '需关注', down: '不可用', active: '已启用', paused: '已暂停', finished: '已结束',
   queued: '排队中', running: '执行中', completed: '执行成功', failed: '失败', skipped: '已跳过', interrupted: '已中断',
@@ -74,6 +76,9 @@ const dialogs = $('#dialog')
 const roleLabels = {viewer:'只读', operator:'任务操作', owner:'管理'}
 const sourceLabels = {cli:'命令行',local:'本机',https:'HTTPS'}
 const events = {
+  'cloud.wallet':'账户用量','cloud.status':'查看账号','cloud.login':'发起登录','cloud.logout':'退出账号','cloud.cancel':'取消授权','cloud.poll':'授权结果',
+  'cloud.bind':'绑定账号设备','cloud.revoke':'撤销账号设备','models.list':'查看模型配置','models.add':'添加模型',
+  'models.use':'切换模型','models.fallback':'更改备用模型','models.remove':'移除模型','models.discover':'读取平台模型','models.wallet':'查看用量',
   'conversation.list':'列出会话','conversation.history':'查看对话','conversation.send':'发送消息',
   'notes.list':'查看记忆','notes.add':'新增记忆',
   login:'登录',logout:'退出',grant:'签发设备',revoke:'撤销设备',devices:'查看设备',audit:'查看审计',
@@ -89,7 +94,7 @@ const owner=()=>data.access.role==='owner'
 const viewer=()=>data.access.role==='viewer'
 let devices=[], audit=[], before, auditStack=[], selectedOutcome=''
 const dateTime=value=>value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '—'
-const visiblePage=key=>workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
+const visiblePage=key=>key==='models'?!remote&&owner():workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
 function signIn() {
   $('#main').innerHTML=`<div class="login"><section>
     <div class="login-brand"><span>${icon('shield',26)}</span> OpenCoT Agent</div>
@@ -191,6 +196,7 @@ const errors = [
 const explain = error => errors.find(([regex]) => regex.test(error.message))?.[1] || error.message
 
 function disconnected() {
+  modelPanel.reset()
   clearInterval(timer)
   drafts.clear()
   workspaceEpoch++
@@ -216,7 +222,7 @@ function disconnected() {
 async function api(path, body = {}, bearer = session) {
   const response = await fetch('/api/' + path, { method: 'POST', headers: {
     ...(!remote?{Authorization:'Bearer '+bearer}:{}), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(path==='conversation' && body.action==='send' ? 365000 : path === 'update' || path === 'backup' ? 180000 : 60000) })
+    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(['cloud','models'].includes(path)?90000:path==='conversation' && body.action==='send' ? 365000 : path === 'update' || path === 'backup' ? 180000 : 60000) })
   if (response.status === 401 && path!=='login') disconnected()
   const result = await response.json()
   if (!response.ok) throw new Error(result.error)
@@ -371,17 +377,20 @@ const field = (label, name, value, attrs = '', hint = '') =>
 const select = (label,name,value,opts) =>
   `<label>${label}<select name="${name}">${Object.entries(opts).map(([v,k])=>`<option value="${v}" ${v===value?'selected':''}>${k}</option>`).join('')}</select></label>`
 const save = title => `<button type="submit" class="btn primary">${icon('check',16)}${title}</button>`
+const modelPanel=createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blank,heading,power,open,
+  confirmAction,notify,showError,stamp,refresh:()=>sync(true),active:()=>!!session,dialog:dialogs})
 function settings() {
   const {config:c,instance:n}=data
   const auth = { none:'无需密钥',env:'环境变量' }
   if (data.platform==='win32') auth.stored='Windows 加密存储'
+  if(c?.auth==='account') auth.account='OpenCoT ID'
   const stop = n.state !== 'stopped'
-  const reason = remote?'模型、工作区和认证方式仅可在本机控制台修改。':c?.bound?'请先在终端解除 Telegram 绑定。': service?.installed?'请先在终端卸载此实例的 Windows 服务，再更改模型配置。':
+  const reason = remote?'模型、工作区和认证方式仅可在本机控制台修改。':c?.auth==='account'?'请在「账号与模型」中管理账号模型。':c?.bound?'请先在终端解除 Telegram 绑定。': service?.installed?'请先在终端卸载此实例的 Windows 服务，再更改模型配置。':
     stop?'请先停止实例，再更改模型或工作区。':''
   const memory=n.memory
   return heading(c?'实例配置':'设置第一个实例',c?'管理模型连接、工作区与记忆维护时间。':'填写兼容 OpenAI 的模型服务信息，保存后启动智能体。',c?power():'',c?badge(n.state):'')+
     `<div class="split forms"><section class="panel">
-    <h2>模型与工作区</h2>
+    <div class="panel-top"><h2>模型与工作区</h2>${!remote?'<button class="btn text" data-page="models">管理账号与模型 →</button>':''}</div>
     ${reason?`<div class="note">${icon('shield')}${reason}</div>`:''}
     <form id="config" data-revision="${esc(c?.revision)}"><fieldset ${reason?'disabled':''}>
       ${field('模型服务地址','baseUrl',c?.baseUrl??'http://127.0.0.1:11434/v1','type="url" required maxlength="2048"','本机服务支持 HTTP，远程地址需要 HTTPS。')}
@@ -595,7 +604,7 @@ function render() {
     void loadWorkspace()
     return
   }
-  $('#main').innerHTML = ({overview, tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
+  $('#main').innerHTML = ({overview,models:()=>modelPanel.page(data,service), tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
   fitChart()
 }
 function fitChart() {
@@ -626,6 +635,7 @@ async function sync(force=false) {
       service=latest.access.role==='owner'&&latest.config?await api('instance').catch(()=>null):null
     }
     if (prev && latest.access.actor!==prev.access.actor) { disconnected(); location.reload(); return }
+    if (page==='models' && (force || prev?.instance.state!==latest.instance.state)) await modelPanel.load(latest.instance)
     if (page==='security' && force) await loadSecurity()
     if (page==='maintenance') policy=latest.instance.state==='ready'?await api('policies').catch(()=>null):null
     if (!session) return
@@ -639,7 +649,7 @@ async function sync(force=false) {
     bar()
     if (force || prev.instance.state!==data.instance.state || !$('#main').children.length) render()
     else if (page==='tasks') table()
-    else if (!workspacePage(page) && page!=='security' && page!=='settings' && !document.activeElement?.matches('#range:focus')) render()
+    else if (!workspacePage(page) && page!=='models' && page!=='security' && page!=='settings' && !document.activeElement?.matches('#range:focus')) render()
   })().catch(e=>{
     if (!session) return
     $('#notice').hidden=false
@@ -685,6 +695,7 @@ document.addEventListener('submit', e=>{
       if (page==='conversation') { void compose(d.text); return }
       return compose(d.text)
     }
+    if (form.id==='model-add') return modelPanel.submit(d)
     if (form.id==='grant') return issue(d)
     if (form.id==='task') {
       const payload=taskInput(form,d)
@@ -704,6 +715,7 @@ document.addEventListener('input',e=>{
 })
 document.addEventListener('change',e=>{
   const el=e.target
+  if (['storage','sourceType'].includes(el.name)) modelPanel.fields(el.name==='sourceType')
   if (el.name==='role') explainRole()
   if (el.id==='outcome') { selectedOutcome=el.value; $('#audit-table').innerHTML=auditTable() }
   if (el.id==='filter') { filter=el.value; table() }
@@ -723,13 +735,14 @@ async function click(action,id,target) {
   if (target) {
     if (!visiblePage(target)) return
     if (target==='security') { before=undefined; auditStack=[]; selectedOutcome='' }
-    if (['maintenance','settings','security'].includes(target)) {
+    if (['models','maintenance','settings','security'].includes(target)) {
       page=target
       await sync(true)
     }
     if (session) go(target)
     return
   }
+  if (action?.startsWith('m-') && !remote && page==='models') return modelPanel.click(action,id,data)
   if (action==='grant') deviceForm()
   if (action==='copy') {
     await navigator.clipboard.writeText($('.secret textarea').value)
@@ -781,7 +794,7 @@ document.addEventListener('click',e=>{
 dialogs.addEventListener('cancel',e=>{ if (locked) e.preventDefault() })
 window.addEventListener('resize',fitChart)
 dialogs.addEventListener('close',()=>{
-  if (!dialogs.open) { dialogs.replaceChildren(); modal=taskDetail=undefined }
+  if (!dialogs.open) { modelPanel.cancel(); dialogs.replaceChildren(); modal=taskDetail=undefined }
 })
 async function loginRemote(form,credential) {
   const button=form.querySelector('button')

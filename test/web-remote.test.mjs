@@ -216,6 +216,8 @@ test('desktop: explicit workspace access, same CLI state, owner checks and redac
     await post('notes',{action:'list'},403,cookie)
   }
   const cookie=await login(admin.credential)
+  for (const action of ['login','status','logout','revoke','bind','poll','cancel','wallet']) await post('cloud',{action},403,cookie)
+  for (const action of ['list','add','wallet','use','remove','fallback','discover']) await post('models',{action},403,cookie)
   const use=async (action,body={},code=200)=>(await post('conversation',{action,...body},code,cookie)).data
   assert.equal((await post('overview',{},200,cookie)).data.access.workspace,true)
   await use('history',{session:'probe-1'},400)

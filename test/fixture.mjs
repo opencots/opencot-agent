@@ -49,9 +49,11 @@ export async function sandbox(t, respond) {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const url = 'http://127.0.0.1:' + server.address().port + '/v1'
-  async function run(args, { fail = false, input = '', key } = {}) {
+  async function run(args, { fail = false, input = '', key, fallbackKey } = {}) {
     const env = { ...process.env, OPENCOT_AGENT_HOME: home, NO_PROXY: '127.0.0.1' }
     delete env.OPENCOT_AGENT_API_KEY
+    delete env.OPENCOT_AGENT_FALLBACK_API_KEY
+    if (fallbackKey) env.OPENCOT_AGENT_FALLBACK_API_KEY=fallbackKey
     delete env.OPENCOT_AGENT_TELEGRAM_TOKEN
     if (key) env.OPENCOT_AGENT_API_KEY = key
     const child = spawn(process.execPath, [cli, ...args, '--json'], {

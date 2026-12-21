@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { load, lockHome, version } from './profile.mjs'
+import { load, lockHome, version, routeId, checkKey, fallbackSource } from './profile.mjs'
 import { status } from './ipc.mjs'
 
 const executable = fileURLToPath(new URL('../runtime/opencot-service.exe', import.meta.url))
@@ -13,20 +13,28 @@ const hash = input => createHash('sha256').update(input).digest('hex')
 const actions = ['install', 'status', 'start', 'stop', 'restart', 'enable', 'disable', 'uninstall', 'refresh', 'logs']
 
 export function profileId(config) {
-  return hash(JSON.stringify([config.providerId, config.workspace, config.telegram ?? null]))
+  return hash(JSON.stringify([routeId(config), config.workspace, config.telegram ?? null]))
 }
 
 export function credentials(config, env) {
-  const key = config.auth !== 'none' ? env.OPENCOT_AGENT_API_KEY?.trim() : undefined
+  const backup=fallbackSource(config)
+  const fallbackKey=backup?.auth==='stored'?env.OPENCOT_AGENT_FALLBACK_API_KEY?.trim():undefined
+  if (backup?.auth==='stored') {
+    if (!fallbackKey) throw new Error('Set OPENCOT_AGENT_FALLBACK_API_KEY for the service backup model.')
+    checkKey(backup,fallbackKey)
+  }
+  const needsKey=['stored','env'].includes(config.auth)
+  const key = needsKey ? env.OPENCOT_AGENT_API_KEY?.trim() : undefined
   const token = config.telegram ? env.OPENCOT_AGENT_TELEGRAM_TOKEN?.trim() : undefined
-  if (config.auth !== 'none' && (!key || /[\r\n]/.test(key) || key.length > 16384)) {
+  if (needsKey && (!key || /[\r\n]/.test(key) || key.length > 16384)) {
     throw new Error('Set OPENCOT_AGENT_API_KEY for the service account, including for user-stored keys.')
   }
+  if (needsKey) checkKey(config,key)
   if (config.telegram && (!/^[1-9][0-9]*:[a-zA-Z0-9_-]+$/.test(token || '') ||
       token.split(':')[0] !== String(config.telegram.botId))) {
     throw new Error('Set OPENCOT_AGENT_TELEGRAM_TOKEN for the bound bot.')
   }
-  return { profile: profileId(config), key, token }
+  return { profile: profileId(config), key, token, ...(fallbackKey?{fallbackKey}:{}) }
 }
 
 export function deploymentName(home) {
@@ -38,6 +46,7 @@ async function native(home, action, payload) {
   if (payload) data.Payload = Buffer.from(JSON.stringify(payload)).toString('base64')
   const env = { ...process.env }
   delete env.OPENCOT_AGENT_API_KEY
+  delete env.OPENCOT_AGENT_FALLBACK_API_KEY
   delete env.OPENCOT_AGENT_TELEGRAM_TOKEN
   return new Promise((resolve, reject) => {
     const child = execFile(executable, [action], { windowsHide: true, timeout: 75000, env }, (err, stdout, stderr) => {

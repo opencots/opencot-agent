@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { realpath, open } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { answer, prepareSession } from './core.mjs'
+import { answer, prepareSession, selectModel } from './core.mjs'
+import { routeId } from './profile.mjs'
 import { Memories, recall } from './memory.mjs'
 import { advance, clock, duration, nextCron, quietAt, quietHours, timestamp } from './time.mjs'
 
@@ -62,7 +63,7 @@ export class Tasks {
     this.current = current
     this.channel = channel
     this.config = config
-    this.profile = digest(JSON.stringify([config.workspace, config.providerId]))
+    this.profile = digest(JSON.stringify([config.workspace, routeId(config)]))
     this.binding = config.telegram?.id
     this.error = null
     db.exec(`PRAGMA journal_mode=WAL;
@@ -288,9 +289,10 @@ export class Tasks {
 
       await prepareSession(core, sessionId)
       const injectedContext = await recall(core, task.prompt, task.remote)
+      const route = await selectModel(core)
       if (!this.db.prepare("SELECT 1 FROM occurrences WHERE seq=? AND state='queued'").get(row.seq)) return
       const start = await core.call('schedule.start', { key: row.dispatch,
-        prompt: task.prompt, model: this.config.model, providerId: this.config.providerId, injectedContext })
+        prompt: task.prompt, ...route, injectedContext })
       if (start.id !== runId || start.sessionId !== sessionId) throw new Error('Scheduled turn mismatch.')
       const changed = this.db.prepare("UPDATE occurrences SET state='running', started=? WHERE seq=? AND state='queued'")
         .run(start.createdAt || now, row.seq)

@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-21 by OpenCoT Agent contributors for isolated identities and wallet queries.
 
-//! Test-profile-only account bridge. Separate from the agent RPC router:
+//! Local account bridge. Separate from the agent RPC router:
 //! no model tool, remote message or renderer can supply an actor identity.
 mod drive;
 use crate::storage::credentials::{self, Scope};
-use anyhow::{anyhow, ensure, Result};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
-use reqwest::{blocking::Client, Url};
+use anyhow::{Result, anyhow, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
+use reqwest::{Url, blocking::Client};
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{Ed25519KeyPair, KeyPair},
 };
 use rusqlite::Connection;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -25,10 +26,25 @@ use std::{
 use uuid::Uuid;
 
 fn dev() -> bool {
-    std::env::var("OPENCOT_CLOUD_LOGIN").as_deref() == Ok("dev")
+    agent() || std::env::var("OPENCOT_CLOUD_LOGIN").as_deref() == Ok("dev")
+}
+fn agent() -> bool {
+    matches!(
+        std::env::var("OPENCOT_CLOUD_LOGIN").as_deref(),
+        Ok("agent" | "agent-service")
+    )
+}
+fn cloud_store() -> &'static str {
+    match std::env::var("OPENCOT_CLOUD_LOGIN").as_deref() {
+        Ok("agent-service") => "agent-service.sqlite",
+        Ok("agent") => "agent-id.sqlite",
+        _ => "cloud-dev.sqlite",
+    }
 }
 fn issuer() -> &'static str {
-    if dev() {
+    if agent() {
+        "https://id.opencot.ai/realms/opencot-dev"
+    } else if dev() {
         "https://dev.opencot.ai/realms/opencot-dev"
     } else {
         "http://127.0.0.1:18080/realms/opencot"
@@ -139,7 +155,7 @@ fn authorize(client: &Client) -> Result<Value> {
         }
     }
     ensure!(host, "host");
-    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to OpenCoT to check your login.")?;
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\nReturn to OpenCoT to check your login.")?;
     drop(stream);
     let tokens: Value = client
         .post(format!("{realm}/protocol/openid-connect/token"))
@@ -188,8 +204,8 @@ fn authorize(client: &Client) -> Result<Value> {
 #[cfg(windows)]
 fn local_consent(account: &str) -> bool {
     use windows::{
-        core::{w, PCWSTR},
         Win32::UI::WindowsAndMessaging::*,
+        core::{PCWSTR, w},
     };
     let text:Vec<u16>=format!("将本机绑定到 {} 的账号 {account}？\n该账号将登记为本机唯一云端关联账号。仅本人操作时确认。\0", issuer()).encode_utf16().collect();
     // SAFETY: both UTF-16 inputs are NUL-terminated and live throughout this modal call.
@@ -287,12 +303,15 @@ fn open_session(extension: &str) -> Result<(Connection, Client)> {
     db.busy_timeout(Duration::from_secs(15))?;
     db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;
         CREATE TABLE IF NOT EXISTS protected_credentials(scope TEXT, slot TEXT PRIMARY KEY, sealed BLOB NOT NULL); COMMIT;")?;
-    let client = Client::builder()
+    Ok((db, http_client()?))
+}
+
+fn http_client() -> Result<Client> {
+    Ok(Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
-        .build()?;
-    Ok((db, client))
+        .build()?)
 }
 
 // Serialize refresh-token rotation with the desktop login and sign-out commands.
@@ -303,7 +322,17 @@ fn verify_session(
     session: &mut Value,
     login: bool,
 ) -> Result<Option<Value>> {
-    let realm = issuer();
+    verify_at(db, client, api, issuer(), session, login)
+}
+
+fn verify_at(
+    db: &Connection,
+    client: &Client,
+    api: &str,
+    realm: &str,
+    session: &mut Value,
+    login: bool,
+) -> Result<Option<Value>> {
     let mut retried = false;
     let me: Value = loop {
         let r = client
@@ -364,7 +393,7 @@ fn verify_session(
 // serialized response; the runtime requests one only for a pinned account port.
 pub(crate) fn model_access(account: &str) -> Result<String> {
     ensure!(dev(), "disabled");
-    let (db, client) = open_session("cloud-dev.sqlite")?;
+    let (db, client) = open_session(cloud_store())?;
     let mut session =
         read(&db, Scope::Account, "cloud-session")?.ok_or_else(|| anyhow!("signed out"))?;
     ensure!(field(&session, "accountId")? == account, "account mismatch");
@@ -428,6 +457,133 @@ fn balance_summary(v: &Value) -> Option<Value> {
     Some(summary)
 }
 
+// Fixed-origin wallet reader. Neither registered keys nor account bearer
+// tokens are serialized into CLI, browser or worker responses.
+fn agent_wallet(args: &[String]) -> Result<Value> {
+    let source = args.get(1).ok_or_else(|| anyhow!("source"))?;
+    let slot = args.get(2).ok_or_else(|| anyhow!("slot"))?;
+    let secret = match source.as_str() {
+        "account" => model_access(slot)?,
+        "token" => {
+            let key = if slot == "-" {
+                let mut input = String::new();
+                std::io::stdin().take(16385).read_to_string(&mut input)?;
+                input
+            } else {
+                ensure!(slot.starts_with("agent-") && slot.len() <= 96, "slot");
+                let db = Connection::open_with_flags(
+                    crate::runtime::stdio::runtime_db_path_from_env(),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )?;
+                db.execute_batch("PRAGMA trusted_schema=OFF;")?;
+                let provider = crate::storage::providers::get_provider(&db, slot)?
+                    .ok_or_else(|| anyhow!("provider"))?;
+                ensure!(
+                    provider.vendor_key == "opencot-agent"
+                        && provider.base_url.as_deref() == Some("https://dev.opencot.ai/v1")
+                        && provider.enabled,
+                    "wrong endpoint"
+                );
+                credentials::read(
+                    &db,
+                    Scope::Model,
+                    slot,
+                    &credentials::model_context(&provider),
+                )?
+                .ok_or_else(|| anyhow!("credential unavailable"))?
+            };
+            ensure!(
+                key.starts_with("oct_")
+                    && key.len() > 4
+                    && key.len() <= 16384
+                    && key.bytes().all(|c| c.is_ascii_graphic()),
+                "token"
+            );
+            key
+        }
+        _ => return Err(anyhow!("unknown source")),
+    };
+    let mut path = "usage".to_string();
+    if let Some(cursor) = args.get(3) {
+        ensure!(valid_cursor(cursor), "invalid cursor");
+        path.push_str("?before=");
+        path.push_str(cursor);
+    }
+    let client = http_client()?;
+    std::thread::scope(|scope| {
+        let models =
+            scope.spawn(|| wallet_get(&client, &secret, "models").and_then(|v| model_ids(&v)));
+        let usage =
+            scope.spawn(|| wallet_get(&client, &secret, &path).and_then(|v| usage_summary(&v)));
+        let balance = wallet_get(&client, &secret, "balance").and_then(|v| balance_summary(&v));
+        let models = models.join().ok().flatten();
+        let usage = usage.join().ok().flatten();
+        ensure!(
+            balance.is_some() || models.is_some() || usage.is_some(),
+            "wallet unavailable"
+        );
+        Ok(json!({"models":models,"balance":balance,"usage":usage}))
+    })
+}
+
+fn valid_cursor(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 160
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_:.-".contains(&c))
+}
+
+fn usage_summary(v: &Value) -> Option<Value> {
+    let money = |value: &Value| {
+        balance_summary(&json!({"balance":value,"currency":"USD"})).map(|b| b["balance"].clone())
+    };
+    let mut summary = balance_summary(v)?;
+    summary["spent"] = money(&v["spent"])?;
+    let timestamp = |value: &Value| {
+        value
+            .as_str()
+            .filter(|s| {
+                s.len() <= 40
+                    && s.bytes()
+                        .all(|c| c.is_ascii_digit() || b"T:Z+.-".contains(&c))
+            })
+            .map(|s| s.to_string())
+    };
+    summary["expires"] = json!(timestamp(&v["expires"]));
+    summary["next"] = json!(v["next"].as_str().filter(|s| valid_cursor(s)));
+    let mut items = Vec::new();
+    for row in v["items"].as_array()?.iter().take(20) {
+        let model = row["model"].as_str()?;
+        if model.len() > 128
+            || !model
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.:/".contains(&c))
+        {
+            continue;
+        }
+        items.push(json!({
+            "created": timestamp(&row["created"]), "model":model,
+            "prompt":row["prompt"].as_u64()?, "completion":row["completion"].as_u64()?,
+            "cached":row["cached"].as_u64()?, "charge":money(&row["charge"])?,
+        }));
+    }
+    summary["items"] = json!(items);
+    Some(summary)
+}
+
+fn login_ticket(db: &Connection, ticket: Option<&str>) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS agent_login(id INTEGER PRIMARY KEY, ticket TEXT)",
+    )?;
+    db.execute("INSERT OR REPLACE INTO agent_login VALUES (1,?1)", [ticket])?;
+    Ok(())
+}
+
+fn consume_ticket(db: &Connection, ticket: &str) -> Result<bool> {
+    Ok(db.execute("DELETE FROM agent_login WHERE id=1 AND ticket=?1", [ticket])? == 1)
+}
+
 fn run(args: &[String]) -> Result<Value> {
     ensure!(
         std::env::var("OPENCOT_CLOUD_LOGIN").as_deref() == Ok("1") || dev(),
@@ -436,13 +592,34 @@ fn run(args: &[String]) -> Result<Value> {
     let action = args.first().ok_or_else(|| anyhow!("command"))?.as_str();
     let realm = issuer();
     let (api, extension) = if dev() {
-        ("https://dev.opencot.ai/api/v1", "cloud-dev.sqlite")
+        ("https://dev.opencot.ai/api/v1", cloud_store())
     } else {
         ("http://127.0.0.1:18081/api/v1", "cloud-lab.sqlite")
     };
+    if agent() && action == "wallet" {
+        return agent_wallet(args);
+    }
+    // A concurrent logout or more recent login invalidates any pending
+    // callback, even when the two commands came from different processes.
+    let authorized = if action == "login" {
+        let (db, client) = open_session(extension)?;
+        let ticket = random()?;
+        login_ticket(&db, Some(&ticket))?;
+        drop(db);
+        Some((ticket, authorize(&client)?))
+    } else {
+        None
+    };
     let (db, client) = open_session(extension)?;
+    if action == "logout" {
+        login_ticket(&db, None)?;
+    }
     let mut session = match action {
-        "login" => authorize(&client)?,
+        "login" => {
+            let (ticket, session) = authorized.ok_or_else(|| anyhow!("login"))?;
+            ensure!(consume_ticket(&db, &ticket)?, "superseded login");
+            session
+        }
         "status" | "logout" | "bind" | "revoke" | "drive" | "connect" => {
             match read(&db, Scope::Account, "cloud-session")? {
                 Some(v) => v,
@@ -499,7 +676,7 @@ fn run(args: &[String]) -> Result<Value> {
         bind_device(&db, &mut session, id, local_consent, |pair| {
             let challenge: Value = send(client.post(format!("{api}/devices/challenges")).json(
             &json!({
-                "deviceName":"OpenCoT Desktop","publicKey":B64.encode(pair.public_key().as_ref())
+                "deviceName":if agent() {"OpenCoT Agent"} else {"OpenCoT Desktop"},"publicKey":B64.encode(pair.public_key().as_ref())
             }),
         ))?
         .json()?;
@@ -548,7 +725,7 @@ fn run(args: &[String]) -> Result<Value> {
         (None, None)
     };
     // Drive failures must not prevent local sign-out or device management.
-    let drive = if dev() && matches!(action, "login" | "status") {
+    let drive = if !agent() && dev() && matches!(action, "login" | "status") {
         client
             .get("https://dev.opencot.ai/api/desktop/drive")
             .bearer_auth(&access)
@@ -584,6 +761,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stale_or_consumed_login_is_discarded() {
+        let db = Connection::open_in_memory().unwrap();
+        login_ticket(&db, Some("first")).unwrap();
+        login_ticket(&db, Some("second")).unwrap();
+        assert!(!consume_ticket(&db, "first").unwrap());
+        assert!(consume_ticket(&db, "second").unwrap());
+        assert!(!consume_ticket(&db, "second").unwrap());
+        login_ticket(&db, Some("third")).unwrap();
+        login_ticket(&db, None).unwrap();
+        assert!(!consume_ticket(&db, "third").unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn expiry_rotates_once_and_revoke_clears_without_refresh() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE protected_credentials(scope TEXT,slot TEXT PRIMARY KEY,sealed BLOB NOT NULL)")?;
+        let socket = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", socket.local_addr()?);
+        let server = std::thread::spawn(move || {
+            for (method, status, body) in [
+                ("GET /me", 401, json!({"code":"TOKEN_EXPIRED"})),
+                (
+                    "POST /protocol/openid-connect/token",
+                    200,
+                    json!({"access_token":"fresh","refresh_token":"rotated"}),
+                ),
+                ("GET /me", 200, json!({"accountId":"A"})),
+                ("GET /me", 401, json!({"code":"DEVICE_REVOKED"})),
+            ] {
+                let (mut stream, _) = socket.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut headers = String::new();
+                loop {
+                    assert!(reader.read_line(&mut headers).unwrap() > 0);
+                    if headers.ends_with("\r\n\r\n") {
+                        break;
+                    }
+                }
+                assert!(headers.starts_with(method));
+                if method.starts_with("POST") {
+                    let len = headers
+                        .lines()
+                        .find_map(|s| s.strip_prefix("content-length: "))
+                        .unwrap();
+                    let mut form = vec![0u8; len.parse().unwrap()];
+                    reader.read_exact(&mut form).unwrap();
+                    assert!(
+                        String::from_utf8(form)
+                            .unwrap()
+                            .contains("refresh_token=old")
+                    );
+                }
+                let text = body.to_string();
+                write!(stream,"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",text.len()).unwrap();
+            }
+        });
+        let client = http_client()?;
+        let mut session = json!({"access":"expired","refresh":"old","accountId":"A"});
+        assert!(verify_at(&db, &client, &url, &url, &mut session, false)?.is_some());
+        let saved = read(&db, Scope::Account, "cloud-session")?.unwrap();
+        assert_eq!(saved["refresh"], "rotated");
+        assert_eq!(saved["access"], "fresh");
+        assert!(verify_at(&db, &client, &url, &url, &mut session, false)?.is_none());
+        assert!(read(&db, Scope::Account, "cloud-session")?.is_none());
+        server.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
     fn wallet_is_projected_to_non_secret_fields() {
         assert_eq!(model_ids(&json!({"data":[{"id":"gpt-6-luna","token":"x"},{"id":"gpt-6-luna"},{"id":"bad model"}]})).unwrap(),vec!["gpt-6-luna"]);
         assert_eq!(
@@ -591,6 +841,20 @@ mod tests {
             Some(json!({"balance":"0.00100000","currency":"USD"}))
         );
         assert!(balance_summary(&json!({"balance":"nan","currency":"USD"})).is_none());
+    }
+
+    #[test]
+    fn usage_excludes_credentials_and_freeform_fields() {
+        let mut page = json!({"balance":"1.20000000","spent":"0.01","currency":"USD","next":"id-1",
+            "apiKey":"SECRET","items":[{"model":"m","prompt":5,"cached":0,"completion":4,
+            "charge":"0.01","reply":"SECRET","rates":{"key":"SECRET"}}]});
+        let safe = usage_summary(&page).unwrap();
+        assert_eq!(safe["balance"], "1.20000000");
+        assert_eq!(safe["items"][0]["prompt"], 5);
+        assert!(!safe.to_string().contains("SECRET"));
+        page["items"][0]["prompt"] = json!("SECRET");
+        assert!(usage_summary(&page).is_none());
+        assert!(!valid_cursor("id&other=1"));
     }
 
     #[test]
@@ -623,22 +887,26 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE protected_credentials(scope TEXT,slot TEXT PRIMARY KEY,sealed BLOB NOT NULL)").unwrap();
         let mut session = json!({"accountId":"A"});
-        assert!(bind_device(
-            &db,
-            &mut session,
-            "A",
-            |_| false,
-            |_| panic!("no network after refusal")
-        )
-        .is_err());
-        assert!(bind_device(
-            &db,
-            &mut session,
-            "A",
-            |_| true,
-            |_| Err(anyhow!("offline"))
-        )
-        .is_err());
+        assert!(
+            bind_device(
+                &db,
+                &mut session,
+                "A",
+                |_| false,
+                |_| panic!("no network after refusal")
+            )
+            .is_err()
+        );
+        assert!(
+            bind_device(
+                &db,
+                &mut session,
+                "A",
+                |_| true,
+                |_| Err(anyhow!("offline"))
+            )
+            .is_err()
+        );
         assert!(read(&db, Scope::Device, "cloud-owner").unwrap().is_none());
         bind_device(
             &db,
@@ -649,14 +917,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(session["deviceId"], "dev1");
-        assert!(bind_device(
-            &db,
-            &mut json!({"accountId":"B"}),
-            "B",
-            |_| panic!("no consent for other actor"),
-            |_| panic!()
-        )
-        .is_err());
+        assert!(
+            bind_device(
+                &db,
+                &mut json!({"accountId":"B"}),
+                "B",
+                |_| panic!("no consent for other actor"),
+                |_| panic!()
+            )
+            .is_err()
+        );
         assert_eq!(
             read(&db, Scope::Device, "cloud-owner").unwrap().unwrap()["accountId"],
             "A"
@@ -690,8 +960,10 @@ mod tests {
         let owner = read(&db, Scope::Device, "cloud-owner").unwrap();
         assert!(owner_allows(owner.as_ref(), "A"));
         assert!(!owner_allows(owner.as_ref(), "B"));
-        assert!(read(&db, Scope::Account, "cloud-session")
-            .unwrap()
-            .is_none());
+        assert!(
+            read(&db, Scope::Account, "cloud-session")
+                .unwrap()
+                .is_none()
+        );
     }
 }

@@ -184,3 +184,41 @@ test('service mode keeps the account and credentials across runtime rollback and
     assert.equal(calls.at(-1).auth, 'Bearer ' + key)
   } finally { await service('uninstall') }
 })
+
+test('Windows service: dedicated cloud login receiver, separate stored fallback and account data', {
+  skip:process.platform!=='win32'||process.env.OPENCOT_TEST_SCM!=='1',
+},async t=>{
+  const {home,run,init,calls}=await sandbox(t)
+  const {Models}=await import('../src/models.mjs')
+  const {Identity}=await import('../src/cloud.mjs')
+  const manager=new Models(home,new Identity(home,false,async()=>({
+    signedIn:true,accountId:'fixture',accountModels:['test-platform'],
+  })))
+  await run([...init,'--key-stdin'],{input:'user-test-key'})
+  await manager.command({action:'add',kind:'account',name:'cloud',model:'test-platform'})
+  await manager.command({action:'use',name:'cloud'})
+  await manager.command({action:'fallback',name:'default',confirm:true})
+  const service=(action,opts)=>run(['service',action],opts)
+  assert.match(await service('install',{fail:true}),/FALLBACK_API_KEY/)
+  assert.equal((await service('status')).installed,false)
+  try {
+    const fallbackKey='virtual-account-fixture'
+    await service('install',{fallbackKey})
+    assert.equal((await run(['account','status','--service'])).signedIn,false)
+    const begin=await manager.account({action:'login',service:true})
+    assert.equal(new URL(begin.loginUrl).origin,'https://id.opencot.ai')
+    await manager.account({action:'cancel',id:begin.id,service:true})
+    await access(join(home,'runtime.agent-service.sqlite'))
+    await assert.rejects(access(join(home,'runtime.agent-id.sqlite')))
+    await run(['chat','fallback in service'])
+    assert.equal(calls.at(-1).auth,'Bearer '+fallbackKey)
+    assert.equal((await run(['status'])).lastSelection.fallback,true)
+    await service('restart')
+    assert.equal((await run(['account','logout','--service'])).signedIn,false)
+    await run(['chat','again'])
+    assert.equal(calls.at(-1).auth,'Bearer '+fallbackKey)
+  } finally {await service('uninstall')}
+  await run(['start'])
+  await run(['chat','user fallback'])
+  assert.equal(calls.at(-1).auth,'Bearer user-test-key')
+})

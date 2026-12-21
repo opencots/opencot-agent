@@ -3,14 +3,15 @@ import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
-import { binary } from './profile.mjs'
+import { binary, checkKey, fallbackSource } from './profile.mjs'
+import { wallet } from './cloud.mjs'
 import { recall } from './memory.mjs'
 
 const workspaceId = 'agent'
 const timeout = 20_000
 const workspaceTools = new Set(['read', 'read_file', 'list_dir', 'file_search', 'grep_search'])
 
-function environment(home, project, binding) {
+function environment(home, project, binding, service) {
   const env = {}
   // Do not forward the desktop profile, plugin locations, or model secrets
   // to tools executed by the child.
@@ -20,7 +21,7 @@ function environment(home, project, binding) {
     if (process.env[name]) env[name] = process.env[name]
   }
   if (binding) env.OPENCOT_TELEGRAM_BINDING = JSON.stringify(binding)
-  return { ...env, OPENCOT_HOME: home, OPENCOT_PROJECT_ROOT: project,
+  return { ...env, OPENCOT_CLOUD_LOGIN:service?'agent-service':'agent', OPENCOT_HOME: home, OPENCOT_PROJECT_ROOT: project,
     OPENCOT_RUNTIME_DB: join(home, 'runtime.sqlite'), OPENCOT_MEMORY_DB: join(home, 'memory.sqlite') }
 }
 
@@ -30,10 +31,12 @@ export class Core {
   #closing = false
   #dead = false
 
-  constructor(home, config, onExit = () => {}) {
+  constructor(home, config, onExit = () => {}, service=false) {
     this.config = config
+    this.home=home
+    this.service=service
     const child = this.child = spawn(binary, [], {
-      cwd: home, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: environment(home, config.workspace, config.telegram),
+      cwd: home, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: environment(home, config.workspace, config.telegram,service),
     })
     const fail = (message) => {
       if (this.#dead) return
@@ -81,12 +84,23 @@ export class Core {
     })
   }
 
-  async bootstrap(key) {
-    const { providerId: id, model, baseUrl, auth, workspace } = this.config
+  async bootstrap(key,fallbackKey) {
+    const { workspace } = this.config
     const ping = await this.call('transport.ping')
     if (ping?.protocolVersion !== 2) throw new Error('Expected OpenCoT protocol version 2.')
     await this.call('workspace.open', { workspaceId, rootPath: workspace, name: 'OpenCoT Agent' })
+    await this.register(this.config,key)
+    const backup=fallbackSource(this.config)
+    if (backup) await this.register(backupRoute(backup,this.service),fallbackKey)
+    this.balance=before=>wallet(this.home,this.config,{service:this.service,key,before})
+    return ping.protocolVersion
+  }
+
+  async register(source,key) {
+    const {providerId:id,model,baseUrl,auth}=source
+    if (auth==='account') return
     if (auth === 'env' && !key) throw new Error('Set OPENCOT_AGENT_API_KEY before starting the service.')
+    if (key) checkKey(source,key)
     if (auth !== 'stored' || key) {
       const result = await this.call('provider.register', {
         id, vendorKey: 'opencot-agent', apiStyle: 'openai-completions', displayName: 'Agent',
@@ -102,7 +116,6 @@ export class Core {
       (auth !== 'none' && entry.credentialPolicy !== 'configured')) {
       throw new Error('Provider is not configured. Check the profile and reinitialize credentials.')
     }
-    return ping.protocolVersion
   }
 
   async close() {
@@ -153,9 +166,32 @@ export async function prepareSession(core, sessionId, remote = false) {
   }
 }
 
+function backupRoute(backup,service) {
+  return service && backup.auth==='stored'?
+    {...backup,auth:'env',providerId:backup.providerId+'-svc'}:backup
+}
+
+// A failover decision precedes run.start. Never replay a submitted prompt,
+// tool invocation or a billable request after an ambiguous failure.
+export async function selectModel(core) {
+  const primary=core.config
+  const backup=fallbackSource(primary)
+  let selected=primary
+  if (backup) {
+    const info=await core.balance().catch(()=>null)
+    const amount=info?.balance?.balance??info?.usage?.balance
+    if (!info || (amount!=null && Number(amount)<=0) || (info.models && !info.models.includes(primary.model))) {
+      selected=backupRoute(backup,core.service)
+    }
+  }
+  const providerId=selected.auth==='account'?'opencot-account-'+selected.accountId:selected.providerId
+  core.lastSelection={name:selected.name,model:selected.model,fallback:selected!==primary}
+  return {model:selected.model,providerId}
+}
+
 export async function chat(core, session, prompt, timeoutMs = 300_000) {
   const sessionId = 'agent-' + session
-  const { model, providerId } = core.config
+  const { model, providerId } = await selectModel(core)
   await prepareSession(core, sessionId)
   const injectedContext = session.startsWith('probe-') ? undefined : await recall(core, prompt)
   const start = await core.call('run.start', { sessionId, model, prompt, metadata: { workspaceId, providerId, injectedContext } })
