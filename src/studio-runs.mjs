@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {draftGoal,goalRequest,executeGoal,goalDetail,extendBudget,isGoalError} from './goals.mjs'
+import {diagnosis} from './studio-control.mjs'
+import {canImprove,improvement,compare,comparison,adopt} from './skill-evolution.mjs'
 import {suggestMemory,checkMemory,candidate} from './studio-focus.mjs'
 import {goalTools,toolDetail,decideTool} from './goal-tools.mjs'
 import {FileReviews,browse,saveAnswer} from './goal-files.mjs'
@@ -46,9 +48,10 @@ export class StudioRuns{
     this.db.prepare("UPDATE studio_runs SET state='cancelled' WHERE profile=? AND state='cancelling'").run(this.profile)
   }
   get active(){return !!this.current||!!this.toolJob}
-  list(){
+  list(goalsOnly=false){
     return this.db.prepare("SELECT id,kind,title,state,created,updated,reason,json_array_length(outputs) AS total,"+
       "(SELECT count(*) FROM json_each(outputs) WHERE value IS NOT NULL) AS done FROM studio_runs WHERE profile=? "+
+      (goalsOnly?"AND kind='goal' ":"")+
       "ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'cancelling' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,"+
       "CASE WHEN state='queued' THEN updated ELSE -updated END,CASE WHEN state='queued' THEN rowid ELSE -rowid END LIMIT 40").all(this.profile)
   }
@@ -59,17 +62,19 @@ export class StudioRuns{
   }
   show(id){
     const record=this.read(id)
+    const issue=diagnosis(record,changed)
     if(record.kind==='goal'){
       const job=this.current?.id===id?this.current:null
-      return {...goalDetail(record,job?.pending,job?.roles),tool:toolDetail(this.studio,record),routes:this.studio.notices?.status(id)}
+      return {...goalDetail(record,job?.pending,job?.roles),diagnosis:issue,canImprove:canImprove(this.studio,record),tool:toolDetail(this.studio,record),routes:this.studio.notices?.status(id)}
     }
     const {request,outputs,profile,...row}=record
-    const names=row.kind==='team'?[...request.tasks.map(t=>t.role),'汇总']:request.spec.steps.map((_,i)=>'第 '+(i+1)+' 步')
+    const trial=row.kind==='compare'
+    const names=trial?[...request.base.steps.map((_,i)=>i===request.base.steps.length-1?'原版输出':'共享步骤 '+(i+1)),'候选版输出']:row.kind==='team'?[...request.tasks.map(t=>t.role),'汇总']:request.spec.steps.map((_,i)=>'第 '+(i+1)+' 步')
     const parts=names.map((name,i)=>({
-      name,goal:row.kind==='team'?request.tasks[i]?.goal??'综合各角色结果':request.spec.steps[i],
+      name,goal:trial?(request.base.steps[i]??request.spec.steps.at(-1)):row.kind==='team'?request.tasks[i]?.goal??'综合各角色结果':request.spec.steps[i],
       result:outputs[i],state:outputs[i]!=null?'completed':this.current?.id===id&&this.current.pending.has(i)?'running':'pending'
     }))
-    return {...row,parts,input:request.input,done:outputs.filter(v=>v!=null).length,total:parts.length}
+    return {...row,diagnosis:issue,comparison:trial?comparison(record):undefined,parts,input:request.input,done:outputs.filter(v=>v!=null).length,total:parts.length}
   }
   check(kind,request){
     if(kind==='team')return
@@ -82,6 +87,11 @@ export class StudioRuns{
       return
     }
     const row=this.studio.row(request.spec.id)
+    if(kind==='compare'){
+      ensure(row?.source==='local'&&row.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.base),changed)
+      this.studio.validateSave(request.spec,'local')
+      return
+    }
     if(kind==='run')ensure(row?.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.spec),changed)
     else{
       ensure((row?.manifest??null)===request.before,changed)
@@ -171,6 +181,10 @@ export class StudioRuns{
     if(action==='show')return this.show(id)
     if(action==='draft')return draftGoal(this.read(id))
     const row=this.read(id)
+    if(action==='diagnose')return {id,state:row.state,diagnosis:diagnosis(row,changed)||null}
+    if(action==='improve')return improvement(this.studio,row)
+    if(action==='compare')return compare(this,row,options)
+    if(action==='adopt')return adopt(this,row,options)
     if(action==='approve'||action==='share')return decideTool(this,row,action,options)
     if(action==='lesson'){
       ensure(row.kind==='goal'&&row.state==='completed'&&row.request.passed===true&&row.request.lesson,'没有可保存的复核经验。')
@@ -247,6 +261,12 @@ export class StudioRuns{
         const attempts=await Promise.allSettled(tasks.map(({role,goal},i)=>step(i,role,goal)))
         ensure(attempts.every(a=>a.status==='fulfilled'))
         await step(tasks.length,'汇总',synthesis(tasks.map(({role},i)=>({role,result:outputs[i].slice(0,3500)}))))
+      }else if(kind==='compare'){
+        const {base,spec,input}=request
+        for(const [i,template] of base.steps.entries())await step(i,base.name,expand(template,input,outputs[i-1]??''))
+        const last=base.steps.length
+        await step(last,base.name,expand(spec.steps.at(-1),input,outputs[last-2]??''))
+        this.check(kind,request)
       }else{
         const {spec,input}=request
         for(const [i,template] of spec.steps.entries()){

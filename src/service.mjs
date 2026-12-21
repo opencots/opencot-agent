@@ -256,6 +256,7 @@ export async function serve(home, report, transport, host, system) {
       if(!plugins||!liveCore)return
       const studio=plugins.studio
       studio.notices.tick()
+      studio.follows.tick()
       studio.runs.tick(liveCore)?.catch(()=>{tasks.error='后台任务无法保存，请检查数据目录。'})
       if(!busy.size&&!studio.runs.active)studio.idle(liveCore)
     }

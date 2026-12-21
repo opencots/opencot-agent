@@ -46,6 +46,10 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  studio goal "text goal" | studio goal (JSON stdin) | studio models',
   '  studio files [DIR] | studio preview (JSON stdin) | studio submit TICKET',
   '  studio write RUN_ID RELATIVE_PATH --confirm',
+  '  studio tracks | studio follow RUN_ID --confirm (JSON stdin)',
+  '  studio hold|unhold|end ROOT_ID REVISION --confirm',
+  '  studio diagnose|improve RUN_ID | studio compare RUN_ID --confirm (JSON stdin)',
+  '  studio adopt RUN_ID TICKET --confirm',
   '  studio inbox | studio snooze|dismiss ID SOURCE REVISION | studio mute RUN_ID',
   '  studio approve|share RUN_ID TICKET --confirm | studio lesson RUN_ID TEXT',
   '  studio show|draft|cancel RUN_ID | studio resume RUN_ID [EXTRA_CALLS]',
@@ -172,7 +176,9 @@ async function main() {
   if(cmd==='studio'){
     const queued=args[0]==='enqueue'
     const [action,id,...tail]=queued?args.slice(1):args
-    if(flags.confirm&&!['write','approve','share'].includes(action))throw Error('此操作不支持 --confirm。')
+    const guarded=['follow','hold','unhold','end','compare','adopt'].includes(action)
+    if(guarded&&(!flags.confirm||!id))throw Error('请先核对任务详情，提供完整编号和 --confirm。')
+    if(flags.confirm&&!guarded&&!['write','approve','share'].includes(action))throw Error('此操作不支持 --confirm。')
     if((action==='goal'||action==='preview')&&!queued){
       if(action==='preview'&&id)throw Error('请通过标准输入提供目标和文件选择。')
       if(!id&&process.stdin.isTTY)throw Error('请提供目标，或通过标准输入传入 JSON。')
@@ -191,6 +197,12 @@ async function main() {
       const {name,description,version,steps,example}=row
       options={version,review:JSON.stringify({id,name,description,version,steps,example})}
     }
+    if(['follow','compare'].includes(action)){
+      if(process.stdin.isTTY||tail.length)throw Error('请通过标准输入提供 JSON。')
+      options={...JSON.parse(await input(10000)),confirm:true}
+    }
+    if(['hold','unhold','end'].includes(action))options={revision:Number(tail[0]),confirm:true}
+    if(action==='adopt')options={ticket:tail[0],confirm:true}
     if(action==='lesson')options={text:tail.join(' ')}
     if(['snooze','dismiss'].includes(action))options={source:tail[0],revision:tail[1]}
     if(['approve','share'].includes(action)){

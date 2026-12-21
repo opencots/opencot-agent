@@ -6,6 +6,8 @@ import {chat} from './core.mjs'
 import {recipes} from './plugin-index.mjs'
 import {skill,expand} from './skill.mjs'
 import {ensure} from './work-files.mjs'
+import {localControl} from './studio-control.mjs'
+import {FollowUps} from './goal-follow.mjs'
 import {GoalNotices} from './goal-notices.mjs'
 import {Focus,candidate} from './studio-focus.mjs'
 import {improveMemory} from './reflection.mjs'
@@ -39,6 +41,8 @@ export class Studio{
     this.runs=new StudioRuns(this)
     this.focus=new Focus(this)
     this.notices=new GoalNotices(this)
+    this.follows=new FollowUps(this)
+    this.control=localControl(this)
   }
   sync(rows){
     const incoming=skillCatalog(rows)
@@ -150,6 +154,8 @@ export class Studio{
     return this.plugins.prepareExtension(action,args)
   }
   async goalPrompt(prompt,session){
+    const response=this.control(prompt,session)
+    if(response)return response
     const todo=/^(?:\/todo(?:\s+|$)|(?:记个待办|添加待办)[：:]\s*)([\s\S]*)$/iu.exec(prompt.trim())
     if(todo){
       if(!todo[1]||todo[1]==='list'){
@@ -171,7 +177,7 @@ export class Studio{
     }
     if(/^show(?:\s|$)/i.test(input))return '请输入 /goal show 和完整运行编号。'
     if(!input||input==='list'){
-      const rows=this.runs.list().filter(r=>r.kind==='goal').slice(0,6)
+      const rows=this.runs.list(true).slice(0,6)
       const labels={running:'执行中',queued:'排队中',completed:'复核通过',needs_review:'需人工复核',approval:'等待批准',tool_running:'工具执行中',receipt:'待核对回执',uncertain:'请核对工具执行情况',cancelled:'已取消',cancelling:'正在取消',interrupted:'已中断'}
       return rows.map(r=>r.title+' · '+r.done+'/'+r.total+' · '+(labels[r.state]||r.state)+'\n/goal show '+r.id).join('\n')||
         '发送 /goal 加上目标和材料，即可后台处理文本。每项目标最多调用当前会话模型 7 次。'
@@ -180,14 +186,17 @@ export class Studio{
     return '已提交后台文本任务，最多调用当前会话模型 7 次。在「插件与渠道 → 技能与协作」查看或取消。\n/goal show '+result.id
   }
   async command(core,action,id,options={},session){
+    if(action==='follow')return this.follows.start(id,options)
+    if(action==='tracks')return this.follows.list()
+    if(['hold','unhold','end'].includes(action))return this.follows.change(id,action,options)
     if(action==='inbox')return this.focus.list()
     if(action==='attention')return {count:this.focus.list().length}
     if(action==='dismiss'||action==='snooze')return this.focus.mark(action,id,options)
     if(action==='mute')return this.notices.mute(id)
     if(action==='models')return {...await goalModels(this.plugins.models,session),destinations:this.notices.choices()}
     if(action==='goal'||action==='preview')return this.runs.goal(options,session,action==='preview')
-    if(['files','submit','write','approve','share','lesson','enqueue','resume','cancel','show','draft'].includes(action))return this.runs.command(action,id,options)
-    if(action==='list')return {skills:this.list(),inbox:this.focus.list(),runs:this.runs.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}
+    if(['diagnose','improve','compare','adopt','files','submit','write','approve','share','lesson','enqueue','resume','cancel','show','draft'].includes(action))return this.runs.command(action,id,options)
+    if(action==='list')return {skills:this.list(),tracks:this.follows.list(),inbox:this.focus.list(),runs:this.runs.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}
     if(['auto','pause','reflect'].includes(action))return this.reflect(core,action)
     if(action==='team'){
       const {results,partial}=await this.team(core,options.tasks)

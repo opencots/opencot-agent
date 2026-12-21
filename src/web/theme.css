@@ -346,6 +346,14 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 .goal-alert-options div { font-size:13px; margin-top:12px }
 .goal-alert-options small { margin:8px 0 12px }
 .goal-summary { padding:14px; margin:12px 0; border:1px solid var(--line); background:#f9fbfd; border-radius:10px; overflow-wrap:anywhere }
+.follow-range { display:grid; gap:12px; grid-template-columns:repeat(3,minmax(0,1fr)) }
+.follow-range label { min-width:0; align-content:space-between }
+.follow-list .focus-entry>div:first-child { min-width:0 }
+.follow-list strong { margin:5px 0; overflow-wrap:anywhere }
+.run-diagnosis p { margin:8px 0 0 }
+.skill-test h4 { color:var(--brand) }
+@media(max-width:1050px){ .follow-list .focus-entry { flex-direction:column; align-items:stretch } .follow-list .focus-entry .row { justify-content:flex-start } }
+@media(max-width:480px){ .follow-range { grid-template-columns:1fr } }
 .goal-summary h4 { margin:12px 0 6px; font-size:14px }
 .goal-summary .btn { margin:8px 0 4px }
 .goal-member { padding:10px 0; border-top:1px solid var(--line) }

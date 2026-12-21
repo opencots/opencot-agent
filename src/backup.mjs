@@ -176,6 +176,7 @@ async function quarantine(home, draft, m) {
       "UPDATE studio_runs SET state='cancelled',reason='已从备份恢复，旧的工具确认已作废。' WHERE state IN ('approval','receipt');"+
       "UPDATE studio_runs SET state='uncertain',reason='备份时工具正在运行，请检查实际结果。' WHERE state='tool_running';"+
       "UPDATE studio_runs SET state='cancelled' WHERE state='cancelling'")
+    if(exists('goal_follow')) db.exec("UPDATE goal_follow SET state='paused',revision=revision+1 WHERE state='active'")
     if(exists('goal_routes')) db.exec("UPDATE goal_routes SET enabled=0")
     if(exists('skills')) db.exec("UPDATE skills SET enabled=0")
   })

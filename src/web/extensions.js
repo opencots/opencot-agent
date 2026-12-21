@@ -93,9 +93,34 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     return panel(p.name,status,esc(info[p.id])+'<small>'+esc(p.permissions.join(' · ')||'仅本机')+
       (p.pending?' · 待处理 '+p.pending:'')+(p.review?' · 待复核 '+p.review:'')+'</small>',buttons.join(''))
   }
-  const kindName={goal:'自主目标',run:'运行技能',save:'技能试跑',team:'多角色协作'}
+  const kindName={compare:'技能对照',goal:'自主目标',run:'运行技能',save:'技能试跑',team:'多角色协作'}
+  function tracking(rows){
+    if(!rows?.length)return ''
+    const active=rows.filter(f=>f.state==='active').length
+    return '<section class="panel focus-list follow-list"><div class="panel-top"><h2>长期跟进</h2><small>'+active+' 项开启</small></div>'+
+      rows.map(f=>{
+        const running=f.state==='active',paused=f.state==='paused'
+        const state=running?'跟进中':paused?'已暂停':f.state==='done'?'已停止':'已结束'
+        const status=f.reason||(paused?'后续轮次已暂停':f.due?'下次 '+new Date(f.due).toLocaleString('zh-CN',{hour12:false}):
+          '当前任务 · '+label(f.current))
+        return '<div class="focus-entry"><div><small>'+state+' · '+esc(f.root.slice(0,8))+' · 已安排 '+f.issued+' / '+f.rounds+' 轮</small>'+
+          '<strong>'+esc(f.direction.slice(0,85))+'</strong><small>'+esc(status)+' · 每 '+f.hours+' 小时 · 每轮上限 '+f.limit+' 次</small></div>'+
+          '<div class="row">'+action('trackInfo','计划详情',f.root)+action('openRun','查看最新成果',f.latest)+
+          (running?action('hold','暂停跟进',f.root):paused?action('unhold','恢复跟进',f.root):'')+
+          (running||paused?action('end','结束跟进',f.root):'')+'</div></div>'
+      }).join('')+'</section>'
+  }
+  function experiment(r){
+    const c=r.comparison
+    if(!c||r.state!=='completed')return ''
+    return '<section class="goal-summary skill-test"><div class="panel-top"><strong>'+esc(c.name)+'</strong><small>同一样例 · 相同前置步骤</small></div>'+
+      '<h4>原版 · v'+esc(c.oldVersion)+'</h4>'+code(r.parts.at(-2).result)+
+      '<h4>候选版 · v'+esc(c.newVersion)+'</h4>'+code(r.parts.at(-1).result)+
+      '<details class="goal-member"><summary>核对最后一步变化</summary>'+code(c.original)+code(c.proposed)+'</details>'+
+      (c.ticket?action('adopt','采用候选版',r.id+':'+c.ticket,true):'<small>已采用，启用状态请查看技能列表。</small>')+'</section>'
+  }
   function controls(r){
-    return (r.state==='interrupted'?action('resume','继续未完成部分',r.id,true):'')+
+    return (r.state==='interrupted'&&r.diagnosis?.retryable!==false?action('resume','继续未完成部分',r.id,true):'')+
       (['queued','running','interrupted','approval','receipt'].includes(r.state)?action('cancel','取消任务',r.id):'')
   }
   function inbox(rows){
@@ -179,17 +204,22 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     const outcome={started:'已发起',completed:'有结果',failed:'失败',cancelled:'取消',unknown:'未确认'}
     const usage=goal?'<details class="studio-part"><summary>模型调用 · '+r.calls.length+' / '+r.limit+' 次</summary>'+
       r.calls.map(c=>'<p>'+esc(c.phase==='coordinate'?'核对回执':c.phase==='role'?r.roles?.[c.role]?.role:r.parts[c.step].name)+' · '+esc(c.name)+' · '+esc(c.model)+(c.fallback?' · 备用':'')+' · '+esc(outcome[c.status])+'</p>').join('')+'</details>':''
-    const output=goal?(r.answer?'<h3>'+(done?'成果 · 已通过模型复核':'待核对的成果')+'</h3>'+code(r.answer):''):done?'<h3>'+(r.kind==='save'?'试跑通过，已保存为停用技能':r.kind==='team'?'汇总结果':'运行结果')+'</h3>'+code(r.parts.at(-1).result):''
+    const output=r.comparison?experiment(r):goal?(r.answer?'<h3>'+(done?'成果 · 已通过模型复核':'待核对的成果')+'</h3>'+code(r.answer):''):done?'<h3>'+(r.kind==='save'?'试跑通过，已保存为停用技能':r.kind==='team'?'汇总结果':'运行结果')+'</h3>'+code(r.parts.at(-1).result):''
     const steps=r.parts.map((p,i)=>'<details class="studio-part"><summary>'+esc(p.name)+' · '+label(p.state)+'</summary><p>'+esc(p.goal)+'</p>'+
       (p.result==null||(goal?r.answer&&i===r.parts.length-2:done&&i===r.parts.length-1)?'':code(p.result))+'</details>').join('')
     open(r.title,'<p>'+label(r.state)+' · '+r.done+' / '+r.total+' 步</p>'+
       (r.reference?'<p>参考技能 · '+esc(r.reference)+'</p>':'')+
-      (r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+output+coordination(r)+toolCard(r)+usage+steps+
+      (r.follow?'<p>跟进第 '+r.follow.round+' / '+r.follow.rounds+' 轮 · '+esc(r.follow.root.slice(0,8))+'</p>'+
+        (r.follow.proof?'<strong>已满足停止条件 · 成果原文</strong>'+code(r.follow.proof):'')+action('openRun','查看上一轮',r.follow.from):'')+
+      (r.diagnosis?'<div class="warning run-diagnosis"><strong>自动诊断 · '+esc(r.diagnosis.title)+'</strong>'+
+        '<p>'+(r.diagnosis.step?'第 '+r.diagnosis.step+' 步未完成。':'')+esc(r.diagnosis.action)+'</p></div>':
+        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+output+coordination(r)+toolCard(r)+usage+steps+
       (r.memories?.length?'<details class="studio-part"><summary>本次引用的记忆 · '+r.memories.length+' 条</summary>'+r.memories.map(code).join('')+'</details>':'')+
       (r.lesson?action('lesson','保存复核经验',id):'')+
+      (r.canImprove?action('improve','改进原技能',id):'')+
       (r.materials?.length?'<details class="studio-part"><summary>已确认的文件片段 · '+r.materials.length+' 份</summary>'+r.materials.map(material).join('')+'</details>':'')+
       (r.input?'<details class="studio-part"><summary>输入材料</summary>'+code(r.input)+'</details>':'')+
-      '<div class="dialog-actions">'+(r.answer?action('exportGoal','下载文本',id):'')+(goal&&done?action('write','保存到工作区',id)+action('learn','提炼为技能',id,true):'')+(['queued','running','cancelling'].includes(r.state)?action('detail','刷新进度',id):'')+controls(r)+'</div>')
+      '<div class="dialog-actions">'+(r.answer?action('exportGoal','下载文本',id):'')+(goal&&done?(!items.tracks?.some(f=>f.root===id||f.latest===id&&['active','paused'].includes(f.state))?action('follow','设置长期跟进',id):'')+action('write','保存到工作区',id)+action('learn','提炼为技能',id,true):'')+(['queued','running','cancelling'].includes(r.state)?action('detail','刷新进度',id):'')+controls(r)+'</div>')
   }
   function page(){
     const head=heading('插件与渠道','仅本机主人可操作。新平台适配器为预览版，启用后请用真实私聊验证收发。',tab==='plugin'?action('refresh','同步 GitHub 目录'):'')
@@ -200,7 +230,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       panel('Telegram',bound()?'内置 · 已绑定':'内置 · 待绑定','保留已有主人私聊、远程审批和任务推送。请用本机命令行管理绑定。','<code>telegram queue</code>')
     if(tab==='studio'&&items.memory){
       const {memory,skills,jobs}=items
-      extra=inbox(items.inbox)+history(items.runs)
+      extra=inbox(items.inbox)+tracking(items.tracks)+history(items.runs)
       cards=panel('自主目标','规划 · 执行 · 复核','输入目标和材料，自动拆解任务并检查成果。可以给复杂步骤指定模型，设置调用上限。',action('goal','新建目标','',true))+
         panel('多角色协作','2 至 4 个角色','独立会话并行分析，再汇总结果。每个角色和汇总会各调用一次模型。',action('team','拆分任务','',true))+
         panel('创建技能','最多 5 步','编辑提示词和样例。逐步试跑通过后保存，默认停用。每步调用一次模型。',action('save','编辑并试跑'))+
@@ -234,6 +264,9 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     await load()
     render()
     if(action==='approve'||action==='mute')return detail(id)
+    if(action==='follow')return notify('已设置长期跟进，首次运行时间见计划。')
+    if(action==='compare')return notify('已提交原版与候选版对照试跑。')
+    if(action==='adopt')return notify('候选版已保存并停用，核对后可启用或回退。')
     if(action==='lesson')return notify('已存为候选经验，请在「记忆审核」中确认。')
     if(action==='write')return open('已新建并校验文件',code(result.path)+'<p>'+result.bytes+' 字节 · SHA-256</p>'+code(result.sha256))
     if(action==='share'||action==='submit'||action==='goal'||action==='enqueue'||(tab==='studio'&&action==='resume'))notify('已加入后台任务，可离开本页，稍后查看结果。')
@@ -247,6 +280,44 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     if(a==='tab'){tab=id;await load();return render()}
     if(tab==='studio'){
       if(a==='expand'){expanded=!expanded;return render()}
+      if(a==='follow'){
+        const r=await api('studio',{action:'show',id})
+        if(!r.answer||r.state!=='completed')throw Error('请先核对已完成的目标。')
+        const count=(name,label,min,max,value)=>'<label>'+label+'<input name="'+name+'" required type="number" min="'+min+'" max="'+max+'" value="'+value+'"></label>'
+        open('设置长期跟进','<p>每轮只用上一轮成果与本次指令继续撰写。不会重新读取文件、调用外部工具或推送消息。</p>'+
+          '<details class="goal-member"><summary>核对首轮材料</summary>'+code(r.answer)+'</details>'+
+          form('follow',id,'<label>每轮跟进指令<textarea name="direction" maxlength="1200" required rows="3" placeholder="例如，每轮补充一个测试场景，保留已有内容。"></textarea></label>'+
+            '<label>提前停止条件（可选）<input name="until" maxlength="240" placeholder="例如，已经覆盖三种登录方式"></label>'+
+            '<div class="follow-range">'+count('hours','间隔（小时）',1,168,24)+count('rounds','最多轮数',1,12,3)+count('limit','每轮调用上限',3,7,5)+'</div>'+
+            '<div class="goal-summary"><strong id="follow-cap"></strong><p>所选模型 · '+esc(r.followModels.join('、'))+'</p>'+
+            '<small>按间隔自动调用，可能产生费用。结果未变或达到停止条件时提前结束，模型判断请人工复核。</small></div>','确认开启跟进'))
+        const f=document.getElementById('ext-form')
+        const update=()=>document.getElementById('follow-cap').textContent='最多自动调用 '+Number(f.elements.rounds.value)*Number(f.elements.limit.value)+' 次'
+        f.addEventListener('input',update)
+        return update()
+      }
+      if(['trackInfo','hold','unhold','end'].includes(a)){
+        const f=items.tracks.find(f=>f.root===id)
+        if(!f)throw Error('计划已变化，请刷新。')
+        if(a==='trackInfo')return open('跟进计划 · '+id.slice(0,8),code(f.direction)+
+          '<p>每 '+f.hours+' 小时一次 · 已安排 '+f.issued+' / '+f.rounds+' 轮 · 每轮最多 '+f.limit+' 次</p>'+
+          (f.until?'<h3>提前停止条件</h3>'+code(f.until):'')+action('openRun','查看原目标',id)+action('openRun','最新一轮',f.latest))
+        return confirmAction(({hold:'暂停跟进',unhold:'恢复跟进',end:'结束跟进'})[a],
+          f.direction+' · '+(a==='unhold'?'恢复后重新计时，后续轮次可能产生费用。':'已排队或正在运行的轮次不会取消。'+(a==='end'?'结束后无法恢复。':'')),
+          ()=>change(a,id,{confirm:true,revision:f.revision}))
+      }
+      if(a==='improve'){
+        const c=await api('studio',{action:'improve',id})
+        return open('改进原技能 · '+c.base.name,'<p>v'+esc(c.base.version)+' → v'+esc(c.spec.version)+' · 原版保留，试跑后由你决定是否采用。</p>'+
+          '<strong>原版最后一步</strong>'+code(c.base.steps.at(-1))+
+          form('compare',id,'<label>追加到最后一步的复核经验<textarea name="lesson" required rows="3" maxlength="240">'+esc(c.lesson)+'</textarea></label>'+
+          '<label>新样例<textarea name="input" required rows="3" maxlength="500" placeholder="请使用不含敏感信息的独立样例"></textarea></label>'+
+          '<small>原版与候选版共享前置结果，最后一步分别运行。默认模型最多调用 '+c.calls+' 次，试跑不会修改原技能。</small>','确认对照试跑'))
+      }
+      if(a==='adopt'){
+        const [key,ticket]=id.split(':')
+        return confirmAction('采用候选版','原版将保留为可回退版本。新版本会先停用，需手动启用。',()=>change(a,key,{ticket,confirm:true}))
+      }
       if(a==='mute')return change(a,id)
       if(a==='moreNotices'){allNotices=!allNotices;return render()}
       if(a==='snooze'||a==='dismiss'){
@@ -350,6 +421,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       }
       if(a==='resume'&&items.runs.find(r=>r.id===id)?.kind==='goal'){
         const run=await api('studio',{action:'show',id})
+        if(run.diagnosis?.retryable===false)return open('目标需要核对',code(run.diagnosis.action))
         const left=run.limit-run.calls.length
         if(!left&&!run.canExtend)return open('已达到总调用上限','<p>已有结果仍可查看。需要继续时请核对材料并新建目标。</p>')
         return open('继续目标','<p>还可调用 '+left+' 次。仅补跑未完成的部分，未确认的请求可能已计费。</p>'+
@@ -440,7 +512,8 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   }
   async function submit(form,d){
     const {action,id}=form.dataset
-    if(action==='write')d.confirm=true
+    if(['follow','compare','write'].includes(action))d.confirm=true
+    if(action==='follow')for(const key of ['hours','rounds','limit'])d[key]=Number(d[key])
     if(action==='goal'){
       if(document.getElementById('goal-path').value.trim())throw Error('请点击「加入材料」，或清空未加入的路径。')
       if(d.reference)d.referenceReview=JSON.stringify(items.skills.find(s=>s.id===d.reference)?.active)
