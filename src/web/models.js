@@ -6,16 +6,18 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
   const kinds={account:'账户模型',token:'独立 Token',byok:'自有服务商 · BYOK'}
   const money=value=>value==null?'暂不可用':'$'+esc(value)
   let catalog,identity,service=false,flow,details,epoch=0
+  const pendingKey='agent-account-flow'
   const cloud=(action,id)=>api('cloud',{action,id,service})
   const models=(action,extra={})=>api('models',{action,...extra})
   const selected=()=>catalog?.profiles.find(s=>s.name===catalog.active)
 
   function cancel() {
     if (!flow) return
+    sessionStorage.removeItem(pendingKey)
     const previous=flow
     clearTimeout(previous.timer)
     flow=null
-    if (active()) void cloud('cancel',previous.id).catch(()=>{})
+    if (active()) void api('cloud',{action:'cancel',id:previous.id,service:previous.service}).catch(()=>{})
   }
   function reset() {
     epoch++
@@ -136,24 +138,41 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
 
   async function login() {
     const {loginUrl,id}=await cloud('login')
-    const state=flow={id}
-    open('登录 OpenCoT ID',`<p>在智能体所在机器的系统浏览器中完成授权。链接两分钟内有效，请勿转发。</p>
-      <p><a href="${esc(loginUrl)}" target="_blank" rel="noopener noreferrer">打开 OpenCoT ID 登录页 ↗</a></p>
-      <p>如桌面窗口无法打开链接，请复制到系统浏览器。</p>
+    sessionStorage.setItem(pendingKey,JSON.stringify({id,service,started:Date.now()}))
+    open('登录 OpenCoT ID',`<p>在本机浏览器中授权 OpenCoT Agent，完成后自动返回此页面。链接五分钟内有效，请勿转发。</p>
+      <p><a id="sign-continue" href="${esc(loginUrl)}" referrerpolicy="no-referrer">前往 ${esc(new URL(loginUrl).hostname)} 登录并授权 →</a></p>
+      <p>桌面端如无法跳转，请复制到本机系统浏览器，完成后返回此窗口。</p>
       <textarea readonly id="sign-url" aria-label="登录地址">${esc(loginUrl)}</textarea>
       <div class="dialog-actions">${btn('close','取消登录')}${btn('m-copy','复制地址','logs','primary')}</div>`)
+    watch(id,service)
+  }
+  function resume() {
+    const raw=sessionStorage.getItem(pendingKey)
+    if (!raw) return
+    const prior=JSON.parse(raw)
+    if (Date.now()-prior.started>390000) {
+      sessionStorage.removeItem(pendingKey)
+      return notify('授权已超时，请重新登录。',true)
+    }
+    open('返回 OpenCoT Agent',`<p>正在确认授权结果…</p><div class="dialog-actions">${btn('close','取消登录')}</div>`)
+    watch(prior.id,prior.service)
+  }
+  function watch(id,serviceIdentity) {
+    const state=flow={id,service:serviceIdentity}
     const poll=async()=>{
       if (flow!==state || !active()) return
       try {
-        const result=await cloud('poll',id)
+        const result=await api('cloud',{action:'poll',id,service:state.service})
         if (flow!==state) return
         if (result.waiting) {state.timer=setTimeout(poll,1200);return}
+        sessionStorage.removeItem(pendingKey)
         flow=null
         dialog.close()
         await refresh()
-        notify(result.signedIn?'登录成功':'登录已失效',!result.signedIn)
+        notify(result.cancelled?'已取消授权':result.signedIn?'登录成功':'登录已失效',!result.signedIn&&!result.cancelled)
       } catch(e) {
         if (flow===state) {
+          sessionStorage.removeItem(pendingKey)
           flow=null
           dialog.close()
           showError(e)
@@ -212,5 +231,5 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
     if (action==='m-backup') confirmAction('更改备用模型',id==='off'?'关闭自动切换。':
       '当平台不可用、余额不足或所选模型下线时，'+id+' 将收到完整会话、相关记忆及任务上下文。请确认你信任该服务商。',()=>commit('fallback',{name:id,confirm:true}))
   }
-  return {load,page,click,fields,submit,reset,cancel}
+  return {load,page,click,fields,submit,reset,cancel,resume}
 }

@@ -10,16 +10,21 @@ const clean = value => typeof value==='string'?value.replace(/[\x00-\x1f\x7f]/g,
 const unavailable = () => new Error('OpenCoT ID 或钱包暂不可用，请检查连接、授权、凭据和 Windows 用户身份。')
 export function loginAddress(raw) {
   const url=URL.parse(raw)
-  const p=url?.searchParams
-  if (!url || url.origin!=='https://id.opencot.ai' || url.pathname!=='/realms/opencot-dev/protocol/openid-connect/auth' ||
-      url.username || url.password || url.hash || p.get('client_id')!=='opencot-desktop' ||
+  if (!url || !['https://dev.opencot.ai','https://opencot.ai'].includes(url.origin) ||
+      url.pathname!=='/agent/authorize' || url.username || url.password || url.search) throw unavailable()
+  const p=new URLSearchParams(url.hash.slice(1))
+  const callback=URL.parse(p.get('redirect_uri'))
+  if (p.size!==9 || new Set(p.keys()).size!==9 || p.get('client_id')!=='opencot-agent' ||
       p.get('response_type')!=='code' || p.get('code_challenge_method')!=='S256' ||
-      !['nonce','state','code_challenge'].every(k=>/^[a-zA-Z0-9_-]{32,128}$/.test(p.get(k)||'')) ||
-      !/^http:\/\/127\.0\.0\.1:\d{1,5}\/callback$/.test(p.get('redirect_uri')||'')) throw unavailable()
+      p.get('scope')!=='openid profile' || p.get('prompt')!=='consent' ||
+      !['nonce','state','code_challenge'].every(k=>/^[a-zA-Z0-9_-]{43}$/.test(p.get(k)||'')) ||
+      !callback || Number(callback.port)<1024 ||
+      p.get('redirect_uri')!=='http://127.0.0.1:'+callback.port+'/callback') throw unavailable()
   return url.href
 }
 
 function accountView(data) {
+  if (data.cancelled===true) return {signedIn:false,cancelled:true}
   if (data.signedIn===false) return {signedIn:false,expired:!!data.expired,pending:!!data.pending}
   if (!data.signedIn || !id(data.accountId)) throw unavailable()
   return {signedIn:true,accountId:data.accountId,displayName:clean(data.displayName),canBind:!!data.canBind,
@@ -30,14 +35,18 @@ function accountView(data) {
 
 // The native process owns the loopback receiver, PKCE, token validation,
 // credential encryption, rotation and fixed-origin wallet requests.
-function invoke(home, service, args, input, onURL, signal) {
+function invoke(home, service, args, input, onURL, signal, options={}) {
   const env={OPENCOT_CLOUD_LOGIN:service?'agent-service':'agent',OPENCOT_RUNTIME_DB:join(home,'runtime.sqlite'),OPENCOT_HOME:home}
+  if (onURL) {
+    if (options.site) env.OPENCOT_AGENT_LOGIN_SITE=options.site
+    if (options.port) env.OPENCOT_AGENT_RETURN_PORT=String(options.port)
+  }
   for (const k of ['PATH','SystemRoot','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','ProgramData']) {
     if (process.env[k]) env[k]=process.env[k]
   }
   return new Promise((resolve,reject)=>{
     const child=spawn(binary,['--cloud',...args],{cwd:home,env,windowsHide:true,stdio:['pipe','pipe','ignore'],
-      signal,timeout:onURL?210000:60000})
+      signal,timeout:onURL?390000:60000})
     let result, sent=false
     child.on('error',()=>reject(unavailable()))
     child.stdin.on('error',()=>{})
@@ -80,7 +89,7 @@ export class Identity {
     this.flow?.controller.abort()
     this.flow=null
   }
-  async command(action,target) {
+  async command(action,target,options={}) {
     if (action==='poll') {
       const flow=this.flow
       if (!flow || flow.id!==target) throw new Error('登录请求已失效，请重试。')
@@ -99,10 +108,14 @@ export class Identity {
     if (this.flow && !this.flow.done && action!=='status') throw new Error('正在等待浏览器授权。')
     if (action==='login') {
       if (process.platform!=='win32') throw new Error('OpenCoT ID login requires Windows credential storage.')
+      const site=options.site || process.env.OPENCOT_AGENT_LOGIN_SITE || 'https://dev.opencot.ai'
+      const port=options.port
+      if (!['https://dev.opencot.ai','https://opencot.ai'].includes(site) ||
+          (port!=null && (!Number.isInteger(port)||port<1024||port>65535))) throw unavailable()
       const flow=this.flow={id:randomUUID(),controller:new AbortController()}
       return new Promise((resolve,reject)=>{
         const ready=url=>resolve({loginUrl:url,id:flow.id})
-        this.run(this.home,this.service,['login'],null,ready,flow.controller.signal)
+        this.run(this.home,this.service,['login'],null,ready,flow.controller.signal,{site,port})
           .then(data=>{flow.result=accountView(data)})
           .catch(()=>reject(unavailable()))
           .finally(()=>{flow.done=true})

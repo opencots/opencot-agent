@@ -63,16 +63,17 @@ export class Models {
   async profile() {
     return await exists(join(this.home,'config.json')) ? load(this.home):null
   }
-  async account(body) {
+  async account(body,port) {
     shape(body,['action','id','service'])
     const {action,id,service}=body
+    const loginOptions=action==='login'?{port,site:process.env.OPENCOT_AGENT_LOGIN_SITE}:undefined
     guard(!service||service===true)
     guard(['login','logout','status','bind','revoke','poll','cancel','wallet'].includes(action))
     if (['poll','revoke'].includes(action)) guard(typeof id==='string' && id.length<=128)
     if (service) {
       const live=await status(this.home)
       guard(live.service && live.auth==='account','请先使用账号模型启动 Windows 系统服务。')
-      return request(this.home,'account',{action,id})
+      return request(this.home,'account',{action,id,loginOptions})
     }
     if (!await this.profile()) {
       await mkdir(this.home,{recursive:true,mode:0o700})
@@ -85,7 +86,7 @@ export class Models {
       guard(user.signedIn,'请先登录 OpenCoT ID。')
       return wallet(this.home,{auth:'account',accountId:user.accountId},{before:id})
     }
-    return this.identity.command(action,id)
+    return this.identity.command(action,id,loginOptions)
   }
 
   async command(body) {
@@ -174,7 +175,7 @@ export async function modelCLI(home,cmd,args,flags,input) {
     let result=await manager.account({action,id:name,service})
     if (action==='login') {
       const {loginUrl,id}=result
-      console.log(flags.json?JSON.stringify(result):'请在本机浏览器打开以下一次性登录地址，勿转发。请在两分钟内完成登录。\n'+loginUrl)
+      console.log(flags.json?JSON.stringify(result):'请在本机浏览器打开以下一次性登录地址，勿转发。请在五分钟内完成登录。\n'+loginUrl)
       do {
         await sleep(750)
         result=await manager.account({action:'poll',id,service})

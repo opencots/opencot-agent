@@ -345,7 +345,7 @@ export async function openConsole(home, port, flags = {}) {
           result={ok:true}
         } else if (route==='cloud'||route==='models') {
           requireInput(!remote && models,'仅限本机管理。',403)
-          result=route==='cloud'?await models.account(body):await models.command(body)
+          result=route==='cloud'?await models.account(body,flags.desktop?undefined:actual):await models.command(body)
         } else {
           result=await dispatch(home,route,body,initial,store,{source,role,actor,expires:ctx.expires,...(workspace?{workspace:true}:{})})
           if (remote && workspace && ['conversation','notes'].includes(route)) {

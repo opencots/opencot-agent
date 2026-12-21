@@ -813,11 +813,12 @@ async function loginRemote(form,credential) {
 }
 async function connect(signedIn=false) {
   const ticket=location.hash.slice(1)
+  const returned=!remote && ticket==='account-return'
   history.replaceState(null,'',location.pathname)
   if (remote) {
     try { session=signedIn || (await api('session')).authenticated }
     catch { return signIn() }
-  } else if (ticket) {
+  } else if (ticket && !returned) {
     try {
       const logged=await api('login',{},ticket)
       session=logged.session
@@ -827,6 +828,11 @@ async function connect(signedIn=false) {
   if (!session) return disconnected()
   clearInterval(timer)
   await sync()
+  if (returned && session && data) {
+    await modelPanel.load(data.instance)
+    go('models')
+    modelPanel.resume()
+  }
   if (session) timer=setInterval(()=>{ if (!locked&&!pending&&!document.hidden) sync() },5000)
 }
 document.addEventListener('visibilitychange',()=>{

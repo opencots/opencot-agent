@@ -106,7 +106,7 @@ export async function serve(home, report, transport, host, system) {
     }
   }
 
-  const handle = async ({ method, session, prompt, id, action, text, options }) => {
+  const handle = async ({ method, session, prompt, id, action, text, options, loginOptions }) => {
     if (!accepting) throw new Error('Service is starting.')
     if (method === 'status') return snapshot()
     if (method === 'health') return health.sample()
@@ -115,7 +115,7 @@ export async function serve(home, report, transport, host, system) {
         if (state!=='ready'||!core) throw new Error('Service not ready.')
         return core.balance(id)
       }
-      return identity.command(action,id)
+      return identity.command(action,id,loginOptions)
     }
     if (method === 'update' || method === 'backup') {
       if (!ops || state !== 'ready') throw new Error('Maintenance unavailable.')

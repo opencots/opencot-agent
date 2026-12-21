@@ -256,8 +256,42 @@ test('Chrome: account sign-in handoff, switch model providers and display separa
   await page.click('#nav [data-page=models]')
   await press('m-login')
   const url=await page.inputValue('#sign-url')
-  assert.equal(new URL(url).origin,'https://id.opencot.ai')
-  await press('close')
+  assert.equal(new URL(url).origin,'https://dev.opencot.ai')
+  const params=new URLSearchParams(new URL(url).hash.slice(1))
+  assert.equal(params.get('client_id'),'opencot-agent')
+  const redirect=new URL(params.get('redirect_uri'))
+  redirect.search=new URLSearchParams({state:params.get('state'),iss:'https://id.opencot.ai/realms/opencot-dev',error:'access_denied'})
+  // The identity site is simulated. The loopback listener, 303, original
+  // tab's sessionStorage and console polling are the installed implementation.
+  const site=process.env.OPENCOT_TEST_AGENT_PORTAL
+  await page.route('https://dev.opencot.ai/agent/authorize**',r=>{
+    if (!site) return r.fulfill({contentType:'text/html',body:'<a id="deny" href="'+redirect.href+'">取消授权</a>'})
+    const asset=new URL(r.request().url()).pathname.split('/').at(-1)
+    const type=({authorize:'html','authorize.js':'js','authorize.css':'css'})[asset]
+    if (!type) return r.abort()
+    return r.fulfill({path:join(site,'authorize.'+type),headers:{
+      'Referrer-Policy':'no-referrer','Cache-Control':'no-store',
+      'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"}})
+  })
+  await page.click('#sign-continue')
+  if (site) {
+    await page.locator('#permissions:visible').waitFor()
+    assert.equal(page.url(),'https://dev.opencot.ai/agent/authorize')
+    const target=new URL(await page.locator('#approve').getAttribute('href'))
+    assert.equal(target.origin,'https://id.opencot.ai')
+    assert.equal(target.searchParams.get('client_id'),'opencot-agent')
+    assert.equal(target.searchParams.get('redirect_uri'),params.get('redirect_uri'))
+    assert.equal(target.searchParams.get('state'),params.get('state'))
+    await shot('portal')
+    await page.setViewportSize({width:390,height:844})
+    await shot('portal-mobile')
+    await page.setViewportSize({width:1320,height:870})
+  }
+  await page.click('#deny')
+  await page.waitForURL(new URL(app.url).origin+'/')
+  await page.locator('#nav [data-page=models][aria-current=page]').waitFor()
+  await page.locator('dialog[open]').waitFor({state:'hidden'})
+  await page.locator('[data-do=m-login]').waitFor()
   await press('m-new')
   await page.fill('[name=name]','local')
   await page.fill('[name=baseUrl]',init[2])

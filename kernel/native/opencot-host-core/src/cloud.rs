@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
-// Modified 2026-12-21 by OpenCoT Agent contributors for isolated identities and wallet queries.
+// Modified 2026-12-21 by OpenCoT Agent contributors for portal login, isolated identities and wallet queries.
 
 //! Local account bridge. Separate from the agent RPC router:
 //! no model tool, remote message or renderer can supply an actor identity.
@@ -50,7 +50,19 @@ fn issuer() -> &'static str {
         "http://127.0.0.1:18080/realms/opencot"
     }
 }
-const CLIENT: &str = "opencot-desktop";
+const DESKTOP: &str = "opencot-desktop";
+const AGENT: &str = "opencot-agent";
+
+// Sessions created before 0.9.3 were issued to the desktop client. Keep
+// their issuer-bound storage and use that client only for refresh/logout.
+fn session_client(session: &Value) -> Result<&'static str> {
+    match session.get("clientId") {
+        None => Ok(DESKTOP),
+        Some(v) if v == DESKTOP => Ok(DESKTOP),
+        Some(v) if v == AGENT => Ok(AGENT),
+        _ => Err(anyhow!("unknown session client")),
+    }
+}
 
 pub fn dispatch(args: &[String]) -> ExitCode {
     let response = run(args).unwrap_or_else(|_| json!({"error":"unavailable"}));
@@ -76,7 +88,14 @@ fn random() -> Result<String> {
     Ok(B64.encode(data))
 }
 
-fn parse_callback(line: &str, state: &str) -> Result<String> {
+#[derive(Debug, PartialEq)]
+enum LoginResult {
+    Code(String),
+    Denied,
+    Failed,
+}
+
+fn parse_callback(line: &str, state: &str) -> Result<LoginResult> {
     let target = line
         .trim_end()
         .strip_prefix("GET /callback?")
@@ -88,64 +107,53 @@ fn parse_callback(line: &str, state: &str) -> Result<String> {
         ensure!(values.insert(k, v).is_none(), "duplicate");
     }
     ensure!(
-        !values.contains_key("error")
-            && values.get("state").map(|s| s.as_ref()) == Some(state)
+        values.get("state").map(|s| s.as_ref()) == Some(state)
             && values.get("iss").map(|s| s.as_ref()) == Some(issuer()),
         "callback mismatch"
     );
-    Ok(values
+    if let Some(error) = values.get("error") {
+        ensure!(!values.contains_key("code"), "ambiguous result");
+        return Ok(if error == "access_denied" {
+            LoginResult::Denied
+        } else {
+            LoginResult::Failed
+        });
+    }
+    Ok(LoginResult::Code(values
         .get("code")
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("code"))?
-        .to_string())
+        .to_string()))
 }
 
-fn authorize(client: &Client) -> Result<Value> {
-    let realm = issuer();
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let addr = listener.local_addr()?;
-    let redirect = format!("http://{addr}/callback");
-    let (state, nonce, verifier) = (random()?, random()?, random()?);
-    let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
-    let mut auth = Url::parse(&format!("{realm}/protocol/openid-connect/auth"))?;
-    auth.query_pairs_mut().extend_pairs([
-        ("client_id", CLIENT),
-        ("scope", "openid profile"),
-        ("response_type", "code"),
-        ("redirect_uri", &redirect),
-        ("state", &state),
-        ("nonce", &nonce),
-        ("code_challenge", &challenge),
-        ("code_challenge_method", "S256"),
-        ("prompt", "login"),
-    ]);
-    println!("{}", json!({"loginUrl":auth.as_str()}));
-    std::io::stdout().flush()?;
-    listener.set_nonblocking(true)?;
-    let start = Instant::now();
-    let mut stream = loop {
-        ensure!(start.elapsed() < Duration::from_secs(120), "timeout");
-        match listener.accept() {
-            Ok((s, _)) => break s,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50))
-            }
-            Err(e) => return Err(e.into()),
-        }
-    };
-    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-    let mut lines = BufReader::new((&stream).take(16384)).lines();
-    let code = parse_callback(
-        &lines.next().ok_or_else(|| anyhow!("invalid callback"))??,
-        &state,
-    )?;
+fn login_portal(site: &str, params: &str) -> Result<Url> {
+    ensure!(
+        matches!(site, "https://dev.opencot.ai" | "https://opencot.ai"),
+        "invalid login site"
+    );
+    let mut url = Url::parse(&format!("{site}/agent/authorize"))?;
+    url.set_fragment(Some(params));
+    Ok(url)
+}
+
+fn callback_response(port: Option<u16>) -> String {
+    let common = "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nConnection: close\r\n";
+    if let Some(p) = port.filter(|n| *n >= 1024) {
+        return format!("HTTP/1.1 303 See Other\r\n{common}Location: http://127.0.0.1:{p}/#account-return\r\nContent-Length: 0\r\n\r\n");
+    }
+    format!("HTTP/1.1 200 OK\r\n{common}Content-Type: text/plain; charset=utf-8\r\n\r\n请返回 OpenCoT Agent 查看授权结果。")
+}
+
+fn read_redirect(stream: &std::net::TcpStream, addr: std::net::SocketAddr, state: &str) -> Result<LoginResult> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut lines = BufReader::new(stream.take(16384)).lines();
+    let code = parse_callback(&lines.next().ok_or_else(|| anyhow!("invalid callback"))??, state)?;
     let mut host = false;
-    loop {
-        let line = lines
-            .next()
-            .ok_or_else(|| anyhow!("incomplete callback"))??;
+    for line in lines {
+        let line = line?;
         if line.is_empty() {
-            break;
+            ensure!(host, "host");
+            return Ok(code);
         }
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("host") {
@@ -154,14 +162,71 @@ fn authorize(client: &Client) -> Result<Value> {
             }
         }
     }
-    ensure!(host, "host");
-    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\nReturn to OpenCoT to check your login.")?;
+    Err(anyhow!("incomplete callback"))
+}
+
+fn authorize(client: &Client) -> Result<Option<Value>> {
+    let realm = issuer();
+    let client_id = if agent() { AGENT } else { DESKTOP };
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let redirect = format!("http://{addr}/callback");
+    let (state, nonce, verifier) = (random()?, random()?, random()?);
+    let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
+    let mut auth = Url::parse(&format!("{realm}/protocol/openid-connect/auth"))?;
+    auth.query_pairs_mut().extend_pairs([
+        ("client_id", client_id),
+        ("scope", "openid profile"),
+        ("response_type", "code"),
+        ("redirect_uri", &redirect),
+        ("state", &state),
+        ("nonce", &nonce),
+        ("code_challenge", &challenge),
+        ("code_challenge_method", "S256"),
+        ("prompt", if agent() { "consent" } else { "login" }),
+    ]);
+    if agent() {
+        let site = std::env::var("OPENCOT_AGENT_LOGIN_SITE")
+            .unwrap_or_else(|_| "https://dev.opencot.ai".into());
+        auth = login_portal(&site, auth.query().ok_or_else(|| anyhow!("query"))?)?;
+    }
+    println!("{}", json!({"loginUrl":auth.as_str()}));
+    std::io::stdout().flush()?;
+    listener.set_nonblocking(true)?;
+    let start = Instant::now();
+    let (mut stream, code) = loop {
+        ensure!(start.elapsed() < Duration::from_secs(if agent() { 300 } else { 120 }), "timeout");
+        match listener.accept() {
+            Ok((mut s, _)) => {
+                // Browsers can speculatively open and drop an empty socket.
+                // Only a complete response matching this login consumes it.
+                if let Ok(code) = read_redirect(&s, addr, &state) {
+                    break (s, code);
+                }
+                let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    // The console port is supplied locally, never by the website or callback.
+    let port = if agent() {
+        std::env::var("OPENCOT_AGENT_RETURN_PORT").ok().and_then(|v| v.parse().ok())
+    } else { None };
+    stream.write_all(callback_response(port).as_bytes())?;
     drop(stream);
+    let code = match code {
+        LoginResult::Code(code) => code,
+        LoginResult::Denied => return Ok(None),
+        LoginResult::Failed => return Err(anyhow!("authorization failed")),
+    };
     let tokens: Value = client
         .post(format!("{realm}/protocol/openid-connect/token"))
         .form(&[
             ("grant_type", "authorization_code"),
-            ("client_id", CLIENT),
+            ("client_id", client_id),
             ("redirect_uri", &redirect),
             ("code", &code),
             ("code_verifier", &verifier),
@@ -179,12 +244,12 @@ fn authorize(client: &Client) -> Result<Value> {
     let key = DecodingKey::from_jwk(keys.find(&kid).ok_or_else(|| anyhow!("kid"))?)?;
     let mut validation = Validation::new(Algorithm::RS256);
     validation.set_issuer(&[issuer()]);
-    validation.set_audience(&[CLIENT]);
+    validation.set_audience(&[client_id]);
     validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
     validation.leeway = 0;
     let claims = decode::<Value>(jwt, &key, &validation)?.claims;
     ensure!(
-        field(&claims, "nonce")? == nonce && field(&claims, "azp")? == CLIENT,
+        field(&claims, "nonce")? == nonce && field(&claims, "azp")? == client_id,
         "invalid id"
     );
     let access = field(&tokens, "access_token")?;
@@ -198,7 +263,7 @@ fn authorize(client: &Client) -> Result<Value> {
         field(&profile, "sub")? == field(&claims, "sub")?,
         "subject mismatch"
     );
-    Ok(json!({"access":access,"refresh":field(&tokens,"refresh_token")?}))
+    Ok(Some(json!({"access":access,"refresh":field(&tokens,"refresh_token")?,"clientId":client_id})))
 }
 
 #[cfg(windows)]
@@ -353,7 +418,7 @@ fn verify_at(
                 .post(format!("{realm}/protocol/openid-connect/token"))
                 .form(&[
                     ("grant_type", "refresh_token"),
-                    ("client_id", CLIENT),
+                    ("client_id", session_client(session)?),
                     ("refresh_token", field(&session, "refresh")?),
                 ])
                 .send()?;
@@ -618,6 +683,7 @@ fn run(args: &[String]) -> Result<Value> {
         "login" => {
             let (ticket, session) = authorized.ok_or_else(|| anyhow!("login"))?;
             ensure!(consume_ticket(&db, &ticket)?, "superseded login");
+            let Some(session) = session else { return Ok(json!({"signedIn":false,"cancelled":true})); };
             session
         }
         "status" | "logout" | "bind" | "revoke" | "drive" | "connect" => {
@@ -638,7 +704,7 @@ fn run(args: &[String]) -> Result<Value> {
         let oidc = client
             .post(format!("{realm}/protocol/openid-connect/logout"))
             .form(&[
-                ("client_id", CLIENT),
+                ("client_id", session_client(&session)?),
                 ("refresh_token", field(&session, "refresh")?),
             ])
             .send()
@@ -867,15 +933,34 @@ mod tests {
     }
 
     #[test]
+    fn isolated_agent_client_and_loopback_return() {
+        assert_eq!(session_client(&json!({})).unwrap(), DESKTOP);
+        assert_eq!(session_client(&json!({"clientId":AGENT})).unwrap(), AGENT);
+        assert!(session_client(&json!({"clientId":"oct-web"})).is_err());
+        for site in ["https://dev.opencot.ai", "https://opencot.ai"] {
+            let url = login_portal(site, "state=a").unwrap();
+            assert_eq!(url.path(), "/agent/authorize");
+            assert_eq!(url.fragment(), Some("state=a"));
+            assert!(url.query().is_none());
+        }
+        assert!(login_portal("https://opencot.ai@invalid.example", "state=a").is_err());
+        assert!(callback_response(Some(51001)).contains("Location: http://127.0.0.1:51001/#account-return\r\n"));
+        assert!(!callback_response(None).contains("Location:"));
+        assert!(!callback_response(Some(80)).contains("Location:"));
+    }
+
+    #[test]
     fn callback_bound_to_issuer_path_and_state() {
         let realm = issuer();
         let req = format!("GET /callback?iss={realm}&state=expected&code=test HTTP/1.1");
-        assert_eq!(parse_callback(&req, "expected").unwrap(), "test");
+        assert_eq!(parse_callback(&req, "expected").unwrap(), LoginResult::Code("test".into()));
+        assert_eq!(parse_callback(&req.replace("code=test", "error=access_denied"), "expected").unwrap(), LoginResult::Denied);
+        assert_eq!(parse_callback(&req.replace("code=test", "error=server_error"), "expected").unwrap(), LoginResult::Failed);
         for invalid in [
             req.replace("expected", "other"),
             req.replace("callback", "wrong"),
             req.replace(issuer(), "https://example.invalid"),
-            req.replace("code=test", "error=access_denied"),
+            req.replace("code=test", "code=x&error=access_denied"),
             req.replace("code=test", "code=x&code=test"),
         ] {
             assert!(parse_callback(&invalid, "expected").is_err());
