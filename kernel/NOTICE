@@ -1,0 +1,174 @@
+OpenCoT — Open Chain-of-Thought Agent Host
+Copyright (C) 2026 OpenCoT contributors
+
+This product includes software developed by the OpenCoT project, licensed
+under the GNU Lesser General Public License v3.0 or later
+(LGPL-3.0-or-later). See the LICENSE file for the LGPL-3.0 text and
+LICENSE-GPL-3.0 for the GNU General Public License v3.0 text, which LGPL-3.0
+incorporates by reference.
+
+------------------------------------------------------------------------------
+This product also contains software from third parties, listed below.
+The respective copyright notices and license texts are reproduced in full,
+as required by the upstream licenses.
+------------------------------------------------------------------------------
+
+
+==============================================================================
+1. pi  (https://github.com/earendil-works/pi)
+   Used by: native/opencot-llm-rs  (a Rust port of @earendil-works/pi-ai)
+==============================================================================
+
+The Rust crate `opencot-llm-rs` in this repository is a port of the TypeScript
+package `@earendil-works/pi-ai` v0.85.1 from the pi project. Ported portions
+include the provider and model catalogue, the streaming event model, and the
+provider-facing request and response shapes.
+
+The pi project is distributed under the MIT License:
+
+  MIT License
+
+  Copyright (c) 2025 Mario Zechner
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+
+==============================================================================
+2. cordis, cosmokit, include, loader  (vendored under vendor/)
+   Origin: the Koishi project by Shigma
+==============================================================================
+
+Vendored copies of the following packages are included in this repository under
+vendor/. Each is distributed under the MIT License:
+
+  MIT License
+
+  Copyright (c) 2021-present Shigma
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+
+------------------------------------------------------------------------------
+3. OpenCoT-owned Cordis HMR
+   Location: vendor/hmr
+------------------------------------------------------------------------------
+
+`vendor/hmr` is OpenCoT-owned code and is distributed under the project
+license, LGPL-3.0-or-later. It is an independent development-only generation
+watcher built on Node.js public filesystem APIs. It does not contain DSH HMR
+code and does not depend on DSH packages or private Node loader APIs.
+
+
+==============================================================================
+4. uv  (https://github.com/astral-sh/uv)
+   fnm (https://github.com/Schniz/fnm)
+   Shipped as unmodified release binaries under
+   apps/desktop/resources/bin/, fetched by `pnpm fetch:runtime-tools`.
+==============================================================================
+
+No source from these projects is vendored. The binaries are redistributed so
+that a packaged OpenCoT can pin and install per-workspace runtimes without
+depending on what the user happens to have installed.
+
+  uv  — Copyright (c) Astral Software Inc.
+        Dual-licensed Apache-2.0 OR MIT. Both texts are shipped beside the
+        binary as `uv-LICENSE-APACHE` and `uv-LICENSE-MIT`, because
+        Apache-2.0 section 4 requires that recipients of the binary receive a
+        copy of the License; pointing at a file that travels with it satisfies
+        that without inlining the full text here.
+
+  fnm — Copyright (c) Gal Schlezinger. **GPL-3.0**, not MIT: the
+        repository's LICENSE and its package.json both say GPLv3. The
+        full text ships beside the binary as `fnm-LICENSE`, and the
+        corresponding source is the upstream tag this binary came from
+        (v1.39.0, https://github.com/Schniz/fnm), unmodified.
+        Redistributed as a separate program alongside OpenCoT: it is not
+        linked into, and is not a dependency of, the LGPL-covered code.
+
+The binaries themselves are not committed to git: `.gitignore` excludes
+`apps/desktop/resources/bin/{uv,fnm}*`, and `scripts/fetch-runtime-tools.mjs`
+resolves the correct asset for the target platform from each project's GitHub
+release at packaging time.
+
+
+==============================================================================
+5. SAG-Wiki  (https://github.com/Zleap-AI/SAG-Wiki)
+   Used by: native/opencot-host-core/src/knowledge/sag2.rs,
+            native/opencot-llm-rs/src/decision.rs
+==============================================================================
+
+The built-in knowledge base's SAG2 retrieval loop (term activation, per-term
+expansion interleaving, shared-context evidence scoring and final rescoring)
+and its decision-model wire protocol are adapted from Zleap-AI/SAG-Wiki.
+Ported portions are rewritten in Rust for OpenCoT's `knowledge.sqlite`
+schema; no SAG-Wiki application source is vendored.
+
+SAG-Wiki is distributed under the MIT License:
+
+  MIT License
+
+  Copyright (c) 2026 sag contributors
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+
+------------------------------------------------------------------------------
+Note on dependencies
+
+This NOTICE covers source code that is vendored into or ported into this
+repository. The transitive dependency tree (Rust crates via Cargo, npm packages
+via pnpm) carries its own attribution obligations and is not enumerated here.
+A machine-generated third-party license report should be produced at release
+time, for example with:
+
+    cargo about generate --output-file THIRD-PARTY-RUST.html
+    pnpm licenses list --json > THIRD-PARTY-NPM.json
+------------------------------------------------------------------------------

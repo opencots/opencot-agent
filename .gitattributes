@@ -1,0 +1,3 @@
+* text=auto eol=lf
+kernel/native/** linguist-vendored
+kernel/THIRD-PARTY-RUST.html linguist-generated

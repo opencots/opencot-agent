@@ -1,0 +1,11 @@
+[workspace]
+members = [
+    "opencot-host-core",
+    "opencot-llm-rs",
+    "opencot-protocol",
+    "opencot-agent-core",
+    "opencot-tool-broker",
+    "opencot-cli",
+    "opencot-embed",
+]
+resolver = "2"

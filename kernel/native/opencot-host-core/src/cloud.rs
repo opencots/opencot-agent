@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Copyright (C) 2026 OpenCoT contributors
+
+//! Test-profile-only account bridge. Separate from the agent RPC router:
+//! no model tool, remote message or renderer can supply an actor identity.
+mod drive;
+use crate::storage::credentials::{self, Scope};
+use anyhow::{anyhow, ensure, Result};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
+use reqwest::{blocking::Client, Url};
+use ring::{
+    rand::{SecureRandom, SystemRandom},
+    signature::{Ed25519KeyPair, KeyPair},
+};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+fn dev() -> bool {
+    std::env::var("OPENCOT_CLOUD_LOGIN").as_deref() == Ok("dev")
+}
+fn issuer() -> &'static str {
+    if dev() {
+        "https://dev.opencot.ai/realms/opencot-dev"
+    } else {
+        "http://127.0.0.1:18080/realms/opencot"
+    }
+}
+const CLIENT: &str = "opencot-desktop";
+
+pub fn dispatch(args: &[String]) -> ExitCode {
+    let response = run(args).unwrap_or_else(|_| json!({"error":"unavailable"}));
+    println!("{response}");
+    if response.get("error").is_some() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    v[k].as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing field"))
+}
+
+fn random() -> Result<String> {
+    let mut data = [0; 32];
+    SystemRandom::new()
+        .fill(&mut data)
+        .map_err(|_| anyhow!("rng"))?;
+    Ok(B64.encode(data))
+}
+
+fn parse_callback(line: &str, state: &str) -> Result<String> {
+    let target = line
+        .trim_end()
+        .strip_prefix("GET /callback?")
+        .and_then(|s| s.strip_suffix(" HTTP/1.1"))
+        .ok_or_else(|| anyhow!("callback"))?;
+    let url = Url::parse(&format!("http://127.0.0.1/callback?{target}"))?;
+    let mut values = std::collections::HashMap::new();
+    for (k, v) in url.query_pairs() {
+        ensure!(values.insert(k, v).is_none(), "duplicate");
+    }
+    ensure!(
+        !values.contains_key("error")
+            && values.get("state").map(|s| s.as_ref()) == Some(state)
+            && values.get("iss").map(|s| s.as_ref()) == Some(issuer()),
+        "callback mismatch"
+    );
+    Ok(values
+        .get("code")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("code"))?
+        .to_string())
+}
+
+fn authorize(client: &Client) -> Result<Value> {
+    let realm = issuer();
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let redirect = format!("http://{addr}/callback");
+    let (state, nonce, verifier) = (random()?, random()?, random()?);
+    let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
+    let mut auth = Url::parse(&format!("{realm}/protocol/openid-connect/auth"))?;
+    auth.query_pairs_mut().extend_pairs([
+        ("client_id", CLIENT),
+        ("scope", "openid profile"),
+        ("response_type", "code"),
+        ("redirect_uri", &redirect),
+        ("state", &state),
+        ("nonce", &nonce),
+        ("code_challenge", &challenge),
+        ("code_challenge_method", "S256"),
+        ("prompt", "login"),
+    ]);
+    println!("{}", json!({"loginUrl":auth.as_str()}));
+    std::io::stdout().flush()?;
+    listener.set_nonblocking(true)?;
+    let start = Instant::now();
+    let mut stream = loop {
+        ensure!(start.elapsed() < Duration::from_secs(120), "timeout");
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut lines = BufReader::new((&stream).take(16384)).lines();
+    let code = parse_callback(
+        &lines.next().ok_or_else(|| anyhow!("invalid callback"))??,
+        &state,
+    )?;
+    let mut host = false;
+    loop {
+        let line = lines
+            .next()
+            .ok_or_else(|| anyhow!("incomplete callback"))??;
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("host") {
+                ensure!(!host && v.trim() == addr.to_string(), "host");
+                host = true;
+            }
+        }
+    }
+    ensure!(host, "host");
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to OpenCoT to check your login.")?;
+    drop(stream);
+    let tokens: Value = client
+        .post(format!("{realm}/protocol/openid-connect/token"))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", CLIENT),
+            ("redirect_uri", &redirect),
+            ("code", &code),
+            ("code_verifier", &verifier),
+        ])
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let jwt = field(&tokens, "id_token")?;
+    let kid = decode_header(jwt)?.kid.ok_or_else(|| anyhow!("kid"))?;
+    let keys: JwkSet = client
+        .get(format!("{realm}/protocol/openid-connect/certs"))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let key = DecodingKey::from_jwk(keys.find(&kid).ok_or_else(|| anyhow!("kid"))?)?;
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_issuer(&[issuer()]);
+    validation.set_audience(&[CLIENT]);
+    validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
+    validation.leeway = 0;
+    let claims = decode::<Value>(jwt, &key, &validation)?.claims;
+    ensure!(
+        field(&claims, "nonce")? == nonce && field(&claims, "azp")? == CLIENT,
+        "invalid id"
+    );
+    let access = field(&tokens, "access_token")?;
+    let profile: Value = client
+        .get(format!("{realm}/protocol/openid-connect/userinfo"))
+        .bearer_auth(access)
+        .send()?
+        .error_for_status()?
+        .json()?;
+    ensure!(
+        field(&profile, "sub")? == field(&claims, "sub")?,
+        "subject mismatch"
+    );
+    Ok(json!({"access":access,"refresh":field(&tokens,"refresh_token")?}))
+}
+
+#[cfg(windows)]
+fn local_consent(account: &str) -> bool {
+    use windows::{
+        core::{w, PCWSTR},
+        Win32::UI::WindowsAndMessaging::*,
+    };
+    let text:Vec<u16>=format!("将本机绑定到 {} 的账号 {account}？\n该账号将登记为本机唯一云端关联账号。仅本人操作时确认。\0", issuer()).encode_utf16().collect();
+    // SAFETY: both UTF-16 inputs are NUL-terminated and live throughout this modal call.
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            w!("OpenCoT · 本机确认"),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
+        ) == IDYES
+    }
+}
+#[cfg(not(windows))]
+fn local_consent(_: &str) -> bool {
+    false
+}
+
+fn read(db: &Connection, scope: Scope, id: &str) -> Result<Option<Value>> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM protected_credentials WHERE slot=?1)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok(None);
+    }
+    let raw = credentials::read(db, scope, id, issuer())?.ok_or_else(|| anyhow!("locked"))?;
+    Ok(Some(serde_json::from_str(&raw)?))
+}
+
+fn save(db: &Connection, scope: Scope, id: &str, value: &Value) -> Result<()> {
+    let tx = db.unchecked_transaction()?;
+    credentials::store(&tx, scope, id, issuer(), &value.to_string())?;
+    tx.commit()?;
+    Ok(())
+}
+fn clear(db: &Connection) -> Result<()> {
+    db.execute(
+        "DELETE FROM protected_credentials WHERE scope='account' AND slot='cloud-session'",
+        [],
+    )?;
+    Ok(())
+}
+
+fn owner_allows(owner: Option<&Value>, id: &str) -> bool {
+    owner.is_none_or(|v| v["accountId"] == id)
+}
+
+fn bind_device(
+    db: &Connection,
+    session: &mut Value,
+    id: &str,
+    consent: impl FnOnce(&str) -> bool,
+    register: impl FnOnce(&Ed25519KeyPair) -> Result<Value>,
+) -> Result<()> {
+    let realm = issuer();
+    let owner = read(db, Scope::Device, "cloud-owner")?;
+    ensure!(
+        owner_allows(owner.as_ref(), id) && consent(id),
+        "local consent required"
+    );
+    let seed = match owner.as_ref() {
+        Some(v) => field(v, "seed")?.to_owned(),
+        None => random()?,
+    };
+    let private = B64.decode(&seed)?;
+    let pair = Ed25519KeyPair::from_seed_unchecked(&private).map_err(|_| anyhow!("key"))?;
+
+    let device = register(&pair)?;
+    session["deviceId"] = json!(field(&device, "deviceId")?);
+    let tx = db.unchecked_transaction()?;
+    if owner.is_none() {
+        credentials::store(
+            &tx,
+            Scope::Device,
+            "cloud-owner",
+            realm,
+            &json!({"accountId":id,"seed":seed}).to_string(),
+        )?;
+    }
+    credentials::store(
+        &tx,
+        Scope::Account,
+        "cloud-session",
+        realm,
+        &session.to_string(),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn open_session(extension: &str) -> Result<(Connection, Client)> {
+    let path = crate::runtime::stdio::runtime_db_path_from_env().with_extension(extension);
+    let db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(15))?;
+    db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;
+        CREATE TABLE IF NOT EXISTS protected_credentials(scope TEXT, slot TEXT PRIMARY KEY, sealed BLOB NOT NULL); COMMIT;")?;
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    Ok((db, client))
+}
+
+// Serialize refresh-token rotation with the desktop login and sign-out commands.
+fn verify_session(
+    db: &Connection,
+    client: &Client,
+    api: &str,
+    session: &mut Value,
+    login: bool,
+) -> Result<Option<Value>> {
+    let realm = issuer();
+    let mut retried = false;
+    let me: Value = loop {
+        let r = client
+            .get(format!("{api}/me"))
+            .bearer_auth(field(&session, "access")?)
+            .send()?;
+        if r.status().is_success() {
+            break r.json()?;
+        }
+        ensure!(r.status().as_u16() == 401, "offline");
+        let code = r.json::<Value>()?;
+        if login {
+            return Err(anyhow!("login rejected"));
+        }
+        if !retried && code["code"] == "TOKEN_EXPIRED" {
+            retried = true;
+            let r = client
+                .post(format!("{realm}/protocol/openid-connect/token"))
+                .form(&[
+                    ("grant_type", "refresh_token"),
+                    ("client_id", CLIENT),
+                    ("refresh_token", field(&session, "refresh")?),
+                ])
+                .send()?;
+            if r.status().is_success() {
+                let t: Value = r.json()?;
+                session["access"] = json!(field(&t, "access_token")?);
+                if let Some(v) = t["refresh_token"].as_str() {
+                    session["refresh"] = json!(v);
+                }
+                continue;
+            }
+            ensure!(r.status().is_client_error(), "offline");
+        }
+        clear(db)?;
+        return Ok(None);
+    };
+    let id = field(&me, "accountId")?;
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "identity"
+    );
+    if !login {
+        ensure!(session["accountId"] == id, "account mismatch")
+    }
+    session["accountId"] = json!(id);
+    if login || retried {
+        save(db, Scope::Account, "cloud-session", session)?
+    }
+    Ok(Some(me))
+}
+
+// Not exposed as a --cloud action or an IPC method. Never return tokens in a
+// serialized response; the runtime requests one only for a pinned account port.
+pub(crate) fn model_access(account: &str) -> Result<String> {
+    ensure!(dev(), "disabled");
+    let (db, client) = open_session("cloud-dev.sqlite")?;
+    let mut session =
+        read(&db, Scope::Account, "cloud-session")?.ok_or_else(|| anyhow!("signed out"))?;
+    ensure!(field(&session, "accountId")? == account, "account mismatch");
+    ensure!(
+        verify_session(
+            &db,
+            &client,
+            "https://dev.opencot.ai/api/v1",
+            &mut session,
+            false
+        )?
+        .is_some(),
+        "signed out"
+    );
+    Ok(field(&session, "access")?.to_owned())
+}
+
+fn wallet_get(client: &Client, access: &str, path: &str) -> Option<Value> {
+    let r = client
+        .get(format!("https://dev.opencot.ai/v1/{path}"))
+        .bearer_auth(access)
+        .timeout(Duration::from_secs(6))
+        .send()
+        .ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    serde_json::from_reader(r.take(128 * 1024)).ok()
+}
+fn model_ids(v: &Value) -> Option<Vec<String>> {
+    let mut ids = Vec::new();
+    for item in v["data"].as_array()?.iter().take(256) {
+        if let Some(id) = item["id"].as_str().filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
+        }) {
+            ids.push(id.to_owned());
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    Some(ids)
+}
+fn balance_summary(v: &Value) -> Option<Value> {
+    let amount = v["balance"].as_str()?;
+    if v["currency"] != "USD"
+        || amount.len() > 32
+        || amount.is_empty()
+        || !amount.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || amount.parse::<f64>().is_err()
+    {
+        return None;
+    }
+    let mut summary = json!({"currency":"USD","balance":amount});
+    let plan = &v["plan"];
+    if plan["id"] == "starter-100" && plan["amount"] == "100.00000000" {
+        summary["plan"] = json!({"id":"starter-100","name":"体验套餐","amount":"100.00000000"});
+    }
+    Some(summary)
+}
+
+fn run(args: &[String]) -> Result<Value> {
+    ensure!(
+        std::env::var("OPENCOT_CLOUD_LOGIN").as_deref() == Ok("1") || dev(),
+        "disabled"
+    );
+    let action = args.first().ok_or_else(|| anyhow!("command"))?.as_str();
+    let realm = issuer();
+    let (api, extension) = if dev() {
+        ("https://dev.opencot.ai/api/v1", "cloud-dev.sqlite")
+    } else {
+        ("http://127.0.0.1:18081/api/v1", "cloud-lab.sqlite")
+    };
+    let (db, client) = open_session(extension)?;
+    let mut session = match action {
+        "login" => authorize(&client)?,
+        "status" | "logout" | "bind" | "revoke" | "drive" | "connect" => {
+            match read(&db, Scope::Account, "cloud-session")? {
+                Some(v) => v,
+                None => return Ok(json!({"signedIn":false})),
+            }
+        }
+        _ => return Err(anyhow!("command")),
+    };
+    if action == "logout" {
+        clear(&db)?;
+        let ok = client
+            .post(format!("{api}/auth/logout"))
+            .bearer_auth(field(&session, "access")?)
+            .send()
+            .is_ok_and(|r| r.status().is_success());
+        let oidc = client
+            .post(format!("{realm}/protocol/openid-connect/logout"))
+            .form(&[
+                ("client_id", CLIENT),
+                ("refresh_token", field(&session, "refresh")?),
+            ])
+            .send()
+            .is_ok_and(|r| r.status().is_success());
+        return Ok(json!({"signedIn":false,"pending":!(ok&&oidc)}));
+    }
+    let Some(me) = verify_session(&db, &client, api, &mut session, action == "login")? else {
+        return Ok(json!({"signedIn":false,"expired":true}));
+    };
+    let id = field(&me, "accountId")?;
+    let owner = read(&db, Scope::Device, "cloud-owner")?;
+    let allowed = owner_allows(owner.as_ref(), id);
+    let access = field(&session, "access")?.to_owned();
+    if action == "connect" || action == "drive" {
+        ensure!(dev(), "disabled");
+        drop(db);
+        return if action == "connect" {
+            ensure!(
+                args.get(1).map(String::as_str) == Some(id),
+                "account mismatch"
+            );
+            super::connect::request(&client, &access, args)
+        } else {
+            drive::request(&client, &access, id)
+        };
+    }
+    let send = |req: reqwest::blocking::RequestBuilder| -> Result<reqwest::blocking::Response> {
+        let response = req.bearer_auth(&access).send()?;
+        if response.status().as_u16() == 401 {
+            clear(&db)?;
+        }
+        Ok(response.error_for_status()?)
+    };
+    if action == "bind" {
+        bind_device(&db, &mut session, id, local_consent, |pair| {
+            let challenge: Value = send(client.post(format!("{api}/devices/challenges")).json(
+            &json!({
+                "deviceName":"OpenCoT Desktop","publicKey":B64.encode(pair.public_key().as_ref())
+            }),
+        ))?
+        .json()?;
+            let cid = field(&challenge, "challengeId")?;
+            let payload = format!("opencot-device-v1\n{cid}\n{}", field(&challenge, "nonce")?);
+            let device:Value=send(client.post(format!("{api}/devices/bind"))
+            .header("Idempotency-Key",Uuid::new_v4().to_string())
+            .json(&json!({"challengeId":cid,"proof":B64.encode(pair.sign(payload.as_bytes()).as_ref())})))?.json()?;
+            Ok(device)
+        })?;
+    }
+    if action == "revoke" {
+        let target = args.get(1).ok_or_else(|| anyhow!("target"))?;
+        ensure!(
+            !target.is_empty()
+                && target.len() <= 128
+                && target
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "device"
+        );
+        send(client.post(format!("{api}/devices/{target}/revoke")))?;
+        if session["deviceId"] == *target {
+            clear(&db)?;
+            return Ok(json!({"signedIn":false,"expired":true}));
+        }
+    }
+    let list: Value = send(client.get(format!("{api}/devices")))?.json()?;
+    let devices: Vec<Value> = list["devices"]
+        .as_array()
+        .ok_or_else(|| anyhow!("devices"))?
+        .iter()
+        .map(
+            |v| json!({"deviceId":v["deviceId"],"deviceName":v["deviceName"],"status":v["status"]}),
+        )
+        .collect();
+    drop(db);
+    let (models, balance) = if dev() {
+        std::thread::scope(|scope| {
+            let models =
+                scope.spawn(|| wallet_get(&client, &access, "models").and_then(|v| model_ids(&v)));
+            let balance = wallet_get(&client, &access, "balance").and_then(|v| balance_summary(&v));
+            (models.join().ok().flatten(), balance)
+        })
+    } else {
+        (None, None)
+    };
+    // Drive failures must not prevent local sign-out or device management.
+    let drive = if dev() && matches!(action, "login" | "status") {
+        client
+            .get("https://dev.opencot.ai/api/desktop/drive")
+            .bearer_auth(&access)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .ok()
+            .and_then(|r| serde_json::from_reader::<_, Value>(r.take(16384)).ok())
+            .and_then(|v| drive_summary(&v))
+    } else {
+        None
+    };
+    Ok(
+        json!({"signedIn":true,"accountId":id,"displayName":me["displayName"],"current":session["deviceId"],"canBind":allowed,"devices":devices,"drive":drive,"accountModels":models,"accountBalance":balance}),
+    )
+}
+
+fn drive_summary(v: &Value) -> Option<Value> {
+    let used = v["used"].as_u64()?;
+    let limit = v["limit"].as_u64()?;
+    if limit == 0 || used > limit {
+        return None;
+    }
+    let mut files = vec![];
+    for file in v["recent"].as_array()?.iter().take(3) {
+        files.push(json!({"name":file["name"].as_str()?, "size":file["size"].as_u64()?}));
+    }
+    Some(json!({"used":used, "limit":limit, "count":v["count"].as_u64()?, "recent":files}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wallet_is_projected_to_non_secret_fields() {
+        assert_eq!(model_ids(&json!({"data":[{"id":"gpt-6-luna","token":"x"},{"id":"gpt-6-luna"},{"id":"bad model"}]})).unwrap(),vec!["gpt-6-luna"]);
+        assert_eq!(
+            balance_summary(&json!({"balance":"0.00100000","currency":"USD","access":"x"})),
+            Some(json!({"balance":"0.00100000","currency":"USD"}))
+        );
+        assert!(balance_summary(&json!({"balance":"nan","currency":"USD"})).is_none());
+    }
+
+    #[test]
+    fn drive_limits_and_fields() {
+        let mut v =
+            json!({"used":4,"limit":10,"count":1,"recent":[{"name":"a","size":4,"id":"private"}]});
+        assert!(drive_summary(&v).unwrap()["recent"][0].get("id").is_none());
+        v["limit"] = json!(1);
+        assert!(drive_summary(&v).is_none());
+    }
+
+    #[test]
+    fn callback_bound_to_issuer_path_and_state() {
+        let realm = issuer();
+        let req = format!("GET /callback?iss={realm}&state=expected&code=test HTTP/1.1");
+        assert_eq!(parse_callback(&req, "expected").unwrap(), "test");
+        for invalid in [
+            req.replace("expected", "other"),
+            req.replace("callback", "wrong"),
+            req.replace(issuer(), "https://example.invalid"),
+            req.replace("code=test", "error=access_denied"),
+            req.replace("code=test", "code=x&code=test"),
+        ] {
+            assert!(parse_callback(&invalid, "expected").is_err());
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn binding_requires_local_consent_and_remote_success() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE protected_credentials(scope TEXT,slot TEXT PRIMARY KEY,sealed BLOB NOT NULL)").unwrap();
+        let mut session = json!({"accountId":"A"});
+        assert!(bind_device(
+            &db,
+            &mut session,
+            "A",
+            |_| false,
+            |_| panic!("no network after refusal")
+        )
+        .is_err());
+        assert!(bind_device(
+            &db,
+            &mut session,
+            "A",
+            |_| true,
+            |_| Err(anyhow!("offline"))
+        )
+        .is_err());
+        assert!(read(&db, Scope::Device, "cloud-owner").unwrap().is_none());
+        bind_device(
+            &db,
+            &mut session,
+            "A",
+            |_| true,
+            |_| Ok(json!({"deviceId":"dev1"})),
+        )
+        .unwrap();
+        assert_eq!(session["deviceId"], "dev1");
+        assert!(bind_device(
+            &db,
+            &mut json!({"accountId":"B"}),
+            "B",
+            |_| panic!("no consent for other actor"),
+            |_| panic!()
+        )
+        .is_err());
+        assert_eq!(
+            read(&db, Scope::Device, "cloud-owner").unwrap().unwrap()["accountId"],
+            "A"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owner_survives_logout_and_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("test.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE protected_credentials(scope TEXT,slot TEXT PRIMARY KEY,sealed BLOB NOT NULL)").unwrap();
+        save(
+            &db,
+            Scope::Device,
+            "cloud-owner",
+            &json!({"accountId":"A","seed":random().unwrap()}),
+        )
+        .unwrap();
+        save(
+            &db,
+            Scope::Account,
+            "cloud-session",
+            &json!({"access":"test-session"}),
+        )
+        .unwrap();
+        clear(&db).unwrap();
+        drop(db);
+        let db = Connection::open(path).unwrap();
+        let owner = read(&db, Scope::Device, "cloud-owner").unwrap();
+        assert!(owner_allows(owner.as_ref(), "A"));
+        assert!(!owner_allows(owner.as_ref(), "B"));
+        assert!(read(&db, Scope::Account, "cloud-session")
+            .unwrap()
+            .is_none());
+    }
+}

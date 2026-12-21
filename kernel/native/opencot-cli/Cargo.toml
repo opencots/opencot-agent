@@ -1,0 +1,19 @@
+[package]
+name = "opencot-cli"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+description = "OpenCoT command-line client for host-core"
+
+[[bin]]
+name = "opencot"
+path = "src/main.rs"
+
+[dependencies]
+opencot-protocol = { path = "../opencot-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

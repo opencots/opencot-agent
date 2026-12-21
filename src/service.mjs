@@ -1,0 +1,136 @@
+import { fork } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as wait } from 'node:timers/promises'
+import { Core, chat } from './core.mjs'
+import { lockHome, load, version } from './profile.mjs'
+import { listen, status } from './ipc.mjs'
+
+export async function serve(home, report) {
+  let config = await load(home)
+  const unlock = await lockHome(home)
+  try { config = await load(home) }
+  catch (e) { unlock(); throw e }
+  const key = config.auth === 'env' ? process.env.OPENCOT_AGENT_API_KEY?.trim() : undefined
+  delete process.env.OPENCOT_AGENT_API_KEY
+  let core, timer, closeIpc, shuttingDown = false
+  let state = 'starting', lastError, restarts = 0, failures = 0, since
+  const busy = new Set()
+  const snapshot = () => ({
+    state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
+    restarts, since, lastError, active: busy.size,
+    workspace: config.workspace, model: config.model, auth: config.auth,
+  })
+
+  function crashed(instance, reason) {
+    if (shuttingDown || core !== instance) return
+    if (since && Date.now() - Date.parse(since) > 60_000) failures = 0
+    since = undefined
+    core = undefined
+    state = 'recovering'
+    lastError = reason
+    timer = setTimeout(async () => {
+      restarts++
+      try { await launch() }
+      catch (e) { if (core) crashed(core, e.message) }
+    }, Math.min(30_000, 500 * 2 ** Math.min(failures++, 6)))
+  }
+
+  async function launch() {
+    const child = core = new Core(home, config, crashed)
+    try {
+      await child.bootstrap(key)
+      if (shuttingDown || core !== child) throw new Error('Service stopped during startup.')
+      state = 'ready'
+      lastError = undefined
+      since = new Date().toISOString()
+    } catch (e) {
+      await child.close()
+      throw e
+    }
+  }
+
+  let finish
+  const stopped = new Promise(resolve => { finish = resolve })
+  async function shutdown() {
+    if (shuttingDown) return
+    shuttingDown = true
+    state = 'stopping'
+    clearTimeout(timer)
+    try {
+      await core?.close()
+      await closeIpc?.()
+    } finally {
+      unlock()
+      finish()
+    }
+  }
+
+  const handle = async ({ method, session, prompt }) => {
+    if (method === 'status') return snapshot()
+    if (method === 'stop') {
+      if (busy.size) throw new Error('A turn is running. Wait for it to finish before stopping.')
+      state = 'stopping'
+      setTimeout(shutdown, 50)
+      return { state }
+    }
+    if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
+    if (method === 'doctor') {
+      const ping = await core.call('transport.ping', {}, 5000)
+      return { ...snapshot(), protocol: ping.protocolVersion, provider: 'registered' }
+    }
+    if (method !== 'chat') throw new Error('Unknown action.')
+    if (typeof session !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(session)) throw new Error('Invalid session name.')
+    if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 100_000) {
+      throw new Error('Provide a nonempty prompt of at most 100000 bytes.')
+    }
+    if (busy.has(session)) throw new Error('This session is already running. Wait or choose another --session.')
+    busy.add(session)
+    try { return await chat(core, session, prompt) }
+    finally { busy.delete(session) }
+  }
+  try {
+    await launch()
+    closeIpc = await listen(home, handle)
+    process.once('SIGTERM', shutdown)
+    process.once('SIGINT', shutdown)
+    report(snapshot())
+    await stopped
+  } finally {
+    await shutdown()
+  }
+}
+
+export async function start(home) {
+  const existing = await status(home)
+  if (existing.state !== 'stopped') return existing
+  return new Promise((resolve, reject) => {
+    const child = fork(fileURLToPath(new URL('./daemon.mjs', import.meta.url)), [home], {
+      detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      execArgv: [], env: process.env,
+    })
+    const timer = setTimeout(() => {
+      child.kill()
+      reject(new Error('Service startup timed out. Try start --foreground.'))
+    }, 45_000)
+    child.once('error', e => { clearTimeout(timer); reject(e) })
+    child.once('exit', () => {
+      clearTimeout(timer)
+      reject(new Error('Service exited before becoming ready. Try start --foreground.'))
+    })
+    child.once('message', packet => {
+      clearTimeout(timer)
+      child.unref()
+      if (child.connected) child.disconnect()
+      if (packet.error) reject(new Error(packet.error))
+      else resolve(packet.ready)
+    })
+  })
+}
+
+export async function waitForStop(home) {
+  for (let n = 0; n < 100; n++) {
+    await wait(100)
+    if ((await status(home)).state === 'stopped') return { state: 'stopped', home }
+  }
+  throw new Error('Service did not stop in time.')
+}

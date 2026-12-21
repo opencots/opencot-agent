@@ -1,0 +1,13 @@
+import { access, constants, readFile } from 'node:fs/promises'
+import { binary } from '../src/profile.mjs'
+
+const metadata = JSON.parse(await readFile('runtime/platform.json', 'utf8').catch(() => {
+  throw new Error('Missing runtime. Run npm run build before packing.')
+}))
+if (metadata.platform !== process.platform || metadata.arch !== process.arch) throw new Error('Rebuild on the target platform.')
+await access(binary, constants.X_OK)
+for (const path of ['LICENSE', 'LICENSE-GPL-3.0', 'NOTICE', 'native/opencot-llm-rs/NOTICE',
+  'native/Cargo.lock', 'native/opencot-host-core/src/main.rs', 'native/opencot-host-core/src/runtime/stdio.rs',
+  'native/opencot-agent-core/src/runtime', 'README.md', 'THIRD-PARTY-RUST.html']) {
+  await access('kernel/' + path)
+}

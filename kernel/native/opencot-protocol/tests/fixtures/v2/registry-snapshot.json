@@ -1,0 +1,58 @@
+{
+  "captureTimeMs": 1760000000300,
+  "protocolVersion": 2,
+  "intents": [
+    {
+      "intentId": "intent.summarize",
+      "ownerPlugin": "plugin.notes",
+      "generation": 7,
+      "displayName": "Summarize notes",
+      "description": "Summarize the selected notes",
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "tags": ["notes"],
+      "capabilities": ["resource.read"]
+    }
+  ],
+  "tools": [
+    {
+      "name": "notes.search",
+      "generation": 7,
+      "ownerPlugin": "plugin.notes",
+      "source": "plugin",
+      "displayName": "Search notes",
+      "description": "Search workspace notes by query",
+      "inputSchema": { "type": "object" },
+      "annotations": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "requiresWorkspace": true,
+        "requiresConfirmation": false
+      },
+      "capabilities": ["resource.read"]
+    }
+  ],
+  "endpoints": [
+    {
+      "endpointId": "endpoint.primary",
+      "kind": "llm_provider",
+      "displayName": "Primary model endpoint",
+      "capabilities": ["chat"]
+    }
+  ],
+  "hooks": [
+    {
+      "hookId": "hook.audit",
+      "stage": "post_tool",
+      "ownerPlugin": "plugin.audit",
+      "generation": 2,
+      "displayName": "Audit tool result",
+      "description": "Record completed tool calls",
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "capabilities": ["tool.approval"]
+    }
+  ],
+  "hash": "snapshot-1"
+}

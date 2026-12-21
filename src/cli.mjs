@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+import { parseArgs } from 'node:util'
+import { createInterface } from 'node:readline/promises'
+import { randomUUID } from 'node:crypto'
+import { access, constants } from 'node:fs/promises'
+import { binary, directory, initialize, load, version } from './profile.mjs'
+import { Core } from './core.mjs'
+import { request, status } from './ipc.mjs'
+import { serve, start, waitForStop } from './service.mjs'
+
+const help = 'opencot-agent ' + version + '\n' + [
+  '  init [--model NAME] [--base-url URL] [--workspace DIR] [--force]',
+  '       [--auth env|none | --key-stdin (Windows)]',
+  '  start [--foreground]      Start the background service',
+  '  status                    Show live instance state',
+  '  doctor [--probe]          Test kernel connectivity. --probe calls the model',
+  '  chat [--session NAME] [TEXT]   Interactive, one-shot or stdin',
+  '  stop                      Stop this instance gracefully',
+  '  --home DIR                Default OPENCOT_AGENT_HOME or ~/.opencot-agent',
+  '  --json                    Machine-readable output',
+  '  --version                 Print version',
+  '',
+  'OpenAI-compatible Chat Completions. Local default http://127.0.0.1:11434/v1',
+  'Set OPENCOT_AGENT_API_KEY at start for --auth env. Never put a key in a URL.',
+].join('\n')
+
+const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session']
+const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe']
+const options = Object.fromEntries([...strings, ...switches].map(k => [k, {
+  type: strings.includes(k) ? 'string' : 'boolean',
+}]))
+const allowed = {
+  init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
+  start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session'],
+}
+
+async function input(limit) {
+  let result = ''
+  process.stdin.setEncoding('utf8')
+  for await (const text of process.stdin) {
+    result += text
+    if (result.length > limit) throw new Error('Input too long.')
+  }
+  return result.trim()
+}
+
+async function main() {
+  process.umask(0o077)
+  const { values: flags, positionals: [cmd, ...args] } = parseArgs({ options, allowPositionals: true })
+  if (flags.version) return console.log(version)
+  if (flags.help || !cmd || cmd === 'help') return console.log(help)
+  if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
+  if (args.length && cmd !== 'chat') throw new Error('Unexpected arguments.')
+  for (const k of Object.keys(flags)) {
+    if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
+    if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
+  }
+
+  const home = directory(flags.home)
+  const print = data => console.log(flags.json ? JSON.stringify(data) :
+    (data.reply ?? Object.entries(data).filter(([, v]) => v != null).map(([k, v]) => k + '  ' + v).join('\n')))
+  if (cmd === 'status') return print(await status(home))
+  if (cmd === 'stop') {
+    const current = await status(home)
+    if (current.state === 'stopped') return print(current)
+    await request(home, 'stop')
+    return print(await waitForStop(home))
+  }
+  if (cmd === 'init') {
+    if ((flags.auth && flags['key-stdin']) || (flags.auth && !['env', 'none'].includes(flags.auth))) {
+      throw new Error('Choose --auth env, --auth none, or --key-stdin.')
+    }
+    const profile = await initialize(home, flags, async config => {
+      if (process.stdin.isTTY) throw new Error('Pipe a key to stdin. Interactive input would display it.')
+      const key = await input(16384)
+      if (!key || /[\r\n]/.test(key)) throw new Error('Expected one API key.')
+      const core = new Core(home, config)
+      try { await core.bootstrap(key) } finally { await core.close() }
+    })
+    return print({ state: 'initialized', home, ...profile })
+  }
+
+  if (cmd === 'start') {
+    if (flags.foreground) return serve(home, print)
+    return print(await start(home))
+  }
+  const running = await status(home)
+  if (cmd === 'doctor') {
+    await load(home)
+    await access(binary, constants.X_OK).catch(() => { throw new Error('Missing runtime. Run npm run build or reinstall.') })
+    if (running.state !== 'ready') throw new Error('Service ' + running.state + '. Run opencot-agent start.')
+    const checks = await request(home, 'doctor')
+    if (flags.probe) {
+      const turn = await request(home, 'chat', { session: 'probe-' + randomUUID(), prompt: 'Reply with PONG.' })
+      checks.probe = 'answered'
+      checks.runId = turn.runId
+    }
+    return print(checks)
+  }
+  if (running.state !== 'ready') throw new Error('Service ' + running.state + '. Run opencot-agent start.')
+  const session = flags.session || 'main'
+  const send = async prompt => print(await request(home, 'chat', { session, prompt }))
+  if (args.length) return send(args.join(' '))
+  if (!process.stdin.isTTY) return send(await input(100000))
+  if (flags.json) throw new Error('Supply a prompt or pipe text for --json.')
+  const rl = createInterface({ input: process.stdin, output: process.stdout })
+  console.log('OpenCoT Agent · ' + session + ' · /exit to disconnect')
+  try {
+    for (;;) {
+      const line = (await rl.question('> ')).trim()
+      if (line === '/exit' || line === '/quit') break
+      if (line) await send(line)
+    }
+  } finally { rl.close() }
+}
+
+main().catch(e => {
+  const message = e.code === 'ERR_INVALID_URL' ? 'Invalid --base-url.' : e.message
+  console.error(process.argv.includes('--json') ? JSON.stringify({ error: message }) : 'opencot-agent: ' + message)
+  process.exitCode = 1
+})

@@ -1,0 +1,79 @@
+# cargo-deny policy for the OpenCoT Rust workspace.
+#
+# The project is LGPL-3.0-or-later. LGPL-3.0 is GPL-3.0 plus additional
+# permissions, so anything that is compatible with GPL-3.0 is acceptable here.
+# Notably Apache-2.0 IS compatible with GPL-3.0 (it is NOT compatible with
+# GPL-2.0 / LGPL-2.1), which is one of the reasons the project moved off
+# LGPL-2.1-only.
+#
+# Run: cargo deny check licenses
+
+[graph]
+# Only the targets we actually ship. Add more as release targets grow.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+ignore = []
+
+[licenses]
+# Raising this makes detection stricter; 0.93 is the cargo-deny default.
+confidence-threshold = 0.93
+
+# Kept deliberately short: this is what the current dependency tree actually
+# uses. If a new dependency arrives under a license that is not listed here,
+# cargo-deny fails and the addition has to be reviewed and added explicitly -
+# do not bulk-extend this list to silence the check.
+allow = [
+    # Permissive
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "Unlicense",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+
+    # Our own license family
+    "LGPL-3.0-or-later",
+    "GPL-3.0-or-later",
+]
+
+# Anything NOT in `allow` above is rejected, so there is no separate deny list
+# (cargo-deny >= 0.20 removed the field as redundant). For the record, the
+# licenses we care most about keeping out are:
+#
+#   GPL-2.0-only, GPL-2.0-or-later   - not compatible with LGPL-3.0-or-later
+#   LGPL-2.0-only, LGPL-2.1-only     - same; only "-or-later" variants are safe
+#   AGPL-3.0-only, AGPL-3.0-or-later - network copyleft, incompatible
+#   SSPL-1.0, BUSL-1.1, Elastic-2.0  - not open source
+#   Commons-Clause, JSON, NONE       - not open source / no rights granted
+
+# Crates whose license expression cargo-deny cannot resolve on its own.
+# Extend this list when `cargo deny check licenses` reports a new one.
+[[licenses.clarify]]
+name = "ring"
+expression = "MIT AND ISC AND OpenSSL"
+license-files = [{ path = "LICENSE", hash = 0xbd0eed23 }]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = []

@@ -1,0 +1,21 @@
+[package]
+name = "opencot-embed"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+description = "Local ONNX text embeddings for OpenCoT memory (tract inference, no external runtime)"
+
+[dependencies]
+# Pure-Rust ONNX inference. Chosen over `ort` deliberately: `ort` needs an
+# ONNX Runtime shared library (downloaded at build time or shipped next to the
+# binary), which turns "does semantic memory work" into "did the dll land in the
+# right place". tract has no external dependency and is MIT/Apache-2.0.
+tract-onnx = "0.21"
+# HuggingFace tokenizers. Default features: `fancy-regex` on its own still
+# compiles the onig-backed module and then fails to link it, so the onig C
+# dependency (built by cc, which this workspace already needs for rusqlite) is
+# the honest option.
+tokenizers = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

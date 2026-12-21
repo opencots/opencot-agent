@@ -1,0 +1,25 @@
+[package]
+name = "opencot-llm-rs"
+version = "0.1.0"
+edition = "2021"
+# Portions of this crate are a Rust port of @earendil-works/pi-ai (MIT licensed).
+# Full attribution and the upstream MIT notice are in the NOTICE file next to
+# this manifest, and in the crate-level docs in src/lib.rs.
+license = "LGPL-3.0-or-later"
+description = "Rust compatibility foundation for OpenCoT LLM providers (port of @earendil-works/pi-ai)"
+
+[dependencies]
+async-trait = "0.1"
+futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
