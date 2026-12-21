@@ -15,7 +15,8 @@ if (JSON.parse(await readFile('package.json', 'utf8')).opencotRuntime !== 1) thr
 for (const name of ['maintenance', 'backup', 'release', 'health', 'operations']) await access('src/' + name + '.mjs')
 if (metadata.platform === 'win32') {
   await access('runtime/opencot-service.exe', constants.X_OK)
-  for (const file of ['Host.cs', 'Manager.cs']) await access('windows/' + file)
+  for (const file of ['Host.cs','Manager.cs','Tray.cs','Artwork.cs','Installer.nsi','shell.mjs']) await access('windows/' + file)
+  await access('scripts/build-installer.mjs')
 }
 for (const path of ['LICENSE', 'LICENSE-GPL-3.0', 'NOTICE', 'native/opencot-llm-rs/NOTICE',
   'native/Cargo.lock', 'native/opencot-host-core/src/main.rs', 'native/opencot-host-core/src/runtime/stdio.rs',

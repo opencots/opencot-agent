@@ -1,6 +1,6 @@
 {
   "name": "opencot-agent",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "opencotRuntime": 1,
   "description": "Standalone OpenCoT agent with a CLI and an optional authenticated HTTPS console",
   "license": "MIT",
@@ -11,6 +11,7 @@
   "files": ["desktop/", "src/", "runtime/opencot-host-core*", "runtime/opencot-service.exe", "runtime/platform.json", "windows/", "scripts/", "kernel/", "!kernel/native/target/**", "README.md", "LICENSE"],
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:installer": "node scripts/build-installer.mjs",
     "build:service": "node scripts/build-service.mjs",
     "prepack": "node scripts/check-pack.mjs",
     "test": "node --test test/*.test.mjs",

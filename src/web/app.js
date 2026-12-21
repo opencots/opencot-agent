@@ -179,7 +179,7 @@ const errors = [
   [/already running|busy|in progress/i, '有操作正在进行，请稍后再试。'],
   [/OPENCOT_AGENT_API_KEY/, '请在终端设置 OPENCOT_AGENT_API_KEY 后启动智能体。'],
   [/TELEGRAM_TOKEN/, '请在终端设置机器人令牌后启动智能体。'],
-  [/elevated/, '管理 Windows 服务需要从管理员终端运行控制台。'],
+  [/elevated/, '请通过托盘菜单管理 Windows 服务，或从管理员终端运行控制台。'],
   [/HTTPS/, '远程服务请使用 HTTPS 地址，不可带用户名、密码、参数或片段。'],
   [/future ISO|Invalid time/, '请选择未来的有效时间。'],
   [/cron|schedule.next/i, '请检查 Cron 表达式，需包含分、时、日、月、星期五个字段。'],
@@ -217,7 +217,7 @@ function disconnected() {
   $('#toast').hidden = true
   $('#bar').hidden = $('#rail').hidden = $('#notice').hidden = $('#scrim').hidden = true
   if (remote) return signIn()
-  $('#main').innerHTML = `<div class="splash"><span class="round">${icon('shield',28)}</span><h2>需要本机授权</h2><p>请在终端重新运行 <code>opencot-agent web</code>，使用新链接打开控制台。</p></div>`
+  $('#main').innerHTML = `<div class="splash"><span class="round">${icon('shield',28)}</span><h2>需要本机授权</h2><p>请从 OpenCoT Agent 托盘菜单重新打开控制台，或在终端运行 <code>opencot-agent web</code> 获取新链接。</p></div>`
 }
 async function api(path, body = {}, bearer = session) {
   const response = await fetch('/api/' + path, { method: 'POST', headers: {
@@ -763,7 +763,7 @@ async function click(action,id,target) {
   if (action==='close') dialogs.close()
   if (action==='confirm') await modal()
   if (action==='help') open('使用帮助',`<p>${remote?'已通过 HTTPS 连接，当前权限为'+roleLabels[data.access.role]+'。':'当前为本机控制台。'}页面每 5 秒刷新。任务计划使用各自时区，执行记录和监控时间按本机显示。</p>
-    <p>在终端按 Ctrl+C 可关闭控制台，后台实例继续运行。${remote?'退出后请使用设备凭据重新登录。':'退出后重新运行 opencot-agent web 获取新链接。'}</p>
+    <p>关闭浏览器后，后台实例继续运行。${remote?'退出后请使用设备凭据重新登录。':'退出后可从托盘菜单重新打开控制台，或运行 opencot-agent web 获取新链接。'}</p>
     <p>服务安装、主人绑定、数据恢复等操作请使用命令行。运行 <code>opencot-agent --help</code> 查看说明。</p>`)
   if (action==='logout') confirmAction('退出控制台',remote?'结束当前登录，保留设备授权。':'当前链接将失效。后台实例继续运行。',async()=>{
     await api('logout')

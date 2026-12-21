@@ -252,7 +252,7 @@ export async function openConsole(home, port, flags = {}) {
   const server = remote ? createSecureServer({...options,...remote.tls}) : createServer(options)
   server.maxConnections=128
   server.maxRequestsPerSocket=200
-  let login=remote ? null : token(), session, expires=Date.now()+600000, origin, sessions, writing=false
+  let login=remote ? null : token(), loginUntil=Date.now()+600000, session, expires, origin, sessions, writing=false
   let changed=false
   const identity = {source:'local',role:'owner',actor:'local'}
   server.on('request', async (req,res)=>{
@@ -297,7 +297,7 @@ export async function openConsole(home, port, flags = {}) {
           requireInput(device,'设备凭据无效、已过期或已被撤销。',401)
           Object.assign(ctx,device)
         } else {
-          requireInput(Date.now()<expires && valid(login,req.headers.authorization),'请使用终端生成的新链接。',401)
+          requireInput(Date.now()<loginUntil && valid(login,req.headers.authorization),'请从托盘或终端重新打开控制台。',401)
           login=null
           session=token()
           expires=Date.now()+8*3600000
@@ -312,7 +312,7 @@ export async function openConsole(home, port, flags = {}) {
         requireInput(device,'请使用有效设备凭据登录。',401)
         Object.assign(ctx,device)
       } else {
-        requireInput(Date.now()<expires && valid(session,req.headers.authorization),'请使用终端生成的新链接。',401)
+        requireInput(Date.now()<expires && valid(session,req.headers.authorization),'请从托盘或终端重新打开控制台。',401)
         Object.assign(ctx,identity,{expires})
       }
       const {source,role,actor}=ctx
@@ -371,7 +371,14 @@ export async function openConsole(home, port, flags = {}) {
   const actual=server.address().port
   origin=new URL((remote?'https://'+remote.host:'http://127.0.0.1')+':'+actual)
   if (remote) sessions=new RemoteSessions(store,actual)
-  return { url:origin.href+(remote?'':'#'+login), close() {
+  return { url:origin.href+(remote?'':'#'+login),
+    // Only the private parent pipe can request another local login link.
+    renew() {
+      requireInput(!remote && server.listening, 'Local console required.')
+      login=token()
+      loginUntil=Date.now()+600000
+      return origin.href+'#'+login
+    }, close() {
     session=login=null
     models?.close()
     sessions?.sessions.clear()
