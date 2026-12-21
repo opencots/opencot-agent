@@ -74,8 +74,27 @@ async function setup(t, ttl = 30) {
       sent: sent.map(m => m.text), tries: attempts.length, offset: offsets.at(-1) }))
   }
   const delivered = text => until(() => sent.find(m => m.text.includes(text)))
-  return { add, calls, bot, start, stop, until, home, sent, delivered, attempts, run, offsets }
+  return { add, calls, bot, start, stop, until, home, sent, delivered, attempts, run, offsets, init }
 }
+
+test('only the bound owner can select the Telegram chat model, in FIFO order',async t=>{
+  const {add,calls,start,stop,until,run,init,sent}=await setup(t)
+  await run(['models','add','sol','--model','gpt-6.2-sol','--base-url',init[2],'--auth','none'])
+  add(1,'切换到 sol',{from:{id:43,is_bot:false}})
+  add(2,'alpha')
+  add(3,'给我切换一个模型')
+  add(4,'beta')
+  add(5,'/model current')
+  await start()
+  try {
+    await until(()=>sent.length>=4)
+    assert.match(sent[1].text,/已切换到 sol/)
+    assert.match(sent[3].text,/gpt-6.2-sol/)
+    assert.deepEqual(calls.map(c=>c.model),['test-model','gpt-6.2-sol'])
+    await run(['chat','another thread'])
+    assert.equal(calls.at(-1).model,'test-model')
+  } finally { await stop() }
+})
 
 test('authenticated private intake, deduplication, ordered replies and durable send retry', async t => {
   const { add, calls, bot, start, stop, home, until, attempts, sent, run, offsets } = await setup(t)

@@ -11,7 +11,7 @@ function approvalText(a) {
     '截止 ' + new Date(a.expires).toISOString(), '/approve ' + a.code, '/deny ' + a.code].join('\n')
 }
 
-export async function openTelegram(home, binding, token, current, transport, tasks) {
+export async function openTelegram(home, binding, token, current, transport, tasks, chatModels) {
   const api = botApi(token, transport)
   const box = await mailbox(home, binding)
   const controller = new AbortController()
@@ -142,8 +142,21 @@ export async function openTelegram(home, binding, token, current, transport, tas
     if (!row || signal.aborted) return
     if (row.state === 'queued') {
       if (!verified) return
+      // Recheck the original owner envelope even for locally handled messages.
+      // Keep these on the conversation FIFO so a switch never jumps a turn.
+      const incoming=source(row)
+      const owner=await core.call('telegram.inspect',incoming)
+      if (!owner.authorized || owner.runId!==row.run || owner.sessionId!==row.session) {
+        box.run("UPDATE inbox SET state='done' WHERE binding=? AND id=?",row.id)
+        return
+      }
+      const response=await chatModels?.handle(core,row.session,incoming.message.text,row.run)
+      if (response) return box.finish(row,response)
+      let selected
+      try { selected=await chatModels?.route(core,row.session) }
+      catch { return box.finish(row,'会话模型不可用，请重新选择模型或发送“恢复默认模型”。') }
       await prepareSession(core, row.session, true)
-      const { model, providerId } = await selectModel(core)
+      const { model, providerId } = await selectModel(core,selected)
       const injectedContext = await recall(core, source(row).message.text, true)
       const start = await core.call('telegram.start', { ...source(row), model, providerId, injectedContext })
       if (start.id !== row.run || start.sessionId !== row.session) throw new Error('Run mismatch.')

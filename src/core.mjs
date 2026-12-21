@@ -173,10 +173,10 @@ function backupRoute(backup,service) {
 
 // A failover decision precedes run.start. Never replay a submitted prompt,
 // tool invocation or a billable request after an ambiguous failure.
-export async function selectModel(core) {
+export async function selectModel(core,override) {
   const primary=core.config
-  const backup=fallbackSource(primary)
-  let selected=primary
+  const backup=!override && fallbackSource(primary)
+  let selected=override??primary
   if (backup) {
     const info=await core.balance().catch(()=>null)
     const amount=info?.balance?.balance??info?.usage?.balance
@@ -185,13 +185,13 @@ export async function selectModel(core) {
     }
   }
   const providerId=selected.auth==='account'?'opencot-account-'+selected.accountId:selected.providerId
-  core.lastSelection={name:selected.name,model:selected.model,fallback:selected!==primary}
+  core.lastSelection={name:selected.name,model:selected.model,fallback:!override&&selected!==primary}
   return {model:selected.model,providerId}
 }
 
-export async function chat(core, session, prompt, timeoutMs = 300_000) {
+export async function chat(core, session, prompt, timeoutMs = 300_000, override) {
   const sessionId = 'agent-' + session
-  const { model, providerId } = await selectModel(core)
+  const { model, providerId } = await selectModel(core,override)
   await prepareSession(core, sessionId)
   const injectedContext = session.startsWith('probe-') ? undefined : await recall(core, prompt)
   const start = await core.call('run.start', { sessionId, model, prompt, metadata: { workspaceId, providerId, injectedContext } })

@@ -2,13 +2,13 @@
 
 用 Web 控制台或命令行管理个人智能体。默认仅在本机访问，可选用 HTTPS 为自己的其他设备授权。它在后台运行 OpenCoT Rust 内核，支持本地多会话与 Telegram 主人私聊。你可以定时检查工作区、在手机上跟踪任务、审批新建文件，让智能体只在结果变化时主动通知你。Windows x64 可选安装系统服务，开机自动启动，注销后继续运行。无需 Electron 或 OpenCoT 桌面端。
 
-[下载 v0.9.3](https://github.com/opencots/opencot-agent/releases/tag/v0.9.3) · [OpenCoT ID 与模型管理](#opencot-id-与模型管理) · [桌面端三种模式](#桌面端三种模式) · [Web 管理控制台](#web-管理控制台) · [远程访问与操作审计](#远程访问与操作审计) · [自动升级](#自动升级) · [备份与恢复](#备份与恢复) · [健康监控](#健康监控) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
+[下载 v0.9.4](https://github.com/opencots/opencot-agent/releases/tag/v0.9.4) · [OpenCoT ID 与模型管理](#opencot-id-与模型管理) · [桌面端三种模式](#桌面端三种模式) · [Web 管理控制台](#web-管理控制台) · [远程访问与操作审计](#远程访问与操作审计) · [自动升级](#自动升级) · [备份与恢复](#备份与恢复) · [健康监控](#健康监控) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
 
 ## Windows x64 快速开始
 
 ### 双击安装
 
-1. 下载 [OpenCoT-Agent-Setup-0.9.3-x64.exe](https://github.com/opencots/opencot-agent/releases/download/v0.9.3/OpenCoT-Agent-Setup-0.9.3-x64.exe)。需要 Windows x64 和 .NET Framework 4.8。安装程序自带 Node.js 和 Rust 内核，无需另装 npm、Rust 或 Electron。
+1. 下载 [OpenCoT-Agent-Setup-0.9.4-x64.exe](https://github.com/opencots/opencot-agent/releases/download/v0.9.4/OpenCoT-Agent-Setup-0.9.4-x64.exe)。需要 Windows x64 和 .NET Framework 4.8。安装程序自带 Node.js 和 Rust 内核，无需另装 npm、Rust 或 Electron。
 2. 用当前用户运行安装向导。可选择当前用户独享的本机空文件夹，默认装到 `%LOCALAPPDATA%\Programs\OpenCoT Agent`。安装器不修改系统 PATH。建议从本页关联的 GitHub Release 下载并核对 `SHA256SUMS`，此版本安装程序未添加 Authenticode 签名。
 3. 保持完成页的「启动 OpenCoT Agent 并打开控制台」选中，或双击桌面和开始菜单里的 **OpenCoT Agent**。首次在「账号与模型」添加模型，也可在「实例配置」填写本地模型。保存后点「启动实例」。后续双击时，已有配置的实例会自动启动。全程无需打开终端或输入管理地址。
 4. 托盘图标可双击，右键菜单提供「打开管理控制台」、启停与重启、运行状态、Windows 服务管理、检查更新和退出。需要在停止状态下修改模型时，先从托盘停止实例，再用右键菜单打开控制台。
@@ -32,13 +32,13 @@
 安装 **64 位 Node.js 22.16 或更高版本**，确认 `node -v` 和 `npm -v` 可用。在 PowerShell 中执行以下命令。安装包包含已编译的 Rust 内核，无需安装 Rust。
 
 ```powershell
-npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.9.3/opencot-agent-0.9.3-win32-x64.tgz
+npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.9.4/opencot-agent-0.9.4-win32-x64.tgz
 opencot-agent --version
 ```
 
-如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.9.3-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.9.3-win32-x64.tgz`。
+如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.9.4-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.9.4-win32-x64.tgz`。
 
-**升级到 v0.9.3** 时，普通实例先运行 `opencot-agent stop`。若旧版本已注册 Windows 服务，请在原用户的管理员终端先运行 `opencot-agent service uninstall`，再执行上面的 npm 安装命令，最后[重新安装服务](#安装和检查)。这会重建服务运行副本和凭据，原有配置、会话、任务和记忆保留，无需重新初始化。使用自定义数据目录时每一步都指定相同的 `--home`。
+**升级到 v0.9.4** 时，普通实例先运行 `opencot-agent stop`。若旧版本已注册 Windows 服务，请在原用户的管理员终端先运行 `opencot-agent service uninstall`，再执行上面的 npm 安装命令，最后[重新安装服务](#安装和检查)。这会重建服务运行副本和凭据，原有配置、会话、任务和记忆保留，无需重新初始化。使用自定义数据目录时每一步都指定相同的 `--home`。
 
 ## OpenCoT ID 与模型管理
 
@@ -49,6 +49,30 @@ opencot-agent --version
 | 账户模型 | 登录 OpenCoT ID 后添加，选择账号可用的模型 ID | 使用该账号的账户余额 |
 | 独立 Token | 填入 `oct_` 开头的独立模型凭据，点击「读取 Token 可用模型」 | 每个 Token 单独计费 |
 | 自有服务商 BYOK | 输入兼容 OpenAI Chat Completions 的根地址、模型 ID 及服务商密钥，也可使用本机免密模型 | 在对应服务商查看 |
+
+### 对话中切换模型
+
+在本机「智能对话」中选择会话，直接发送下面的指令，或者使用「会话模型」下拉框。命令行的同名会话共用选择，已绑定的 Telegram 主人私聊有自己的独立选择。远程 HTTPS 控制台不能切换模型。
+
+| 直接说 | 效果 |
+| --- | --- |
+| 查看模型 | 列出当前身份可选的配置和模型 ID |
+| 当前模型 | 查看当前选择 |
+| 给我切换一个模型 | 按配置顺序选择下一个，优先同一站点和账号 |
+| 切换到 sol | 按配置名选择，也可以说「切到 gpt-6.2-sol」或「切到 Sol」 |
+| 切换到 BYOK | 选择已配置的 BYOK。有多个匹配时请指定配置名 |
+| 恢复默认模型 | 重新跟随实例主模型和已有的备用策略 |
+
+每条指令请单独发送。也支持 `/model`、`/model current`、`/model next`、`/model use 配置名` 和 `/model reset`。模型管理指令由本机处理，不提交给模型推理。切换会从当前会话的下一条消息生效，保留上下文，无需重启，也不会修改其他会话、实例主模型或定时任务。选择保存在数据目录的 `chat-models.sqlite`，随备份保存。重启后沿用，若原配置已失效则需重新选择。
+
+使用已添加的账户模型、独立 Token、已保存密钥的 BYOK 或免密模型。账号必须匹配，并有目标模型的使用权。环境变量中的主密钥不会转给其他配置。Windows 服务只能使用自身可访问的凭据。跨站点或账号时，后续请求可能向另一方发送本会话历史、相关记忆和工具结果。核对服务商后，在当前会话两分钟内回复「确认切换」或「取消切换」。手动选定模型时不会自动改走备用模型。
+
+```powershell
+opencot-agent chat --session work "查看模型"
+opencot-agent chat --session work "切换到 sol"
+opencot-agent chat --session work "继续刚才的讨论"
+opencot-agent chat --session work "恢复默认模型"
+```
 
 ### 登录与设备
 
@@ -134,7 +158,7 @@ pnpm --dir apps/desktop build
 
 ### 连接本机服务
 
-1. 在本机安装完整的 v0.9.3 包。已有实例可运行 `opencot-agent start`。首次使用也可在桌面上直接连接空目录，按下方「Web 管理控制台」步骤配置并启动实例。
+1. 在本机安装完整的 v0.9.4 包。已有实例可运行 `opencot-agent start`。首次使用也可在桌面上直接连接空目录，按下方「Web 管理控制台」步骤配置并启动实例。
 2. 选择「本机服务模式」，填写与 CLI 的 `--home` 一致的绝对路径。默认使用 `OPENCOT_AGENT_HOME` 或 `~/.opencot-agent`。这里填写智能体数据目录，工作区路径另在实例配置中指定。
 3. 桌面端从 PATH 查找 Node.js 和全局安装的 CLI。自定义 npm 前缀可在启动桌面前设置 `OPENCOT_AGENT_CLI` 为受信任的 `opencot-agent/src/cli.mjs` 绝对路径。桌面端启动仅监听回环地址的临时控制台，以一次性链接登录，通过现有本机管道连接后台。窗口关闭或桌面进程退出后，管道断开，临时控制台随之退出。
 
@@ -169,7 +193,7 @@ opencot-agent web
 | --- | --- |
 | 账号与模型 | 在本机登录 OpenCoT ID，管理独立 Token、BYOK、主备模型及余额 |
 | 运行概览 | 查看实例状态、运行时版本、内核与进程、工作区和最近 5 个任务。启动或停止普通后台和已注册的 Windows 服务 |
-| 智能对话 | 新建或续接命名会话，查看最近的消息，通过 Ctrl+Enter 发送 |
+| 智能对话 | 新建或续接命名会话，查看最近的消息，通过 Ctrl+Enter 发送，在本机[按会话切换模型](#对话中切换模型) |
 | 长期记忆 | 查看最近 100 条工作区记忆，手动保存新笔记 |
 | 任务管理 | 搜索和筛选模型任务、文件监测及固定提醒。选择单次、每天、固定间隔或 Cron。设置时区、错过策略、免打扰、推送上限。手动执行、暂停、恢复、取消或查看最近 30 次执行记录 |
 | 健康监控 | 查看内核延迟、后台进程内存、磁盘余量、调度、消息积压与告警。可见页面约每 5 秒更新，趋势图整合当前页面采样和后台约每 30 秒保存的记录，最多显示近 2 小时 |
@@ -557,7 +581,7 @@ cd opencot-agent
 npm run build
 npm test
 npm pack
-npm install -g ./opencot-agent-0.9.3.tgz
+npm install -g ./opencot-agent-0.9.4.tgz
 ```
 
 测试使用临时数据目录、独立内核、本地模拟模型服务和模拟 Telegram Bot API，无需真实密钥。`npm test` 不注册 Windows 服务。HTTPS 测试使用 OpenSSL 在临时目录生成测试证书。缺少 OpenSSL 时对应测试会跳过，也可用 `OPENCOT_TEST_OPENSSL` 指定可执行文件。另可在管理员 PowerShell 中显式运行以下集成测试。它会在独立目录中创建、启动、故意终止并卸载临时测试服务，不会重启计算机或注销账户。
@@ -584,7 +608,7 @@ npm run build:installer
 可在没有同名安装和快捷方式的专用测试用户下，用 PowerShell 7 运行以下测试。测试短暂创建真实快捷方式和卸载项，验证覆盖安装和移除后保留测试数据。请指定一个全新目录。
 
 ```powershell
-.\test\installer.windows.ps1 -Installer .\dist\v0.9.3\OpenCoT-Agent-Setup-0.9.3-x64.exe -NewTestDirectory "$env:TEMP\opencot-setup-test" -AllowTemporaryShortcuts
+.\test\installer.windows.ps1 -Installer .\dist\v0.9.4\OpenCoT-Agent-Setup-0.9.4-x64.exe -NewTestDirectory "$env:TEMP\opencot-setup-test" -AllowTemporaryShortcuts
 ```
 
 ## 许可

@@ -199,6 +199,7 @@ function disconnected() {
   modelPanel.reset()
   clearInterval(timer)
   drafts.clear()
+  modelNotices.clear()
   workspaceEpoch++
   thread='main'
   noteDraft=''
@@ -514,17 +515,19 @@ function taskInput(form,d) {
 const workspacePage = key=>['conversation','notes'].includes(key)
 let thread='main', noteDraft='', workspaceEpoch=0, sending=false
 const drafts=new Map()
+const modelNotices=new Map()
 
 function workspacePageHtml() {
   const chat=page==='conversation'
-  const intro=heading(pages[page],chat?'与命令行共享会话。选择已有会话或输入新名称，首次发送时创建。':
+  const intro=heading(pages[page],chat?(remote?'与命令行共享会话。选择已有会话或输入新名称。':'直接说“换个模型”或“查看模型”。仅影响当前会话，重启后保留。'):
     '与服务端命令行共享长期记忆。请勿保存密钥或设备凭据。')
   if (!ready()) return intro+offline()
   return intro+`<section class="panel workspace">
     ${chat?`<form id="pick" class="row">
       <label for="thread">会话</label><input id="thread" name="name" list="threads" required maxlength="64" pattern="[a-zA-Z0-9_\\-]+" value="${esc(thread)}" autocomplete="off">
       <datalist id="threads"></datalist><button class="btn">打开会话</button>
-      <strong id="current-name">${esc(thread)}</strong></form>`:''}
+      <strong id="current-name">${esc(thread)}</strong>
+      ${remote?'':'<label class="thread-choice" hidden>会话模型<select id="thread-model" aria-label="会话模型" disabled></select></label>'}</form>`:''}
     <div class="stream" role="log" aria-live="polite">正在读取…</div>
     <form id="compose">
       <textarea name="text" required rows="3" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?'向智能体发送消息…':'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
@@ -547,9 +550,20 @@ async function loadWorkspace() {
         api('conversation',{action:'history',session:thread})])
       if (!stream.isConnected) return
       $('#threads').innerHTML=list.sessions.map(s=>`<option value="${esc(s.name)}"></option>`).join('')
+      const picker=$('#thread-model'), model=result.chatModel
+      if (picker && model) {
+        picker.innerHTML=(model.unavailable?'<option selected disabled>原模型不可用，请重新选择</option>':'')+
+          '<option value="" '+(!model.custom?'selected':'')+'>跟随主模型 · '+esc(model.choices[0].model)+'</option>'+
+          model.choices.map(s=>'<option value="'+esc(s.name)+'" '+(model.custom&&s.name===model.name?'selected':'')+'>'+
+            esc(s.name+' · '+s.model+(s.kind==='byok'?' · BYOK':''))+'</option>').join('')
+        picker.parentElement.hidden=false
+        picker.disabled=!!(waiting||result.busy)
+      }
+      const notice=modelNotices.get(thread)
       const messages=result.messages.map(m=>`<article class="${m.role==='user'?'mine':''}"><small>${m.role==='user'?'你':'智能体'} · ${stamp(m.at)}</small><p>${esc(m.text)}</p></article>`).join('')
       stream.innerHTML=(result.truncated?'<small>仅展示最近的消息</small>':'')+
-        (messages||blank('conversation','在这里开始对话'))+
+        (messages||(notice?'':blank('conversation','在这里开始对话')))+
+        (notice?'<article class="model-notice"><small>会话模型</small><p>'+esc(notice)+'</p></article>':'')+
         (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')
       bottom()
     } else {
@@ -561,7 +575,7 @@ async function loadWorkspace() {
   }
 }
 
-async function compose(value) {
+async function compose(value,fromPicker=false) {
   const chat=page==='conversation', name=thread, epoch=workspaceEpoch
   if (!value.trim() || (chat && sending)) return
   if (!chat) {
@@ -574,13 +588,18 @@ async function compose(value) {
   }
   sending=true
   const form=$('#compose')
+  if ($('#thread-model')) $('#thread-model').disabled=true
   form.text.disabled=true
   form.querySelector('button').disabled=true
   $('.stream').insertAdjacentHTML('beforeend',`<article class="mine"><small>你</small><p>${esc(value)}</p></article><small>智能体正在处理消息…</small>`)
   $('.stream').scrollTop=$('.stream').scrollHeight
   try {
-    await api('conversation',{action:'send',session:name,prompt:value})
-    if (epoch===workspaceEpoch) drafts.delete(name)
+    const result=await api('conversation',{action:'send',session:name,prompt:value})
+    if (epoch===workspaceEpoch) {
+      if (!fromPicker) drafts.delete(name)
+      if (result.control==='model') modelNotices.set(name,result.reply)
+      else modelNotices.delete(name)
+    }
   } catch(e) {
     if (epoch===workspaceEpoch) showError(e)
   } finally {
@@ -590,6 +609,15 @@ async function compose(value) {
     }
   }
 }
+
+document.addEventListener('change',e=>{
+  if (e.target.id!=='thread-model'||sending||remote) return
+  if ($('#thread').value!==thread) {
+    notify('请先打开要切换的会话。',true)
+    return render()
+  }
+  void compose(e.target.value?'/model use '+e.target.value:'/model reset',true)
+})
 
 document.addEventListener('keydown',e=>{
   if (e.target.matches('#compose textarea') && !e.isComposing && e.key==='Enter' && (e.ctrlKey||e.metaKey)) {

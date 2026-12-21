@@ -44,7 +44,7 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
     const enabled=stopped&&!scm?.installed
     const last=data.instance.lastSelection
     const disabled=scm?.installed?'Windows 服务已安装。切换模型前需先卸载该服务，切换后再安装。':
-      !stopped?'请先停止实例，再添加或切换模型。':data.config?.bound?'切换模型前需解除 Telegram 绑定。':''
+      !stopped?'当前会话可在「智能对话」直接切换模型。添加模型或更改实例主模型前，请先停止实例。':data.config?.bound?'切换模型前需解除 Telegram 绑定。':''
     const choice=current?.kind==='account'&&user.signedIn&&user.accountId!==current.accountId
     return heading('账号与模型','管理模型来源、登录设备和用量。密钥只在本机配置。',data.config?power():'')+
       `<div class="pair model-pair"><section class="panel">

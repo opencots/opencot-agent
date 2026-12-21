@@ -265,6 +265,9 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 .workspace { display:grid; gap:16px }
 .workspace form { min-width:0 }
 .workspace #pick { flex-wrap:wrap }
+.thread-choice:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:8px; max-width:100%; min-width:0; font-size:13px; color:var(--muted) }
+#thread-model { max-width:min(340px,100%); min-width:0; width:auto; font-weight:600; color:var(--brand); background-color:var(--pale) }
+.stream .model-notice { align-self:center; max-width:100%; text-align:center }
 #thread { max-width:230px; flex:1 }
 #current-name { overflow-wrap:anywhere; margin-left:auto; color:var(--brand) }
 .workspace .stream { display:flex; flex-direction:column; gap:15px; overflow:auto; min-width:0; height:clamp(225px,calc(100dvh - 470px),780px); padding:18px 6px; border-block:1px solid var(--line) }
@@ -274,6 +277,12 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 .stream .mine p { background:#ddf6ee }
 .stream .blank { margin:auto }
 #compose .panel-top { margin-top:10px }
+@media(max-width:540px){
+  .workspace .stream { height:clamp(180px,calc(100dvh - 545px),520px) }
+  .workspace #pick { gap:10px }
+  .workspace .thread-choice:not([hidden]) { width:100%; flex-wrap:nowrap }
+  #thread-model { flex:1 }
+}
 .model-pair .panel { display:flex; flex-direction:column; align-items:stretch; gap:10px; min-width:0 }
 .model-pair .row { margin-top:auto; padding-top:6px; flex-wrap:wrap }
 .model-number { color:var(--ink); font-size:clamp(18px,2vw,24px); font-weight:600; overflow-wrap:anywhere }

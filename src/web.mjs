@@ -117,7 +117,7 @@ async function overview(home) {
   }
 }
 
-async function action(home, route, body, initial) {
+async function action(home, route, body, initial, remote) {
   if (route==='conversation') {
     const {action,session}=body
     if (action==='list') {
@@ -127,11 +127,11 @@ async function action(home, route, body, initial) {
     checkSession(session)
     if (action==='history') {
       allow(body,['action','session'])
-      return request(home,'conversation',{action,session})
+      return request(home,'conversation',{action,session,remote})
     }
     requireInput(action==='send')
     allow(body,['action','session','prompt'])
-    return request(home,'chat',{session,prompt:text(body.prompt,12000,true)})
+    return request(home,'chat',{session,prompt:text(body.prompt,12000,true),remote})
   }
   if (route==='notes') {
     requireInput(['list','add'].includes(body.action))
@@ -228,7 +228,7 @@ async function dispatch(home, route, body, initial, store, identity) {
     allow(body,['id'])
     return store.revoke(body.id)
   }
-  const result=await action(home,route,body,initial)
+  const result=await action(home,route,body,initial,identity.source==='https')
   if (route==='task' && identity.role==='operator') return {id:result.id,state:result.state}
   return result
 }

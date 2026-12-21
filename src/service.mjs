@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { Core, chat } from './core.mjs'
 import { Identity } from './cloud.mjs'
+import { openChatModels, parseModelCommand } from './chat-models.mjs'
 import { conversations } from './workspace.mjs'
 import { lockHome, load, version } from './profile.mjs'
 import { listen, status } from './ipc.mjs'
@@ -25,6 +26,7 @@ export async function serve(home, report, transport, host, system) {
   }
   // User-scoped DPAPI credentials stay untouched. The virtual account
   // registers its own transient endpoint using the protected service copy.
+  const profile=config
   if (host && config.auth === 'stored') config = { ...config, slot:undefined, auth: 'env', providerId: config.providerId + '-svc' }
   const source = host?.credentials ?? system?.secrets
   const key = config.auth === 'env' ? source?.key ?? process.env.OPENCOT_AGENT_API_KEY?.trim() : undefined
@@ -37,6 +39,7 @@ export async function serve(home, report, transport, host, system) {
   let state = 'starting', lastError, restarts = 0, failures = 0, since
   const busy = new Set()
   const identity=new Identity(home,!!host)
+  let chatModels
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
@@ -100,13 +103,14 @@ export async function serve(home, report, transport, host, system) {
       tasks = undefined
       await core?.close()
       await closeIpc?.()
+      chatModels?.close()
     } finally {
       unlock()
       finish()
     }
   }
 
-  const handle = async ({ method, session, prompt, id, action, text, options, loginOptions }) => {
+  const handle = async ({ method, session, prompt, id, action, text, options, loginOptions, remote }) => {
     if (!accepting) throw new Error('Service is starting.')
     if (method === 'status') return snapshot()
     if (method === 'health') return health.sample()
@@ -131,7 +135,11 @@ export async function serve(home, report, transport, host, system) {
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
     if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
-    if (method === 'conversation') return conversations(core, action, session, busy)
+    if (method === 'conversation') {
+      const result=await conversations(core, action, session, busy)
+      if (!remote && action==='history') result.chatModel=chatModels.view('agent-'+session)
+      return result
+    }
     if (method === 'wallet') return core.balance(id)
     if (method === 'task' || method === 'memory') {
       mutations++
@@ -152,11 +160,22 @@ export async function serve(home, report, transport, host, system) {
     }
     if (busy.has(session)) throw new Error('This session is already running. Wait or choose another --session.')
     busy.add(session)
-    try { return await chat(core, session, prompt) }
+    try {
+      const thread='agent-'+session
+      const instance=core
+      if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
+      if (!remote && !session.startsWith('probe-')) {
+        const reply=await chatModels.handle(instance,thread,prompt)
+        if (reply) return {session,reply,control:'model',chatModel:chatModels.view(thread)}
+      }
+      const selection=await chatModels.route(instance,thread)
+      return await chat(instance, session, prompt, 300_000, selection)
+    }
     finally { busy.delete(session) }
   }
   try {
     await launch()
+    chatModels=await openChatModels(home,profile,!!host,identity)
     const live = () => state === 'ready' && accepting ? core : null
     const current = () => ops?.copying ? null : live()
     tasks = await openTasks(home, config, current, () => telegram)
@@ -164,7 +183,7 @@ export async function serve(home, report, transport, host, system) {
       // Fail before contacting Telegram if an older P0 runtime is installed.
       const check = await core.call('telegram.inspect', {})
       if (check.authorized !== false) throw new Error('Telegram owner verification unavailable.')
-      telegram = await openTelegram(home, config.telegram, token, current, transport, tasks)
+      telegram = await openTelegram(home, config.telegram, token, current, transport, tasks, chatModels)
     }
     closeIpc = await listen(home, handle, host?.listening)
     if (host?.signal.aborted) return

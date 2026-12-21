@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, unlink
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { lockHome, save, validate, version } from './profile.mjs'
 
-const databases = ['runtime.sqlite', 'memory.sqlite', 'tasks.sqlite', 'telegram.sqlite']
+const databases = ['runtime.sqlite', 'memory.sqlite', 'tasks.sqlite', 'telegram.sqlite', 'chat-models.sqlite']
 const files = ['config.json', ...databases]
 const liveFiles = ['config.json', ...databases.flatMap(name => [name, name + '-wal', name + '-shm', name + '-journal'])]
 const validId = /^\d{13}-[a-f0-9]{16}$/
