@@ -6,6 +6,10 @@ const metadata = JSON.parse(await readFile('runtime/platform.json', 'utf8').catc
 }))
 if (metadata.platform !== process.platform || metadata.arch !== process.arch) throw new Error('Rebuild on the target platform.')
 await access(binary, constants.X_OK)
+if (metadata.platform === 'win32') {
+  await access('runtime/opencot-service.exe', constants.X_OK)
+  for (const file of ['Host.cs', 'Manager.cs']) await access('windows/' + file)
+}
 for (const path of ['LICENSE', 'LICENSE-GPL-3.0', 'NOTICE', 'native/opencot-llm-rs/NOTICE',
   'native/Cargo.lock', 'native/opencot-host-core/src/main.rs', 'native/opencot-host-core/src/runtime/stdio.rs',
   'native/opencot-host-core/src/runtime/telegram.rs', 'native/opencot-host-core/src/runtime/scheduled.rs',

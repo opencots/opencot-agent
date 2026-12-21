@@ -31,7 +31,7 @@ function receive(socket, max, onPacket) {
   socket.on('data', next)
 }
 
-export async function listen(home, handle) {
+export async function listen(home, handle, onListening) {
   const token = randomBytes(32).toString('hex')
   const path = endpoint(home, token)
   if (process.platform !== 'win32') {
@@ -61,7 +61,10 @@ export async function listen(home, handle) {
     for (const socket of clients) socket.destroy()
     await new Promise(resolve => server.close(resolve))
   }
-  try { await save(address(home), { token }) }
+  try {
+    await save(address(home), { token })
+    onListening?.(path)
+  }
   catch (e) { await close(); throw e }
   return close
 }

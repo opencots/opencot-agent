@@ -1,15 +1,16 @@
 {
   "name": "opencot-agent",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A standalone local CLI and background agent powered by OpenCoT host-core",
   "license": "MIT",
   "type": "module",
   "bin": { "opencot-agent": "src/cli.mjs" },
   "engines": { "node": ">=22.16" },
   "repository": "github:opencots/opencot-agent",
-  "files": ["src/", "runtime/opencot-host-core*", "runtime/platform.json", "scripts/", "kernel/", "!kernel/native/target/**", "README.md", "LICENSE"],
+  "files": ["src/", "runtime/opencot-host-core*", "runtime/opencot-service.exe", "runtime/platform.json", "windows/", "scripts/", "kernel/", "!kernel/native/target/**", "README.md", "LICENSE"],
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:service": "node scripts/build-service.mjs",
     "prepack": "node scripts/check-pack.mjs",
     "test": "node --test test/*.test.mjs",
     "start": "node src/cli.mjs start --foreground"

@@ -1,21 +1,21 @@
 # opencot-agent
 
-用命令行启动一个个人智能体。它在后台运行 OpenCoT Rust 内核，支持本地多会话与 Telegram 主人私聊。你可以定时检查工作区、在手机上跟踪任务、审批新建文件，让智能体只在结果变化时主动通知你。关掉聊天终端后，服务仍可接收下一次请求。整个过程无需 Electron 或 OpenCoT 桌面端。
+用命令行启动一个个人智能体。它在后台运行 OpenCoT Rust 内核，支持本地多会话与 Telegram 主人私聊。你可以定时检查工作区、在手机上跟踪任务、审批新建文件，让智能体只在结果变化时主动通知你。Windows x64 可选安装系统服务，开机自动启动，注销后继续运行。无需 Electron 或 OpenCoT 桌面端。
 
-[下载 v0.3.0](https://github.com/opencots/opencot-agent/releases/tag/v0.3.0) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
+[下载 v0.4.0](https://github.com/opencots/opencot-agent/releases/tag/v0.4.0) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
 
 ## Windows x64 快速开始
 
 安装 **64 位 Node.js 22.16 或更高版本**，确认 `node -v` 和 `npm -v` 可用。在 PowerShell 中执行以下命令。安装包包含已编译的 Rust 内核，无需安装 Rust。
 
 ```powershell
-npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.3.0/opencot-agent-0.3.0-win32-x64.tgz
+npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.4.0/opencot-agent-0.4.0-win32-x64.tgz
 opencot-agent --version
 ```
 
-如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.3.0-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.3.0-win32-x64.tgz`。
+如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.4.0-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.4.0-win32-x64.tgz`。
 
-从 v0.1.0 或 v0.2.0 升级时，先运行 `opencot-agent stop`，再执行上面的安装命令。已有配置和会话继续保留，无需重新初始化。首次绑定机器人请参阅下文。
+从 v0.1.0、v0.2.0 或 v0.3.0 升级时，先运行 `opencot-agent stop`，再执行上面的安装命令。已有配置和会话继续保留，无需重新初始化。首次绑定机器人请参阅下文。
 
 ### 首次对话
 
@@ -44,6 +44,59 @@ opencot-agent doctor --probe
 - `--auth env` 在每次启动服务时读取密钥。服务内部重启内核时会恢复当前配置。
 - Windows 也可通过标准输入将密钥交给内核，用当前 Windows 用户的 DPAPI 保护并保存。将上面示例的初始化替换为 `Read-Host "API key" -MaskInput | opencot-agent init --base-url https://api.example.com/v1 --model your-model --key-stdin`，此后直接运行 `opencot-agent start`。
 - 回环地址默认 `--auth none`，需要密钥时显式指定 `--auth env`。请勿将密钥放在命令参数、URL 或工作区文件中。
+
+## Windows 常驻服务
+
+普通 `start` 适合在当前登录会话使用。需要登录前自动运行、注销后继续接收消息或宿主崩溃后自动恢复时，安装 Windows 服务。每个数据目录对应一个服务，沿用该目录的会话、记忆、任务和消息队列。安装 npm 包本身不会修改 Windows 服务配置。
+
+### 安装和检查
+
+先用上面的步骤初始化并试用。确认没有进行中的对话后，使用**原 Windows 用户**以管理员身份打开 PowerShell。如果原来用过 `--home` 或 `OPENCOT_AGENT_HOME`，在新终端中指定同一目录。以下示例适用于无需密钥的本地模型，且未绑定 Telegram。
+
+```powershell
+opencot-agent stop
+opencot-agent service install
+opencot-agent service status
+opencot-agent doctor
+```
+
+`service install` 注册为自动启动并立即启动。`service status --json` 的 `state` 是 Windows 服务状态，`agent.state` 是智能体状态。确认前者为 `running`，后者为 `ready`，并检查 `autoStart` 是否为 `true`。`doctor --probe` 可进一步验证模型。
+
+**服务账户需要单独的凭据。** 如果用过 `--auth env` 或 `--key-stdin`，在安装时重新提供模型密钥。绑定 Telegram 后还需提供 Bot Token。下面的 PowerShell 7 示例适合两者都需要的情况，未使用的输入行可删去。
+
+```powershell
+opencot-agent stop
+try {
+  $env:OPENCOT_AGENT_API_KEY = Read-Host "Model API key" -MaskInput
+  $env:OPENCOT_AGENT_TELEGRAM_TOKEN = Read-Host "Telegram Bot Token" -MaskInput
+  opencot-agent service install
+} finally {
+  Remove-Item Env:OPENCOT_AGENT_API_KEY, Env:OPENCOT_AGENT_TELEGRAM_TOKEN -ErrorAction SilentlyContinue
+}
+```
+
+服务由 Windows 服务控制管理器以专用虚拟账户 `NT SERVICE\OpenCoTAgent-…` 运行，无需提供 Windows 密码。安装器给该账户授予数据目录的修改权限，卸载时移除该授权。使用私有本地目录，避免共享目录、映射盘和依赖用户登录后解锁的文件。外部工作区需要单独给 `service status` 中的 `account` 授予所需权限。安装器不会自动放宽外部工作区权限。若使用本地模型，模型服务器也需要能在注销后运行。
+
+安装时把当前 Node.js、应用代码和内核复制到 `%ProgramFiles%\OpenCoTAgent-…`。服务凭据通过标准输入传递，以机器范围 DPAPI 加密后保存在该受限目录。机器范围加密依赖目录权限，切勿分享 `credentials.bin` 或放宽权限。原用户凭据保持不变。服务不继承终端为此次会话设置的代理、环境变量或驱动器映射。
+
+### 服务管理与排障
+
+| 命令 | 效果 |
+| --- | --- |
+| `opencot-agent service status` | 查看注册状态、启动类型、账户、智能体与最近事件 |
+| `opencot-agent service start` / `stop` / `restart` | 启动、停止、重启。已注册时普通 `start` 和 `stop` 也经 Windows 管理 |
+| `opencot-agent service disable` / `enable` | 切换为手动或开机自动启动，保持当前运行状态 |
+| `opencot-agent service logs` | 查看最近 50 条服务事件，UTC 时间。`service.log` 达到约 128 KiB 时轮换，保留上一份 |
+| `opencot-agent service refresh` | 停止后重新读取所需环境变量，更新服务凭据，再运行 `service start` |
+| `opencot-agent service uninstall` | 停止服务，移除注册、运行副本和服务凭据。保留用户数据和事件日志 |
+
+- 变更服务需要管理员权限。正常停止时先请求关闭，最多等待工作进程 15 秒。请等重要任务结束后再操作。服务模式不支持同时 `start --foreground`。
+- 内核退出会由后台进程重启，连续失败时等待时间从 0.5 秒增加到最多 30 秒。每 10 秒检查内核，连续三次探测失败时重启内核。工作进程退出或 60 秒无心跳会触发宿主退出。Windows 在宿主异常退出后依次等待 5、15、60 秒重试，之后每次等待 60 秒，连续一小时无故障后重置计数。已开始的对话不会自动重放。
+- 手动停止时，服务会在 65 秒内忽略已排队的恢复启动。用 `service start` 可立即恢复，重启系统也会解除此保护。需要长期停用时执行 `service disable` 和 `service stop`。
+- 如果状态显示 `stopped` 或 `recovering`，查看 `service logs` 和 Windows 事件查看器的“系统”日志。安装后启动失败可能仍保留注册，修复后用 `service start`。出现 `profile-changed` 时，先停止服务，按上例准备新凭据，把 `service install` 换成 `service refresh`，然后 `service start`。更换模型、工作区、Telegram 绑定或密钥时也用此流程。
+- 升级应用、Node.js 或替换内核前，运行 `service uninstall`。完成升级后重新 `service install`，使受保护目录中的副本同步更新。卸载 npm 包前也先卸载服务。
+
+可用 `Get-Process -Id (opencot-agent status --json | ConvertFrom-Json).pid | Select-Object Id, SessionId` 验证后台进程位于 Session 0。实机验收时，可先创建一个定时提醒，再在方便时注销并检查绑定手机是否收到消息。重启后可用同样方式检查首次登录前的投递，并在登录后查看任务历史。电脑关机或睡眠期间不会执行任务。
 
 ## Telegram 私聊与主人绑定
 
@@ -191,16 +244,16 @@ opencot-agent stop
 
 默认工作区为数据目录下的 `workspace`。用 `--workspace` 指定可供模型阅读的文件夹，请只放愿意提交给当前模型服务的数据。工作区不能等于或包含数据目录。`init --force` 会替换设置并保留历史记录。如果不同项目或模型服务之间需要隔离历史，请分别使用不同的 `--home`。
 
-### P2 范围
+### P3 范围
 
 - 本地 CLI 通过 Windows 命名管道或 Unix 套接字连接后台进程。后台进程通过标准输入输出调用内核，不开放网络控制端口。
 - 本地对话只提供只读文件工具。Telegram 私聊额外允许经主人逐次审批的新建文件。需要交互补充输入的轮次会取消。请在受信任的本机账户下运行，工具过滤不能替代操作系统隔离。
-- 本版本提供用户会话内的后台运行。注销后常驻、开机启动和其他聊天平台留待后续版本。
+- Windows x64 支持系统服务和普通后台模式。其他系统使用普通后台模式。消息平台目前支持 Telegram 私聊。
 - 预编译包和端到端测试覆盖 Windows x64。其他平台需自行构建，尚未验证。部分 Node.js 版本会对内置 SQLite 打印实验性功能提示。
 
 ## 从源码构建
 
-需要 Git、Node.js、稳定版 Rust/Cargo 及本机 C/C++ 构建工具。Windows 需 MSVC C++ Build Tools 和 Windows SDK。首次构建需要下载 Cargo 锁定的依赖。JavaScript 部分仅用 Node.js 内置模块。
+需要 Git、Node.js、稳定版 Rust/Cargo 及本机 C/C++ 构建工具。Windows x64 需 MSVC C++ Build Tools、Windows SDK 及 .NET Framework 4.8（使用 Framework64 自带的 `csc.exe` 编译服务宿主）。首次构建需要下载 Cargo 锁定的依赖。JavaScript 部分仅用 Node.js 内置模块。
 
 ```sh
 git clone https://github.com/opencots/opencot-agent.git
@@ -208,10 +261,17 @@ cd opencot-agent
 npm run build
 npm test
 npm pack
-npm install -g ./opencot-agent-0.3.0.tgz
+npm install -g ./opencot-agent-0.4.0.tgz
 ```
 
-测试使用临时数据目录、独立内核、本地模拟模型服务和模拟 Telegram Bot API，无需真实密钥。卸载前运行 `opencot-agent stop`，然后执行 `npm uninstall -g opencot-agent`。卸载程序会保留数据目录。
+测试使用临时数据目录、独立内核、本地模拟模型服务和模拟 Telegram Bot API，无需真实密钥。`npm test` 不注册 Windows 服务。另可在管理员 PowerShell 中显式运行以下集成测试。它会在独立目录中创建、启动、故意终止并卸载临时测试服务，不会重启计算机或注销账户。
+
+```powershell
+$env:OPENCOT_TEST_SCM = '1'
+try { node --test test/windows.integration.mjs } finally { Remove-Item Env:OPENCOT_TEST_SCM }
+```
+
+卸载应用前，服务模式先运行 `opencot-agent service uninstall`，普通模式先运行 `opencot-agent stop`，然后执行 `npm uninstall -g opencot-agent`。卸载程序会保留数据目录。
 
 ## 许可
 

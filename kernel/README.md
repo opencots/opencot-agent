@@ -8,6 +8,8 @@ Version 0.3 reuses the existing five-field cron parser and the host run store th
 
 ## Rebuild and replace the executable
 
+Windows service mode uses a private copy of the runtime. Run `opencot-agent service uninstall` before replacing it in the package, then `opencot-agent service install` with the required credentials. Ordinary user-session mode uses the executable in the package directly.
+
 Use a stable Rust toolchain, Cargo and native build tools. On Windows x64 install the MSVC C++ build tools and Windows SDK. The v0.1.0 Windows build used `rustc 1.98.1` and the `x86_64-pc-windows-msvc` target. Cargo needs access to the locked crates or a local cache.
 
 From the root of the repository or the extracted relink archive, edit any kernel source and run the following command.

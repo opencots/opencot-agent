@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT
+// Explicit opt-in only. Creates a temporary SCM service in an elevated Windows
+// terminal. The usual npm test suite must never register a system service.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { access, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { sandbox } from './fixture.mjs'
+import { deploymentName } from '../src/windows.mjs'
+
+test('Windows service lifecycle, credentials, session 0 recovery and cleanup', {
+  skip: process.platform !== 'win32' || process.env.OPENCOT_TEST_SCM !== '1',
+}, async t => {
+  const { home, run, init, calls } = await sandbox(t)
+  const service = (action, options) => run(['service', action], options)
+  const name = deploymentName(home)
+  const key = 'service-fixture-not-a-secret'
+  const userKey = 'interactive-fixture-key'
+  const root = join(process.env.ProgramFiles, name)
+  const status = () => run(['status'])
+  await run([...init, '--key-stdin'], { input: userKey })
+  const before = await service('status')
+  assert.equal(before.name, name)
+  assert.equal(before.installed, false)
+  assert.match(await service('install', { fail: true }), /OPENCOT_AGENT_API_KEY/)
+  assert.equal((await service('status')).installed, false)
+  try {
+    const installed = await service('install', { key })
+    assert.equal(installed.account, 'NT SERVICE\\' + name)
+    assert.equal(installed.autoStart, true)
+    assert.equal(installed.agent.service.name, name)
+    assert.equal(installed.agent.state, 'ready')
+    assert.equal((await service('disable')).autoStart, false)
+    assert.equal((await service('enable')).autoStart, true)
+    assert.match(await run(['start', '--foreground'], { fail: true }), /Uninstall/)
+    assert.equal((await run(['doctor', '--probe'])).probe, 'answered')
+    assert.equal(calls.at(-1).auth, 'Bearer ' + key)
+    const task = await run(['task', 'add', '--message', 'service fixture', '--every', '1h'])
+    const check = async (target, select) => {
+      const old = await status()
+      assert.equal(old.service.name, name)
+      assert.equal(old.home, home)
+      const pid = select(old)
+      assert.ok(pid > 0)
+      process.kill(pid, 'SIGKILL')
+      const deadline = Date.now() + 50000
+      while (Date.now() < deadline) {
+        await wait(500)
+        const state = await status().catch(() => null)
+        if (state?.state === 'ready' && state.service?.name === name && select(state) !== pid) {
+          if (target === 'kernel') {
+            assert.equal(state.pid, old.pid)
+            assert.equal(state.restarts, 1)
+          } else {
+            assert.notEqual(state.service.hostPid, old.service.hostPid)
+            assert.notEqual(state.pid, old.pid)
+            assert.notEqual(state.kernelPid, old.kernelPid)
+          }
+          assert.equal((await run(['task', 'show', task.id])).state, 'active')
+          assert.equal((await run(['doctor', '--probe'])).probe, 'answered')
+          assert.equal(calls.at(-1).auth, 'Bearer ' + key)
+          t.diagnostic(target + ' recovered, task and service credential retained')
+          return
+        }
+      }
+      assert.fail(target + ' did not recover: ' + JSON.stringify(await service('logs')))
+    }
+    await check('kernel', x => x.kernelPid)
+    await check('worker', x => x.pid)
+    await check('host', x => x.service.hostPid)
+    assert.equal((await service('restart')).agent.state, 'ready')
+    assert.equal((await run(['stop'])).state, 'stopped')
+    assert.equal((await service('status')).state, 'stopped')
+    const rotated = 'rotated-fixture-key'
+    await service('refresh', { key: rotated })
+    assert.equal((await run(['start'])).state, 'ready')
+    await run(['chat', 'changed key'])
+    assert.equal(calls.at(-1).auth, 'Bearer ' + rotated)
+    const events = (await service('logs')).events.join('\n')
+    assert.match(events, /worker-exit/)
+    assert.match(events, /kernel-ready/)
+    assert.match(events, /stop-request/)
+    for (const file of [join(root, 'credentials.bin'), ...['service.log', 'config.json', 'runtime.sqlite'].map(f => join(home, f))]) {
+      const bytes = await readFile(file)
+      for (const raw of [key, rotated, userKey]) assert.ok(!bytes.includes(Buffer.from(raw)))
+    }
+  } finally {
+    await service('uninstall')
+  }
+  assert.equal((await service('status')).installed, false)
+  await assert.rejects(access(root), { code: 'ENOENT' })
+  await run(['start'])
+  await run(['chat', 'personal profile'])
+  assert.equal(calls.at(-1).auth, 'Bearer ' + userKey)
+})
+
+test('manual stop during SCM backoff prevents the pending retry from launching a worker', {
+  skip: process.platform !== 'win32' || process.env.OPENCOT_TEST_SCM !== '1',
+}, async t => {
+  const { home, run, init } = await sandbox(t)
+  await run(init)
+  const service = action => run(['service', action])
+  assert.equal((await service('status')).installed, false)
+  try {
+    const { agent } = await service('install')
+    assert.equal(agent.service.name, deploymentName(home))
+    process.kill(agent.service.hostPid, 'SIGKILL')
+    await wait(800)
+    assert.equal((await run(['stop'])).state, 'stopped')
+    await wait(6500)
+    assert.equal((await service('status')).state, 'stopped')
+    assert.match((await service('logs')).events.join('\n'), /skipped-queued-restart/)
+    assert.equal((await service('start')).agent.state, 'ready')
+  } finally {
+    await service('uninstall')
+  }
+})

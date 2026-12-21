@@ -7,6 +7,7 @@ import { binary, configureTelegram, directory, initialize, load, version } from 
 import { Core } from './core.mjs'
 import { request, status } from './ipc.mjs'
 import { serve, start, waitForStop } from './service.mjs'
+import { manage, registration } from './windows.mjs'
 
 const help = 'opencot-agent ' + version + '\n' + [
   '  init [--model NAME] [--base-url URL] [--workspace DIR] [--force]',
@@ -16,6 +17,10 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  doctor [--probe]          Test kernel connectivity. --probe calls the model',
   '  chat [--session NAME] [TEXT]   Interactive, one-shot or stdin',
   '  stop                      Stop this instance gracefully',
+  '  service install|uninstall|status|logs     Windows x64, per profile',
+  '  service start|stop|restart|enable|disable|refresh',
+  '    install starts at boot. disable switches to manual startup.',
+  '    On install/refresh supply required model and bot credentials via environment.',
   '  telegram bind --owner ID [--bot ID] [--approval-ttl SECONDS]',
   '  telegram unbind           Revoke this binding while stopped',
   '  telegram queue            Show channel health and pending deliveries',
@@ -46,7 +51,7 @@ const allowed = {
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session'],
   telegram: ['owner', 'bot', 'approval-ttl'],
-  task: taskFlags, memory: ['tz', 'telegram'],
+  task: taskFlags, memory: ['tz', 'telegram'], service: [],
 }
 
 async function input(limit) {
@@ -65,7 +70,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['chat', 'telegram', 'task', 'memory'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['chat', 'telegram', 'task', 'memory', 'service'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -75,6 +80,12 @@ async function main() {
   const print = data => console.log(flags.json ? JSON.stringify(data) :
     (data.reply ?? Object.entries(data).filter(([, v]) => v != null)
       .map(([k, v]) => k + '  ' + (typeof v === 'object' ? JSON.stringify(v) : v)).join('\n')))
+  if (cmd === 'service') {
+    if (args.length !== 1) throw new Error('Expected one service action. See --help.')
+    const result = await manage(home, args[0])
+    if (args[0] === 'logs' && !flags.json) return console.log(result.events.join('\n'))
+    return print(result)
+  }
   if (cmd === 'task' || cmd === 'memory') {
     const [action, ...rest] = args
     const values = Object.fromEntries(allowed[cmd].filter(k => flags[k] != null).map(k => [k, flags[k]]))
@@ -101,6 +112,7 @@ async function main() {
   }
   if (cmd === 'status') return print(await status(home))
   if (cmd === 'stop') {
+    if ((await registration(home)).installed) return print(await manage(home, 'stop'))
     const current = await status(home)
     if (current.state === 'stopped') return print(current)
     await request(home, 'stop')
@@ -121,6 +133,10 @@ async function main() {
   }
 
   if (cmd === 'start') {
+    if ((await registration(home)).installed) {
+      if (flags.foreground) throw new Error('Uninstall the Windows service before starting in foreground mode.')
+      return print((await manage(home, 'start')).agent)
+    }
     if (flags.foreground) return serve(home, print)
     return print(await start(home))
   }
