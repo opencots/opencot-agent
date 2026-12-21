@@ -356,7 +356,7 @@ export class Tasks {
     if (!core) return
     await this.memory.tick(core, now)
     await this.continuity.tick(core,now)
-    this.reflectWhenIdle?.()
+    this.tickStudio?.()
     await this.claim(core, now)
     const rows = this.db.prepare('SELECT * FROM occurrences WHERE state IN ' + live +
       " ORDER BY CASE state WHEN 'cancelling' THEN 0 WHEN 'running' THEN 1 ELSE 2 END,seq").all()

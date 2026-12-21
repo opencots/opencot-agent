@@ -316,6 +316,20 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 .ext-item h2,.ext-copy,.ext-output { overflow-wrap:anywhere }
 .ext-copy { color:var(--text); line-height:1.7; font-size:14px; flex:1 }
 .ext-copy small { display:block; margin-top:8px; color:var(--muted) }
+.studio-runs { margin:0 0 16px }
+.studio-run { display:grid; grid-template-columns:minmax(0,1fr) minmax(124px,18%) minmax(240px,auto); align-items:center; gap:24px; border-top:1px solid var(--line); padding:14px 0; overflow-wrap:anywhere }
+.studio-run small,.studio-run span { display:block; color:var(--muted); font-size:13px }
+.studio-run small { margin-top:5px }
+.studio-run .row { justify-content:flex-end; flex-wrap:wrap; gap:8px }
+.studio-run progress { display:block; width:100%; height:8px; margin-top:5px; accent-color:#087b6d }
+.studio-run[data-state=interrupted] span { color:#9b5000 }
+.studio-run[data-state=completed] span { color:#087b6d }
+.studio-part { padding:10px 0; border-top:1px solid var(--line); overflow-wrap:anywhere }
+.studio-part summary { cursor:pointer }
+@media(max-width:940px){
+  .studio-run { grid-template-columns:minmax(0,1fr); gap:12px }
+  .studio-run .row { justify-content:flex-start }
+}
 .ext-output { border-radius:8px; padding:12px; max-height:280px; overflow:auto; background:var(--pale); white-space:pre-wrap }
 #ext-form { display:grid; gap:14px; margin-top:16px }
 #ext-form label { display:grid }

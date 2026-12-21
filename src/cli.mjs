@@ -42,6 +42,8 @@ const help = 'opencot-agent ' + version + '\n' + [
   '    On install/refresh supply required model and bot credentials via environment.',
   '  plugin refresh|search|list|install|configure|enable|disable|update|rollback|uninstall|probe|queue|retry|tool|inject|attachment ID [TEXT]',
   '  studio list|auto|pause|reflect|install|enable|disable|rollback|remove|run|save|team [ID] [INPUT]',
+  '  studio enqueue run ID INPUT | studio enqueue team|save (JSON stdin)',
+  '  studio show|resume|cancel RUN_ID',
   '  plan add "step one" "step two" | plan list|show|resume|cancel [ID]',
   '  chat --execute "goal"     One local execution turn with owner review',
   '  work status|approve|deny|cancel|forward [ID] [CHANNEL] [--session NAME]',
@@ -163,7 +165,9 @@ async function main() {
     return console.log(JSON.stringify(result, null, flags.json ? 0 : 2))
   }
   if(cmd==='studio'){
-    const [action,id,...tail]=args
+    const queued=args[0]==='enqueue'
+    const [action,id,...tail]=queued?args.slice(1):args
+    if(queued&&!['run','team','save'].includes(action))throw Error('请指定 run、team 或 save。')
     let options={input:tail.join(' ')}
     if(['team','save'].includes(action)){
       if(process.stdin.isTTY)throw Error('请通过标准输入传入 JSON。')
@@ -175,7 +179,8 @@ async function main() {
       const {name,description,version,steps,example}=row
       options={version,review:JSON.stringify({id,name,description,version,steps,example})}
     }
-    return console.log(JSON.stringify(await request(home,cmd,{action,id,options}),null,flags.json?0:2))
+    if(queued)options=action==='save'?{kind:action,spec:options}:{...options,kind:action}
+    return console.log(JSON.stringify(await request(home,cmd,{action:queued?'enqueue':action,id,options}),null,flags.json?0:2))
   }
   if(['plugin','plan','thread','fact','work'].includes(cmd)){
     const [action,id,...tail]=args

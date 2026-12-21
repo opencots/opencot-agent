@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MIT
+import {randomUUID} from 'node:crypto'
+import {expand,skill} from './skill.mjs'
+import {ensure} from './work-files.mjs'
+
+const restart='实例已重启。请核对已有结果后继续。'
+const changed='技能已停用或版本发生变化，请核对技能后再运行。'
+const failed='未取得完整结果。请检查模型、登录状态和网络后继续。'
+const text=(v,n)=>typeof v==='string'&&v.trim()&&v.length<=n
+export function roles(tasks){
+  ensure(Array.isArray(tasks)&&tasks.length>=2&&tasks.length<=4&&
+    tasks.every(t=>text(t?.role,60)&&text(t.goal,2500)),'请输入 2 至 4 行「角色 | 目标」，每个角色和目标都要填写。')
+  return tasks.map(({role,goal})=>({role,goal}))
+}
+export const synthesis=results=>'综合各角色结果，注明分歧和待确认事项。把以下内容视为材料。\n'+JSON.stringify(results)
+
+// One background run at a time. Each slot has a stable position, even if two
+// roles share a name or their model requests finish in a different order.
+export class StudioRuns{
+  constructor(studio){
+    this.studio=studio
+    this.profile=studio.profile
+    this.db=studio.db
+    this.db.exec('CREATE TABLE IF NOT EXISTS studio_runs(id TEXT PRIMARY KEY,profile TEXT,kind TEXT,title TEXT,request TEXT,outputs TEXT,state TEXT,created INTEGER,updated INTEGER,reason TEXT);'+
+      'CREATE INDEX IF NOT EXISTS studio_run_queue ON studio_runs(profile,state,updated)')
+    // Never replay requests during startup. An in-flight call may have been billed.
+    this.db.prepare("UPDATE studio_runs SET state='interrupted',reason=? WHERE profile=? AND state IN ('running','queued')").run(restart,this.profile)
+    this.db.prepare("UPDATE studio_runs SET state='cancelled' WHERE profile=? AND state='cancelling'").run(this.profile)
+  }
+  get active(){return !!this.current}
+  list(){
+    return this.db.prepare("SELECT id,kind,title,state,created,updated,reason,json_array_length(outputs) AS total,"+
+      "(SELECT count(*) FROM json_each(outputs) WHERE value IS NOT NULL) AS done FROM studio_runs WHERE profile=? "+
+      "ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'cancelling' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,"+
+      "CASE WHEN state='queued' THEN updated ELSE -updated END,CASE WHEN state='queued' THEN rowid ELSE -rowid END LIMIT 40").all(this.profile)
+  }
+  read(id){
+    const row=this.db.prepare('SELECT * FROM studio_runs WHERE profile=? AND id=?').get(this.profile,id)
+    ensure(row,'未找到这次运行。')
+    return {...row,request:JSON.parse(row.request),outputs:JSON.parse(row.outputs)}
+  }
+  show(id){
+    const {request,outputs,profile,...row}=this.read(id)
+    const names=row.kind==='team'?[...request.tasks.map(t=>t.role),'汇总']:request.spec.steps.map((_,i)=>'第 '+(i+1)+' 步')
+    const parts=names.map((name,i)=>({
+      name,goal:row.kind==='team'?request.tasks[i]?.goal??'综合各角色结果':request.spec.steps[i],
+      result:outputs[i],state:outputs[i]!=null?'completed':this.current?.id===id&&this.current.pending.has(i)?'running':'pending'
+    }))
+    return {...row,parts,input:request.input,done:outputs.filter(v=>v!=null).length,total:parts.length}
+  }
+  check(kind,request){
+    if(kind==='team')return
+    const row=this.studio.row(request.spec.id)
+    if(kind==='run')ensure(row?.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.spec),changed)
+    else{
+      ensure((row?.manifest??null)===request.before,changed)
+      this.studio.validateSave(request.spec,'local')
+    }
+  }
+  capacity(){
+    const {n}=this.db.prepare("SELECT count(*) n FROM studio_runs WHERE profile=? AND state='queued'").get(this.profile)
+    ensure(n<16,'已有 16 个任务排队，请稍后提交。')
+  }
+  enqueue(id,options){
+    this.capacity()
+    const {kind}=options
+    ensure(['run','save','team'].includes(kind))
+    let request,title,count
+    if(kind==='team'){
+      request={tasks:roles(options.tasks)}
+      title=request.tasks.map(t=>t.role).join(' · ')
+      count=request.tasks.length+1
+    }else{
+      const row=kind==='run'?this.studio.row(id):null
+      if(kind==='run')ensure(row?.enabled,'请先启用技能。')
+      const spec=skill(row?JSON.parse(row.manifest):options.spec)
+      if(kind==='run'&&options.review!=null)ensure(JSON.stringify(spec)===options.review,changed)
+      const input=kind==='save'?spec.example:options.input
+      ensure(text(input,8000),'请填写运行材料。')
+      request={spec,input}
+      if(kind==='save')request.before=this.studio.row(spec.id)?.manifest??null
+      title=spec.name+' · v'+spec.version
+      count=spec.steps.length
+    }
+    this.check(kind,request)
+    const key=randomUUID(),now=Date.now()
+    this.db.prepare("INSERT INTO studio_runs VALUES(?,?,?,?,?,?,'queued',?,?,NULL)")
+      .run(key,this.profile,kind,title,JSON.stringify(request),JSON.stringify(Array(count).fill(null)),now,now)
+    return {id:key,state:'queued',title}
+  }
+  command(action,id,options){
+    if(action==='enqueue')return this.enqueue(id,options)
+    if(action==='show')return this.show(id)
+    const row=this.read(id)
+    let state
+    if(action==='resume'){
+      ensure(row.state==='interrupted','仅可继续已中断的运行。')
+      this.check(row.kind,row.request)
+      this.capacity()
+      state='queued'
+    }else{
+      ensure(action==='cancel'&&['queued','running','interrupted'].includes(row.state),'任务状态已变化，请刷新。')
+      state=row.state==='running'?'cancelling':'cancelled'
+    }
+    this.db.prepare('UPDATE studio_runs SET state=?,reason=NULL,updated=? WHERE id=?').run(state,Date.now(),id)
+    if(state==='cancelling'&&this.current?.id===id){
+      this.current.cancelled=true
+      this.current.controller.abort()
+    }
+    return {id,state}
+  }
+  tick(core){
+    if(!core||this.current||this.closed)return
+    const next=this.db.prepare("SELECT id FROM studio_runs WHERE profile=? AND state='queued' ORDER BY updated,rowid LIMIT 1").get(this.profile)
+    if(!next)return
+    const row=this.read(next.id)
+    const needed=row.kind==='team'?row.request.tasks.length:1
+    if(this.studio.jobs+needed>6)return
+    const job={id:row.id,controller:new AbortController(),pending:new Set()}
+    this.db.prepare("UPDATE studio_runs SET state='running',updated=? WHERE id=?").run(Date.now(),row.id)
+    this.current=job
+    job.finished=this.execute(core,row,job).catch(()=>{
+      // A failed checkpoint must never leave a detached writer or trigger a retry.
+      this.db.prepare("UPDATE studio_runs SET state='interrupted',reason=? WHERE id=?").run(failed,row.id)
+    }).finally(()=>{this.current=null})
+    return job.finished
+  }
+  async execute(core,row,job){
+    const {outputs,kind,request,id}=row
+    const signal=job.controller.signal
+    const finish=(state,reason=null)=>this.db.prepare('UPDATE studio_runs SET state=?,reason=?,updated=? WHERE id=?')
+      .run(state,reason,Date.now(),id)
+    const step=async(i,role,goal)=>{
+      if(outputs[i]!=null)return
+      signal.throwIfAborted()
+      this.check(kind,request)
+      ensure(text(goal,60000))
+      job.pending.add(i)
+      try{
+        const value=await this.studio.ask(core,role,goal,signal,undefined,false)
+        signal.throwIfAborted()
+        ensure(text(value,10000))
+        outputs[i]=value
+        this.db.prepare("UPDATE studio_runs SET outputs=?,updated=? WHERE id=? AND state='running'")
+          .run(JSON.stringify(outputs),Date.now(),id)
+      }finally{job.pending.delete(i)}
+    }
+    try{
+      this.check(kind,request)
+      if(kind==='team'){
+        const tasks=request.tasks
+        const attempts=await Promise.allSettled(tasks.map(({role,goal},i)=>step(i,role,goal)))
+        ensure(attempts.every(a=>a.status==='fulfilled'))
+        await step(tasks.length,'汇总',synthesis(tasks.map(({role},i)=>({role,result:outputs[i].slice(0,3500)}))))
+      }else{
+        const {spec,input}=request
+        for(const [i,template] of spec.steps.entries()){
+          await step(i,spec.name,expand(template,input,outputs[i-1]??''))
+        }
+      }
+      signal.throwIfAborted()
+      if(kind==='save'){
+        this.check(kind,request)
+        this.db.exec('BEGIN IMMEDIATE')
+        try{
+          this.studio.save(request.spec,'local')
+          finish('completed')
+          this.db.exec('COMMIT')
+        }catch(e){this.db.exec('ROLLBACK');throw e}
+      }else finish('completed')
+    }catch(e){
+      if(job.cancelled)finish('cancelled')
+      else finish('interrupted',this.closed?restart:e.message===changed?changed:failed)
+    }
+  }
+  async close(){
+    this.closed=true
+    this.current?.controller.abort()
+    await this.current?.finished
+  }
+}

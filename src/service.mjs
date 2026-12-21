@@ -46,7 +46,7 @@ export async function serve(home, report, transport, host, system) {
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
-    restarts, since, lastError, active: busy.size + (plugins?.studio?.jobs||0) + Number(!!continuity?.active) + Number(!!plugins?.active),
+    restarts, since, lastError, active: busy.size + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active),
     plugins:plugins?.summary(), destinations:plugins?.destinations(),
     workspace: config.workspace, model: config.model, auth: config.auth,
     source:config.name, fallback:config.fallback, lastSelection:core?.lastSelection,
@@ -105,6 +105,7 @@ export async function serve(home, report, transport, host, system) {
       const closing=plugins
       plugins=undefined
       continuity=undefined
+      await closing?.studio?.runs.close()
       await closing?.close()
       await telegram?.close()
       telegram = undefined
@@ -136,7 +137,7 @@ export async function serve(home, report, transport, host, system) {
     }
     if (method === 'stop') {
       if (host) throw new Error('Use opencot-agent service stop for a Windows service.')
-      if (busy.size||plugins?.studio?.jobs) throw new Error('A turn is running. Wait for it to finish before stopping.')
+      if (busy.size||plugins?.studio?.jobs||plugins?.studio?.runs.active) throw new Error('A turn is running. Wait for it to finish before stopping.')
       state = 'stopping'
       setTimeout(shutdown, 50)
       return { state }
@@ -245,7 +246,13 @@ export async function serve(home, report, transport, host, system) {
     }
     plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)
     plugins.studio=new Studio(tasks,plugins)
-    if(!host)tasks.reflectWhenIdle=()=>{if(!busy.size&&current())plugins.studio.idle(current())}
+    if(!host)tasks.tickStudio=()=>{
+      const liveCore=current()
+      if(!plugins||!liveCore)return
+      const studio=plugins.studio
+      studio.runs.tick(liveCore)?.catch(()=>{tasks.error='后台任务无法保存，请检查数据目录。'})
+      if(!busy.size&&!studio.runs.active)studio.idle(liveCore)
+    }
     work=core.work=plugins.work=new Work(tasks,plugins)
     closeIpc = await listen(home, handle, host?.listening)
     if (host?.signal.aborted) return

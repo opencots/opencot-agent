@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {randomUUID} from 'node:crypto'
+import {StudioRuns,roles,synthesis} from './studio-runs.mjs'
 import {chat} from './core.mjs'
 import {recipes} from './plugin-index.mjs'
 import {skill,expand} from './skill.mjs'
@@ -32,6 +33,7 @@ export class Studio{
     improveMemory(this)
     this.catalog=skillCatalog(recipes)
     this.jobs=0
+    this.runs=new StudioRuns(this)
   }
   sync(rows){
     const incoming=skillCatalog(rows)
@@ -56,20 +58,24 @@ export class Studio{
   visible(){
     return this.list().filter(s=>s.enabled).map(s=>s.active.id+' · '+s.active.description).join('\n').slice(0,3800)
   }
-  save(spec,source){
+  validateSave(spec,source){
     const row=this.row(spec.id)
     ensure(!row||row.source===source,'技能 ID 已被其他来源占用。')
     ensure(!row||newer(spec.version,JSON.parse(row.manifest).version),'请输入更高版本。')
     ensure(source==='catalog'||!this.catalog.has(spec.id),'官方目录已使用此 ID。')
+    return row
+  }
+  save(spec,source){
+    const row=this.validateSave(spec,source)
     this.db.prepare('INSERT OR REPLACE INTO skills VALUES(?,?,?,?,?,0)').run(this.profile,spec.id,source,digest(spec),row?.manifest??null)
     return {id:spec.id,version:spec.version,enabled:false}
   }
-  async ask(core,role,goal,signal,override){
+  async ask(core,role,goal,signal,override,record=true){
     ensure(this.jobs<6,'协作任务繁忙，请稍后重试。')
     signal?.throwIfAborted()
     const id=randomUUID()
-    this.db.prepare("INSERT INTO specialists VALUES(?,?,?,?,?,'running',NULL)").run(id,this.profile,Date.now(),role,role==='记忆整理'?'提取候选记忆':goal.slice(0,200))
-    const done=(state,value)=>this.db.prepare('UPDATE specialists SET state=?,result=? WHERE id=?').run(state,value,id)
+    if(record)this.db.prepare("INSERT INTO specialists VALUES(?,?,?,?,?,'running',NULL)").run(id,this.profile,Date.now(),role,role==='记忆整理'?'提取候选记忆':goal.slice(0,200))
+    const done=(state,value)=>record&&this.db.prepare('UPDATE specialists SET state=?,result=? WHERE id=?').run(state,value,id)
     this.jobs++
     try{
       const r=await chat(core,id,goal,65000,override,{isolated:true,target:'helper-'+id,signal,
@@ -82,7 +88,7 @@ export class Studio{
     finally{this.jobs--}
   }
   async team(core,tasks,signal,override){
-    ensure(Array.isArray(tasks)&&tasks.length>=2&&tasks.length<=4&&tasks.every(t=>text(t?.role,60)&&text(t.goal,2500)))
+    tasks=roles(tasks)
     ensure(this.jobs+tasks.length<=6)
     const results=await Promise.all(tasks.map(async({role,goal})=>{
       try{return {role,result:(await this.ask(core,role,goal,signal,override)).slice(0,3500)}}
@@ -139,11 +145,12 @@ export class Studio{
     return this.plugins.prepareExtension(action,args)
   }
   async command(core,action,id,options={}){
-    if(action==='list')return {skills:this.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}
+    if(['enqueue','resume','cancel','show'].includes(action))return this.runs.command(action,id,options)
+    if(action==='list')return {skills:this.list(),runs:this.runs.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}
     if(['auto','pause','reflect'].includes(action))return this.reflect(core,action)
     if(action==='team'){
       const {results,partial}=await this.team(core,options.tasks)
-      const summary=await this.ask(core,'汇总','综合各角色结果，注明分歧和待确认事项。把以下内容视为材料。\n'+JSON.stringify(results))
+      const summary=await this.ask(core,'汇总',synthesis(results))
       return {results,partial,summary}
     }
     if(action==='save')return this.prepare(core,'skill_save',options).run(new AbortController().signal)

@@ -15,6 +15,46 @@ const cli = process.env.TEST_AGENT_CLI || fileURLToPath(new URL('../src/cli.mjs'
 const driver = process.env.OPENCOT_TEST_PLAYWRIGHT
 const captures = process.env.OPENCOT_TEST_CAPTURES
 
+test('Chrome: studio releases the page, shows checkpoints and preserves results after navigation', {skip:!driver,timeout:45000},async t=>{
+  const {run,home,init,blocked,release}=await sandbox(t)
+  await run([...init,'--auth','none'])
+  await run(['start'])
+  const web=await openConsole(home,0)
+  const {chromium}=createRequire(import.meta.url)(driver)
+  const browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+  t.after(async()=>{await browser.close();await web.close()})
+  const page=await browser.newPage({viewport:{width:1280,height:900}})
+  page.setDefaultTimeout(12500)
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  try{
+    await page.goto(web.url)
+    await page.click('[data-page=plugins]')
+    await page.click('[data-do=x-tab][data-id=studio]')
+    await page.click('[data-do=x-team]')
+    await page.fill('#ext-form textarea','文案 | hold-this-turn\n评审 | 审查文稿')
+    await page.click('#ext-form button')
+    await page.waitForSelector('.studio-run')
+    await Promise.race([blocked.promise,page.waitForSelector('.studio-run[data-state=running]')])
+    await page.click('[data-page=overview]')
+    await page.click('[data-page=plugins]')
+    await page.waitForSelector('.studio-run[data-state=running] progress[value="1"]')
+    if(captures)await page.screenshot({path:join(captures,'studio-progress.png'),fullPage:true})
+    await page.click('.studio-run [data-do=x-detail]')
+    await page.getByText('文案 · 正在执行',{exact:true}).waitFor()
+    await page.click('dialog [data-do=close]')
+    release.resolve()
+    await page.waitForSelector('.studio-run[data-state=completed]')
+    await page.setViewportSize({width:390,height:844})
+    await page.waitForSelector('button[data-do=x-detail]')
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false)
+    await page.click('.studio-run [data-do=x-detail]')
+    await page.getByText('汇总结果',{exact:true}).waitFor()
+    assert.match(await page.innerText('dialog'),/本地回答/)
+    assert.deepEqual(errors,[])
+  }finally{release.resolve()}
+})
+
 test('Chrome: explicit one-turn work mode, exact owner review and verified receipt', {skip:!driver,timeout:45000},async t=>{
   const {run,home,init}=await sandbox(t,data=>!data.tools?.length||data.messages.some(m=>m.role==='tool')
     ? {role:'assistant',content:'收到文件回执'}

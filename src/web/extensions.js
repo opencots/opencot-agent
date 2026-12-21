@@ -2,12 +2,12 @@
 export function extensions({api,esc,btn,heading,open,confirmAction,notify,render,thread,ready,offline,bound,close}){
   const tabs={plugin:'渠道和工具',studio:'技能与协作',plan:'分步计划',fact:'记忆审核',thread:'会话管理'}
   const titles={available:'可安装',disabled:'已停用',offline:'离线重连中',ready:'运行中',starting:'连接中',blocked:'需要重新配置',
-    queued:'等待运行',running:'正在执行',completed:'已完成',cancelled:'已取消',cancelling:'取消中',interrupted:'已中断',
+    pending:'未完成',queued:'等待运行',running:'正在执行',completed:'已完成',cancelled:'已取消',cancelling:'取消中',interrupted:'已中断',
     superseded:'已被更新',review:'待审核',shared:'跨私聊共享',private:'仅当前来源',sent:'已送达',uncertain:'待复核',reply:'等待发送',sending:'发送中'}
   const fieldNames={appId:'App ID',appSecret:'App Secret',clientId:'Client ID',clientSecret:'Client Secret',secret:'Secret',botId:'Bot ID',token:'iLink Bot Token'}
   const users={loopback:'demo-user',feishu:'Open ID',wecom:'User ID',wechat:'iLink User ID',dingtalk:'Staff ID 或 senderId'}
   const info={loopback:'无需平台账号，发送模拟消息，验证完整的队列和回复流程。',feishu:'在飞书开放平台启用机器人和长连接，订阅 im.message.receive_v1。',wecom:'使用企业微信智能机器人的长连接凭据。',dingtalk:'开启企业内部应用机器人的 Stream 模式。',wechat:'使用已绑定微信账号的 iLink 凭据。',tools:'输入 count、json 或 sha256 和空格，再输入待处理的文本。',browser:'读取公开 HTTPS 网页。执行模式支持同站点交互、表单、文件和截图。',search:'输入关键词，查询 Wikipedia 和 GitHub。'}
-  let tab='plugin',items=[],inspected
+  let tab='plugin',items=[],inspected,expanded=false
   const action=(a,label,id='',primary=false)=>btn('x-'+a,label,null,primary?'primary':'',id)
   const label=s=>esc(titles[s]||s)
   const panel=(title,sub,body,actions)=>`<section class="panel ext-item"><div class="panel-top"><h2>${esc(title)}</h2><small>${sub}</small></div><div class="ext-copy">${body}</div><div class="row">${actions}</div></section>`
@@ -39,6 +39,35 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     return panel(p.name,status,esc(info[p.id])+'<small>'+esc(p.permissions.join(' · ')||'仅本机')+
       (p.pending?' · 待处理 '+p.pending:'')+(p.review?' · 待复核 '+p.review:'')+'</small>',buttons.join(''))
   }
+  const kindName={run:'运行技能',save:'技能试跑',team:'多角色协作'}
+  function controls(r){
+    return (r.state==='interrupted'?action('resume','继续未完成部分',r.id,true):'')+
+      (['queued','running','interrupted'].includes(r.state)?action('cancel','取消任务',r.id):'')
+  }
+  function history(rows){
+    if(!rows?.length)return ''
+    const active=rows.filter(r=>['queued','running','cancelling'].includes(r.state)).length
+    const show=expanded?rows:rows.slice(0,Math.max(3,active))
+    return '<section class="panel studio-runs"><div class="panel-top"><h2>后台任务</h2><small>'+
+      (active?active+' 项正在运行或排队':'最近 '+rows.length+' 项')+'</small></div>'+
+      show.map(r=>'<div class="studio-run" data-state="'+esc(r.state)+'"><div><strong>'+esc(r.title)+'</strong><small>'+
+        kindName[r.kind]+' · '+esc(new Date(r.created).toLocaleString('zh-CN',{hour12:false}))+'</small></div>'+
+        '<div><span>'+label(r.state)+' · '+r.done+' / '+r.total+'</span>'+
+        '<progress aria-label="完成步骤" max="'+r.total+'" value="'+r.done+'"></progress></div>'+
+        '<div class="row">'+action('detail',r.state==='completed'?'查看结果':'查看进度',r.id)+controls(r)+'</div></div>').join('')+
+        (rows.length>Math.max(3,active)?action('expand',expanded?'收起':'展开最近 '+rows.length+' 项'):'')+'</section>'
+  }
+  async function detail(id){
+    const r=await api('studio',{action:'show',id})
+    const done=r.state==='completed'
+    const output=done?'<h3>'+(r.kind==='save'?'试跑通过，已保存为停用技能':r.kind==='team'?'汇总结果':'运行结果')+'</h3>'+code(r.parts.at(-1).result):''
+    const steps=r.parts.map((p,i)=>'<details class="studio-part"><summary>'+esc(p.name)+' · '+label(p.state)+'</summary><p>'+esc(p.goal)+'</p>'+
+      (p.result==null||done&&i===r.parts.length-1?'':code(p.result))+'</details>').join('')
+    open(r.title,'<p>'+label(r.state)+' · 已完成 '+r.done+' / '+r.total+' 步</p>'+
+      (r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+output+steps+
+      (r.input?'<details class="studio-part"><summary>输入材料</summary>'+code(r.input)+'</details>':'')+
+      '<div class="dialog-actions">'+(['queued','running','cancelling'].includes(r.state)?action('detail','刷新进度',id):'')+controls(r)+'</div>')
+  }
   function page(){
     const head=heading('插件与渠道','仅本机主人可操作。新平台适配器为预览版，启用后请用真实私聊验证收发。',tab==='plugin'?action('refresh','同步 GitHub 目录'):'')
     if(!ready())return head+offline()
@@ -48,6 +77,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       panel('Telegram',bound()?'内置 · 已绑定':'内置 · 待绑定','保留已有主人私聊、远程审批和任务推送。请用本机命令行管理绑定。','<code>telegram queue</code>')
     if(tab==='studio'&&items.memory){
       const {memory,skills,jobs}=items
+      extra=history(items.runs)
       cards=panel('多角色协作','2 至 4 个角色','独立会话并行分析，再汇总结果。每个角色和汇总会各调用一次模型。',action('team','拆分任务','',true))+
         panel('创建技能','最多 5 步','编辑提示词和样例。逐步试跑通过后保存，默认停用。每步调用一次模型。',action('save','编辑并试跑'))+
         panel('整理本机对话',memory.processing?'整理中':memory.enabled?'已开启':'已关闭','待整理 '+memory.pending+' 轮。候选项目事实、决策和纠正可在「记忆审核」核对。',memory.enabled?action('reflect','立即整理')+action('pause','关闭并清空待整理内容'):action('auto','开启整理'))+
@@ -71,11 +101,15 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     return head+nav+extra+'<div class="ext-grid">'+(cards||'<p>暂无记录</p>')+'</div>'
   }
   async function change(action,id,options={}){
+    if(tab==='studio'&&['run','team','save'].includes(action)){
+      options=action==='save'?{kind:action,spec:options}:{...options,kind:action}
+      action='enqueue'
+    }
     const result=await api(tab,{action,id,options,session:thread()})
     close()
     await load()
     render()
-    if(tab==='studio'&&['run','save','team'].includes(action))open(action==='save'?'已保存，等待启用':result.partial?'部分完成':'运行结果',code(result.summary||result.result||result.trial))
+    if(action==='enqueue'||tab==='studio'&&action==='resume')notify('已加入后台任务，可离开本页，稍后查看结果。')
     else if(action==='reflect')notify('新增 '+result.added+' 条待审核记忆')
     else if(action==='tool')open('运行结果',code(result.result))
     else notify(action==='inject'?'已提交模拟消息，请查看收发队列。':'已完成')
@@ -85,6 +119,10 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     const p=items.plugins?.find(x=>x.id===id)
     if(a==='tab'){tab=id;await load();return render()}
     if(tab==='studio'){
+      if(a==='expand'){expanded=!expanded;return render()}
+      if(a==='detail')return detail(id)
+      if(a==='resume')return confirmAction('继续后台任务','只重试未完成的步骤。中断前发出的请求可能已产生费用。',()=>change(a,id))
+      if(a==='cancel')return confirmAction('取消后台任务','将停止后续请求，保留已有结果。取消后不能续跑。',()=>change(a,id),true)
       const s=items.skills.find(x=>x.id===id)
       if(a==='job')return open('协作记录',code(items.jobs.find(j=>j.id===id).result))
       if(a==='view')return open(s.name,code(JSON.stringify(s.active,null,2)))
@@ -98,11 +136,11 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         if(inspected?.id!==id)throw Error('请重新审查。')
         return change(a,id,{version:inspected.version,review:JSON.stringify(inspected)})
       }
-      if(a==='team')return open('分配角色',form(a,'',textarea('每行一个任务，格式为 角色 | 目标。例如 产品 | 提炼需求'),'并行分析并汇总'))
-      if(a==='run')return open(s.name,code(s.active.steps.join('\n'))+form(a,id,textarea('输入材料 · 将交给当前模型'),'运行'))
+      if(a==='team')return open('分配角色',form(a,'',textarea('每行一个任务，格式为 角色 | 目标。例如 产品 | 提炼需求'),'在后台分析并汇总'))
+      if(a==='run')return open(s.name,code(s.active.steps.join('\n'))+form(a,id,textarea('输入材料 · 将交给默认模型'),'在后台运行'))
       if(a==='save'){
         const demo=s?.active||{id:'my-summary',name:'简报',description:'整理简报',version:'1.0.0',steps:['提炼重点 {{input}}','用三句话概括 {{previous}}'],example:'已完成设计，明天开始测试。'}
-        open('编辑技能',form(a,id,textarea('技能 JSON · 更新时请提高版本号。会把样例和提示词发给模型。'),'试跑并保存'))
+        open('编辑技能',form(a,id,textarea('技能 JSON · 更新时请提高版本号。会把样例和提示词发给模型。'),'在后台试跑并保存'))
         document.querySelector('#ext-form textarea').value=JSON.stringify(demo,null,2)
         return
       }
@@ -169,8 +207,13 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   async function submit(form,d){
     const {action,id}=form.dataset
     if(action==='pin')return poll(id,d.pin)
-    if(action==='run')d={input:d.text}
-    if(action==='save')d=JSON.parse(d.text)
+    if(action==='run'){
+      const spec=items.skills.find(s=>s.id===id)?.active
+      d={input:d.text,review:JSON.stringify(spec)}
+    }
+    if(action==='save'){
+      try{d=JSON.parse(d.text)}catch{throw Error('技能 JSON 格式不正确，请检查引号、逗号和括号。')}
+    }
     if(action==='team')d={tasks:d.text.trim().split(/\r?\n/).map(line=>{
       const [role,...goal]=line.split(/[|｜]/)
       return {role:role.trim(),goal:goal.join('|').trim()}

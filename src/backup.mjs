@@ -172,6 +172,7 @@ async function quarantine(home, draft, m) {
     if(exists('plans')) db.exec("UPDATE plans SET state='interrupted' WHERE state IN ('running','queued','cancelling')")
     if(exists('facts')) db.exec("UPDATE facts SET state='review' WHERE state='shared'")
     if(exists('reflection_policy')) db.exec("UPDATE reflection_policy SET active=0; DELETE FROM reflection_turns")
+    if(exists('studio_runs')) db.exec("UPDATE studio_runs SET state='interrupted',reason='已从备份恢复，请核对后继续。' WHERE state IN ('running','queued'); UPDATE studio_runs SET state='cancelled' WHERE state='cancelling'")
     if(exists('skills')) db.exec("UPDATE skills SET enabled=0")
   })
   if (m.files['telegram.sqlite']) await database(join(draft, 'telegram.sqlite'), false, db => {
