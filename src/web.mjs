@@ -2,6 +2,9 @@
 // Foreground local client. The HTTP process never owns the profile lock for
 // the lifetime of the console, so it can manage a stopped or recovering agent.
 import { createServer } from 'node:http'
+import { createServer as createSecureServer } from 'node:https'
+import { AccessStore, permitted, operation } from './web-access.mjs'
+import { remoteOptions, RemoteSessions, restrictOverview } from './web-remote.mjs'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { isAbsolute, join } from 'node:path'
@@ -174,58 +177,164 @@ async function readBody(req) {
   return body
 }
 
-export async function openConsole(home, port = '0') {
+
+
+async function dispatch(home, route, body, initial, store, identity) {
+  if (route==='overview') {
+    allow(body,[])
+    return { ...restrictOverview(await overview(home),identity.role), access:identity }
+  }
+  if (route==='instance') {
+    const scm = await registration(home)
+    return { installed:scm.installed, auto:scm.autoStart, state:scm.state }
+  }
+  if (route==='audit') {
+    allow(body,['limit','before'])
+    return store.audit(body.limit,body.before)
+  }
+  if (route==='devices') return store.devices()
+  if (route==='grant') {
+    allow(body,['name','role','days'])
+    requireInput(!!(await profile(home)), '请先初始化实例。')
+    return store.grant(body.name,body.role,body.days)
+  }
+  if (route==='revoke') {
+    allow(body,['id'])
+    return store.revoke(body.id)
+  }
+  const result=await action(home,route,body,initial)
+  if (route==='task' && identity.role==='operator') return {id:result.id,state:result.state}
+  return result
+}
+
+function errorMessage(e,remote) {
+  if (e.httpCode) return e.message
+  if (remote) return '操作未完成，请检查实例状态和参数。'
+  return e.code === 'ERR_INVALID_URL' ? '请检查模型服务地址。' :
+    e.code === 'ENOENT' ? '实例未启动或找不到指定目录。' :
+    e.code ? '无法完成操作，请检查实例状态和目录权限。' : e.message
+}
+
+export async function openConsole(home, port, flags = {}) {
+  port ??= flags.remote ? '8443' : '0'
   requireInput(/^\d{1,5}$/.test(port) && Number(port) <= 65535, 'Use --port 0 to 65535.')
-  const initial = await profile(home).catch(() => null)
-  let login = token(), session, expires = Date.now() + 600000, origin, writing = false
-  const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, async (req, res) => {
-    const json = (code, value) => {
-      res.writeHead(code, { ...headers, 'Content-Type': 'application/json; charset=utf-8' })
+  const initial = await profile(home)
+  const remote = await remoteOptions(flags, initial)
+  const store = new AccessStore(home,!!initial)
+  const options = { requestTimeout:15000, headersTimeout:10000, maxHeaderSize:16384 }
+  const server = remote ? createSecureServer({...options,...remote.tls}) : createServer(options)
+  server.maxConnections=128
+  server.maxRequestsPerSocket=200
+  let login=remote ? null : token(), session, expires=Date.now()+600000, origin, sessions, writing=false
+  let changed=false
+  const identity = {source:'local',role:'owner',actor:'local'}
+  server.on('request', async (req,res)=>{
+    const peer=req.socket.remoteAddress
+    const ctx={source:remote?'https':'local',peer}
+    let op='unknown', seq, target
+    const json = (code,value)=>{
+      if (res.destroyed || res.headersSent) return
+      res.writeHead(code,{...headers,'Content-Type':'application/json; charset=utf-8'})
       res.end(JSON.stringify(value))
     }
     try {
-      requireInput(req.headers.host === origin.slice(7), 'Invalid host', 403)
-      if (req.method === 'GET' && assets.has(req.url)) {
-        const [name, type] = assets.get(req.url)
-        const file = await readFile(new URL('./web/' + name, import.meta.url))
-        res.writeHead(200, { ...headers, 'Content-Type': type + '; charset=utf-8' })
+      requireInput(req.headers.host===origin.host,'Invalid host',403)
+      if (req.method==='GET' && assets.has(req.url)) {
+        const [name,type]=assets.get(req.url)
+        const file=await readFile(new URL('./web/'+name,import.meta.url))
+        res.writeHead(200,{...headers,'Content-Type':type+'; charset=utf-8'})
         return res.end(file)
       }
-      requireInput(req.method === 'POST' && /^\/api\/[a-z]+$/.test(req.url), 'Not found', 404)
-      requireInput(req.headers.origin === origin && (!req.headers['sec-fetch-site'] ||
-        req.headers['sec-fetch-site'] === 'same-origin'), 'Invalid origin', 403)
-      requireInput(req.headers['content-type'] === 'application/json', 'Expected JSON', 415)
-      const route = req.url.slice(5)
-      const body = await readBody(req)
-      requireInput(Date.now() < expires && valid(route === 'login' ? login : session, req.headers.authorization), '请使用终端生成的新链接。', 401)
-      if (route === 'login') {
-        login = null
-        session = token()
-        expires = Date.now() + 8 * 3600000
-        return json(200, { session })
+      requireInput(req.method==='POST' && /^\/api\/[a-z]+$/.test(req.url),'Not found',404)
+      const route=req.url.slice(5)
+      op=operation(route,{})
+      requireInput(req.headers.origin===origin.origin && (!req.headers['sec-fetch-site'] ||
+        req.headers['sec-fetch-site']==='same-origin'),'Invalid origin',403)
+      requireInput(req.headers['content-type']==='application/json','Expected JSON',415)
+      if (remote && route==='login' && !sessions.rate(peer)) {
+        res.setHeader('Retry-After','60')
+        requireInput(false,'登录尝试过多，请一分钟后重试。',429)
       }
-      if (route === 'logout') { session = null; return json(200, { ok: true }) }
-      if (route === 'overview') return json(200, await overview(home))
-      if (route === 'instance') {
-        const scm = await registration(home)
-        return json(200, { installed: scm.installed, auto: scm.autoStart, state: scm.state })
+      const body=await readBody(req)
+      op=operation(route,body)
+      if (remote && (changed || revision(await load(home))!==remote.scope)) {
+        changed=true
+        sessions.sessions.clear()
+        sessions.setCookie(res,'',0)
+        requireInput(false,'配置已变化，请在本机重启远程控制台。',401)
       }
-      const read = ['verify', 'policies'].includes(route) ||
-        (route === 'task' && ['show', 'history'].includes(body.action))
-      requireInput(read || !writing, '正在处理其他操作，请稍后再试。', 409)
-      if (!read) writing = true
-      try { json(200, await action(home, route, body, initial)) }
-      finally { if (!read) writing = false }
-    } catch (e) {
-      if (res.destroyed || res.headersSent) return
-      const message = e.code === 'ERR_INVALID_URL' ? '请检查模型服务地址。' :
-        e.code === 'ENOENT' ? '实例未启动或找不到指定目录。' :
-        e.code ? '无法完成操作，请检查实例状态和目录权限。' : e.message
-      json(e.httpCode ?? 400, { error: message })
+      if (route==='login') {
+        allow(body,remote?['credential']:[])
+        if (remote) {
+          const device=sessions.login(body.credential,peer,res)
+          requireInput(device,'设备凭据无效、已过期或已被撤销。',401)
+          Object.assign(ctx,device)
+        } else {
+          requireInput(Date.now()<expires && valid(login,req.headers.authorization),'请使用终端生成的新链接。',401)
+          login=null
+          session=token()
+          expires=Date.now()+8*3600000
+          Object.assign(ctx,identity,{expires})
+        }
+        store.record(ctx,op,null,200)
+        return json(200,remote ? {authenticated:true} : {session})
+      }
+      if (remote) {
+        const device=sessions.lookup(req)
+        if (route==='session') return json(200,{authenticated:!!device})
+        requireInput(device,'请使用有效设备凭据登录。',401)
+        Object.assign(ctx,device)
+      } else {
+        requireInput(Date.now()<expires && valid(session,req.headers.authorization),'请使用终端生成的新链接。',401)
+        Object.assign(ctx,identity,{expires})
+      }
+      const {source,role,actor}=ctx
+      target=['task','verify','revoke'].includes(route) ? body.id : null
+      if (remote) requireInput(permitted(role,op),'当前设备无权执行此操作。',403)
+      const read=['overview','instance','policies','verify','devices','audit','task.show','task.history'].includes(op)
+      requireInput(read || !writing,'正在处理其他操作，请稍后再试。',409)
+      // Polling successes would evict meaningful events within a few hours.
+      // Record every denial, failure, sensitive read and mutation, including
+      // a durable start marker before dispatching a state change.
+      const skipped=['overview','instance','policies'].includes(op)
+      if (!read) {
+        seq=store.record(ctx,op,target)
+        writing=true
+      }
+      let result
+      try {
+        if (route==='logout') {
+          if (remote) {
+            sessions.lookup(req,true)
+            sessions.setCookie(res,'',0)
+          } else session=null
+          result={ok:true}
+        } else {
+          result=await dispatch(home,route,body,initial,store,{source,role,actor,expires:ctx.expires})
+        }
+      } finally { if (!read) writing=false }
+      if (seq) store.finish(seq,200,result?.id)
+      else if (!skipped) store.record(ctx,op,target,200)
+      json(200,result)
+    } catch(e) {
+      let code=e.httpCode ?? (e.code==='ERR_SQLITE_ERROR'?503:400)
+      if (op==='login' && !res.headersSent) res.removeHeader('Set-Cookie')
+      try {
+        if (seq) store.finish(seq,code)
+        else store.record(ctx,op,target,code)
+      } catch { code=503 }
+      json(code,{error:code===503?'审计存储不可用，请检查本机数据目录。':errorMessage(e,remote)})
     }
   })
-  server.listen(Number(port), '127.0.0.1')
-  await once(server, 'listening')
-  origin = 'http://127.0.0.1:' + server.address().port
-  return { url: origin + '/#' + login, close() { session = login = null; server.close(); server.closeAllConnections() } }
+  server.listen({port:Number(port),host:remote ? flags.listen : '127.0.0.1',ipv6Only:remote && flags.listen.includes(':') || false})
+  await once(server,'listening')
+  const actual=server.address().port
+  origin=new URL((remote?'https://'+remote.host:'http://127.0.0.1')+':'+actual)
+  if (remote) sessions=new RemoteSessions(store,actual)
+  return { url:origin.href+(remote?'':'#'+login), close() {
+    session=login=null
+    sessions?.sessions.clear()
+    server.close()
+    server.closeAllConnections()
+  } }
 }

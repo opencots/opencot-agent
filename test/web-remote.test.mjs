@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFile, copyFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { request } from 'node:https'
+import { sandbox } from './fixture.mjs'
+import { openConsole, certificate } from './web-tls.mjs'
+
+async function remote(t, home) {
+  const tls=certificate(t,home)
+  if (!tls) return
+  const ca=await readFile(tls.cert)
+  const app=await openConsole(home,'0',tls)
+  t.after(app.close)
+  const {origin,hash,protocol}=new URL(app.url)
+  assert.equal(protocol,'https:')
+  assert.equal(hash,'')
+  function post(path,body={},code=200,cookie='',headers={}) {
+    return new Promise((resolve,reject)=>{
+      const req=request(origin+'/api/'+path,{ca,agent:false,method:'POST',headers:{
+        Origin:origin,Cookie:cookie,'Content-Type':'application/json',...headers,
+      }},res=>{
+        let text=''
+        res.on('data',chunk=>{ text+=chunk })
+        res.on('end',()=>{
+          try {
+            assert.equal(res.statusCode,code,path+' returned '+res.statusCode)
+            assert.equal(res.headers['cache-control'],'no-store')
+            assert.equal(res.headers['access-control-allow-origin'],undefined)
+            const set=res.headers['set-cookie']?.[0]
+            if (set) {
+              assert.match(set,/^__Host-oca-\d+=/)
+              assert.match(set,/Path=\/; Max-Age=\d+; HttpOnly; Secure; SameSite=Strict/)
+            }
+            resolve({ data:JSON.parse(text), cookie:set?.split(';')[0] })
+          } catch(e) {reject(e)}
+        })
+      })
+      req.on('error',reject)
+      req.end(JSON.stringify(body))
+    })
+  }
+  async function login(credential) {
+    const {data,cookie}=await post('login',{credential})
+    assert.deepEqual(data,{authenticated:true})
+    assert.ok(cookie)
+    return cookie
+  }
+  return {post,login}
+}
+
+test('web CLI: scoped grants, one-time display, expiration bounds, persistence and audit pagination',async t=>{
+  const {run,init,home}=await sandbox(t)
+  await run(init)
+  const args=['web','grant','--name','tablet']
+  for (const flags of [['--role','admin'],['--days','0'],['--days','91'],['--days','0.5'],['--listen','127.0.0.1']]) {
+    await run([...args,...flags],{fail:true})
+  }
+  const {id,credential,expires,role}=await run(args)
+  assert.equal(role,'viewer')
+  assert.ok(expires>Date.now())
+  assert.match(credential,/^oca_[a-f0-9]{16}\.[a-f0-9]{64}$/)
+  const devices=await run(['web','devices'])
+  assert.equal(devices.devices[0].id,id)
+  assert.equal(devices.devices[0].credential,undefined)
+  assert.equal(devices.devices[0].fingerprint,undefined)
+  assert.equal((await run(['web','revoke',id])).revoked,true)
+  await run(['web','revoke',id],{fail:true})
+  const audit=await run(['web','audit','--limit','2'])
+  assert.equal(audit.events.length,2)
+  assert.equal(audit.events[0].outcome,'failed')
+  assert.equal(audit.events[1].outcome,'success')
+  const older=await run(['web','audit','--before',String(audit.events[1].seq)])
+  assert.ok(older.events.every(x=>x.seq<audit.events[1].seq))
+  assert.ok(older.events.some(x=>x.operation==='grant' && x.target===id))
+  assert.equal((await readFile(join(home,'web-access.sqlite'))).includes(Buffer.from(credential.split('.')[1])),false)
+})
+
+test('HTTPS: fail closed on missing TLS, wildcard or mismatched host and private key in workspace',async t=>{
+  const {run,init,home}=await sandbox(t)
+  const tls=certificate(t,home)
+  if (!tls) return
+  await assert.rejects(openConsole(home,'0',tls),/Initialize/)
+  await run(init)
+  await run(['web','--listen','127.0.0.1'],{fail:true})
+  await run(['web','--remote','--listen','127.0.0.1'],{fail:true})
+  await assert.rejects(openConsole(home,'0',{...tls,listen:'0.0.0.0'}),/single interface/)
+  await assert.rejects(openConsole(home,'0',{...tls,hostname:'other.invalid'}),/Certificate/)
+  const key=join(home,'workspace','unsafe.key')
+  await copyFile(tls.key,key)
+  await assert.rejects(openConsole(home,'0',{...tls,key}),/workspace/)
+})
+
+test('HTTPS: enforce device roles on the server, hide sensitive fields and invalidate live sessions on revocation',async t=>{
+  const {home,run,init}=await sandbox(t)
+  await run(init)
+  const client=await remote(t,home)
+  if (!client) return
+  const {post,login}=client
+  const grant=role=>run(['web','grant','--name','unit-'+role,'--role',role])
+  const viewer=await grant('viewer'), operator=await grant('operator'), admin=await grant('owner')
+  await post('overview',{},401)
+  await post('login',{credential:viewer.credential},403,'',{Origin:'https://other.invalid'})
+  await post('login',{credential:viewer.credential},403,'',{Host:'localhost'})
+  await post('login',{credential:viewer.credential},403,'',{'Sec-Fetch-Site':'cross-site'})
+  await post('login',{credential:viewer.credential},415,'',{'Content-Type':'text/plain'})
+  const a=await login(viewer.credential), b=await login(operator.credential), c=await login(admin.credential)
+  await post('power',{action:'start'},200,c)
+  const prompt='confidential-unique-message'
+  const {data:{id}}=await post('task',{action:'add',options:{message:prompt,every:'1h'}},200,c)
+  for (const cookie of [a,b]) {
+    const {data}=await post('overview',{},200,cookie)
+    assert.equal(data.tasks[0].name,'#'+id)
+    assert.equal(data.home,undefined)
+    assert.doesNotMatch(JSON.stringify(data),/confidential-unique-message|test-model|baseUrl|workspace|providerId|revision/)
+    for (const [route,body] of [['power',{action:'stop'}],['task',{action:'cancel',id}],['task',{action:'show',id}],
+      ['task',{action:'add',options:{message:'x'}}],['task',{action:'history',id}],['memory',{}],['policies',{}],
+      ['instance',{}],['audit',{}],['backup',{action:'create'}],['update',{action:'enable'}]]) {
+      await post(route,body,403,cookie)
+    }
+  }
+  for (const cookie of [a,b,c]) {
+    for (const route of ['grant','revoke','devices','configure','ipc']) await post(route,{key:'never-log-this'},403,cookie)
+  }
+  await post('task',{action:'pause',id},403,a)
+  await post('task',{action:'pause',id,role:'owner'},400,b)
+  assert.deepEqual((await post('task',{action:'pause',id},200,b)).data,{id,state:'paused'})
+  await post('task',{action:'resume',id},200,b)
+  await post('task',{action:'run',id},200,b)
+  assert.equal((await post('task',{action:'show',id},200,c)).data.message,prompt)
+  await run(['web','revoke',operator.id])
+  await post('overview',{},401,b)
+  await post('login',{credential:operator.credential},401)
+  await post('logout',{},200,a)
+  await post('overview',{},401,a)
+  const log=(await post('audit',{limit:150},200,c)).data
+  assert.ok(log.events.some(x=>x.actor===operator.id&&x.operation==='task.pause'&&x.outcome==='success'&&x.target===id))
+  assert.ok(log.events.some(x=>x.actor===viewer.id&&x.operation==='task.pause'&&x.status===403))
+  assert.ok(log.events.some(x=>x.operation==='login'&&x.status===401))
+  assert.ok(log.events.some(x=>x.operation==='revoke'&&x.target===operator.id))
+  assert.doesNotMatch(JSON.stringify(log),/never-log-this|confidential-unique-message|oca_|__Host-/)
+  for(const key of [viewer,operator,admin]) assert.equal(JSON.stringify(log).includes(key.credential.split('.')[1]),false)
+})
+
+test('HTTPS: failed login throttling, session expiration and expired device credentials',async t=>{
+  const {home,run,init}=await sandbox(t)
+  await run(init)
+  const client=await remote(t,home)
+  if (!client) return
+  const {post,login}=client
+  const {credential}=await run(['web','grant','--name','limited','--days','1'])
+  let now=Date.now()
+  t.mock.method(Date,'now',()=>now)
+  for(let i=0;i<6;i++) await post('login',{credential:'incorrect'},401)
+  await post('login',{credential},429)
+  now+=61000
+  const cookie=await login(credential)
+  await post('overview',{},200,cookie)
+  now+=8*3600000+1
+  await post('overview',{},401,cookie)
+  const second=await login(credential)
+  now+=86400000
+  await post('overview',{},401,second)
+  await post('login',{credential},401)
+})
+
+test('HTTPS: restoring an old snapshot never undoes revocation or audit events',async t=>{
+  const {home,run,init}=await sandbox(t)
+  await run(init)
+  const client=await remote(t,home)
+  if (!client) return
+  const device=await run(['web','grant','--name','before-snapshot'])
+  const snapshot=await run(['backup','create'])
+  assert.equal(snapshot.files.includes('web-access.sqlite'),false)
+  const cookie=await client.login(device.credential)
+  await run(['web','revoke',device.id])
+  await run(['backup','restore',snapshot.id,'--confirm'])
+  await client.post('overview',{},401,cookie)
+  await client.post('login',{credential:device.credential},401)
+  const {events}=await run(['web','audit'])
+  assert.ok(events.some(x=>x.operation==='revoke' && x.target===device.id && x.outcome==='success'))
+})
+
+test('HTTPS: a local profile change invalidates the running listener, even after switching back',async t=>{
+  const {home,run,init}=await sandbox(t)
+  await run(init)
+  const client=await remote(t,home)
+  if (!client) return
+  const device=await run(['web','grant','--name','owner-laptop','--role','owner'])
+  const cookie=await client.login(device.credential)
+  await run(['init','--force','--model','different'])
+  await client.post('overview',{},401,cookie)
+  await run([...init,'--force'])
+  await client.post('login',{credential:device.credential},401)
+})

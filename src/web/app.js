@@ -30,8 +30,9 @@ const icons = {
 function icon(name, size = 18) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${icons[name]}"/></svg>`
 }
-const pages = { overview: '运行概览', tasks: '任务管理', health: '健康监控', maintenance: '备份与升级', settings: '实例配置' }
-const labels = { ready: '运行中', stopped: '已停止', recovering: '恢复中', updating: '升级中', stopping: '停止中',
+icons.security=icons.shield
+const pages = { overview: '运行概览', tasks: '任务管理', health: '健康监控', maintenance: '备份与升级', settings: '实例配置', security:'访问与审计' }
+const labels = { valid:'有效', revoked:'已撤销', expired:'已过期', success:'成功', denied:'已拒绝', started:'待确认', ready: '运行中', stopped: '已停止', recovering: '恢复中', updating: '升级中', stopping: '停止中',
   healthy: '健康', degraded: '需关注', down: '不可用', active: '已启用', paused: '已暂停', finished: '已结束',
   queued: '排队中', running: '执行中', completed: '执行成功', failed: '失败', skipped: '已跳过', interrupted: '已中断',
   blocked: '配置已变更', cancelled: '已取消', cancelling: '取消中', sent: '已发送', pending: '待发送',
@@ -42,8 +43,8 @@ const reasons = { 'kernel-unreachable':'内核无响应', 'kernel-slow':'心跳�
   'backup-failed':'备份失败', 'update-failed':'升级检查或安装失败', 'history-write-failed':'历史记录写入失败', unreachable:'无法连接实例' }
 const label = x => labels[x] ?? reasons[x] ?? x ?? '—'
 function badge(x) {
-  const color = ['healthy','ready','completed','active','sent'].includes(x) ? 'green' :
-    ['failed','interrupted','down','blocked'].includes(x) ? 'red' : ['degraded','paused','recovering'].includes(x) ? 'orange' :
+  const color = ['valid','success','healthy','ready','completed','active','sent'].includes(x) ? 'green' :
+    ['denied','failed','interrupted','down','blocked'].includes(x) ? 'red' : ['started','degraded','paused','recovering'].includes(x) ? 'orange' :
       ['queued','running','updating'].includes(x) ? 'blue' : 'gray'
   return `<span class="badge ${color}"><i></i>${esc(label(x))}</span>`
 }
@@ -67,7 +68,99 @@ const tool = (action, title, glyph, id = '') =>
 const rows = items => `<dl>${items.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd title="${esc(v)}">${esc(v ?? '—')}</dd></div>`).join('')}</dl>`
 const blank = (glyph, text, extra = '') => `<div class="blank"><span>${icon(glyph,26)}</span><b>${esc(text)}</b>${extra}</div>`
 const dialogs = $('#dialog')
-let session = sessionStorage.getItem('session')
+
+const roleLabels = {viewer:'只读', operator:'任务操作', owner:'管理'}
+const sourceLabels = {cli:'命令行',local:'本机',https:'HTTPS'}
+const events = {
+  login:'登录',logout:'退出',grant:'签发设备',revoke:'撤销设备',devices:'查看设备',audit:'查看审计',
+  'task.add':'新建任务','task.edit':'编辑任务','task.show':'查看任务','task.history':'查看执行记录',
+  'task.pause':'暂停任务','task.resume':'恢复任务','task.cancel':'取消任务','task.run':'运行任务',
+  'power.start':'启动实例','power.stop':'停止实例',configure:'修改配置',memory:'设置记忆维护',
+  verify:'校验备份','backup.create':'创建备份','backup.enable':'开启自动备份','backup.disable':'关闭自动备份',
+  'update.check':'检查升级','update.enable':'开启自动升级','update.disable':'关闭自动升级',
+  unknown:'未识别的请求',overview:'读取概览',policies:'读取策略',instance:'查询服务',
+}
+const remote=location.protocol==='https:'
+const owner=()=>data.access.role==='owner'
+const viewer=()=>data.access.role==='viewer'
+let devices=[], audit=[], before, auditStack=[], selectedOutcome=''
+const dateTime=value=>value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '—'
+const visiblePage=key=>owner()||['overview','tasks','health'].includes(key)
+function signIn() {
+  $('#main').innerHTML=`<div class="login"><section>
+    <div class="login-brand"><span>${icon('shield',26)}</span> OpenCoT Agent</div>
+    <h1>登录远程控制台</h1>
+    <p>输入在智能体主机上为此设备签发的访问凭据。</p>
+    <form id="login" autocomplete="off">
+      ${field('设备凭据','credential','','type="password" required placeholder="oca_…" autocomplete="off" maxlength="96" spellcheck="false"')}
+      <div id="login-error" class="warning" hidden role="alert"></div>
+      <button type="submit" class="btn primary">登录控制台 ${icon('arrow',17)}</button>
+    </form>
+    <details><summary>如何获得凭据？</summary>
+      <p>在主机上运行 <code>opencot-agent web</code>，打开本机链接，进入「访问与审计」，点击「授权设备」。请核对浏览器地址和证书后再粘贴凭据。</p>
+    </details>
+    </section><small>${icon('shield',14)} HTTPS 安全连接　·　${esc(location.host)}</small></div>`
+}
+function deviceForm() {
+  open('授权设备',`<form id="grant">
+    ${field('设备名称','name','','required maxlength="48" placeholder="例如，随身笔记本"')}
+    <div class="pair">${select('访问权限','role','viewer',roleLabels)}
+      ${field('有效期（天）','days','30','required type="number" min="1" max="90"')}</div>
+    <div class="note" id="role-note"></div>
+    <small>每台设备单独授权。凭据只显示一次，撤销后已有会话会在下次请求时失效。</small>
+    <div class="dialog-actions">${btn('close','返回')+save('签发凭据')}</div>
+  </form>`)
+  explainRole()
+}
+function explainRole() {
+  $('#role-note').textContent=({
+    viewer:'可查看运行指标、计划编号和状态。任务名称、内容、结果和工作区路径均隐藏。',
+    operator:'可查看只读信息，并能立即执行、暂停或恢复现有任务。运行任务可能产生费用或发送消息。',
+    owner:'可查看完整任务和结果、管理计划、启停实例、管理备份与升级、查看审计。仅向本人信任的设备开放。',
+  })[$('#grant').elements.role.value]
+}
+async function issue(d) {
+  const result=await api('grant',{...d,days:Number(d.days)})
+  open('设备已授权',`<p>将下方凭据安全地交给「${esc(result.name)}」。关闭后无法再查看。</p>
+    <label class="secret">设备凭据<textarea readonly rows="3" spellcheck="false">${esc(result.credential)}</textarea></label>
+    <div class="dialog-actions">${btn('copy','复制凭据','file')+btn('close','完成','check','primary')}</div>`)
+  await sync(true)
+}
+async function loadSecurity() {
+  const [entries,grants]=await Promise.all([api('audit',{before,limit:51}),remote?null:api('devices')])
+  audit=entries.events
+  devices=grants?.devices??[]
+}
+function auditTable() {
+  const list=audit.slice(0,50).filter(x=>!selectedOutcome || x.outcome===selectedOutcome)
+  if (!list.length) return blank('logs','本页没有符合条件的记录')
+  return `<div class="table-wrap"><table><thead><tr><th>时间</th><th>来源</th><th>设备 / 权限</th><th>操作</th><th>对象编号</th><th>结果</th></tr></thead>
+    <tbody>${list.map(x=>`<tr><td>${esc(dateTime(x.at))}</td><td>${esc(sourceLabels[x.source])}<small>${esc(x.peer)}</small></td>
+    <td>${esc(x.actor==='local'?'本机主人':devices.find(d=>d.id===x.actor)?.name||x.actor||'未认证')}<small>${esc(roleLabels[x.role])} ${esc(x.actor==='local'?'':x.actor)}</small></td>
+    <td>${esc(events[x.operation]??x.operation)}</td><td class="mono">${esc(x.target||'—')}</td><td>${badge(x.outcome)} <small>${esc(x.status)}</small></td></tr>`).join('')}</tbody></table></div>`
+}
+function security() {
+  const head=heading(remote?'操作审计':'访问与审计',remote?'查看此实例的本机和远程控制台操作。':'为自己的设备分配权限，查看登录与操作记录。',
+    remote||!data.config?'':btn('grant','授权设备','plus','primary'))
+  return head+(!remote?`<section class="security"><div class="panel-top inset"><h2>已授权设备</h2>
+    <span class="muted">最多 64 台有效设备</span></div>
+    ${devices.length?`<div class="table-wrap"><table><thead><tr><th>设备</th><th>权限</th><th>最近登录</th><th>到期时间</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>${devices.map(d=>{
+      const active=!d.revoked && d.expires>Date.now()
+      return `<tr><td><b>${esc(d.name)}</b><small class="mono">${esc(d.id)}</small></td><td>${esc(roleLabels[d.role])}</td><td>${esc(dateTime(d.used))}</td>
+      <td>${esc(dateTime(d.expires))}</td><td>${badge(d.revoked?'revoked':active?'valid':'expired')}</td>
+      <td>${active?btn('revoke','撤销',null,'danger',d.id):'—'}</td></tr>`
+    }).join('')}</tbody></table></div>`:blank('shield',data.config?'还没有授权设备':'请先完成本机实例配置')}
+    <div class="device-help">${icon('terminal',17)} 授权后还需在主机单独启动 HTTPS 监听。${btn('remote-help','查看命令','right','text after')}</div></section>`:'')+
+    `<section class="security"><div class="panel-top inset"><h2>操作审计</h2>
+      <div class="row"><select class="compact" aria-label="筛选本页审计结果" id="outcome">${Object.entries({'':'本页全部结果',success:'成功',denied:'已拒绝',failed:'失败',started:'待确认'}).map(([k,v])=>`<option value="${k}" ${selectedOutcome===k?'selected':''}>${v}</option>`).join('')}</select>
+      ${tool('latest','刷新记录','refresh')}</div></div><div id="audit-table">${auditTable()}</div>
+      <div class="panel-top inset"><small>保留最近 10,000 条记录</small><div class="row">
+        ${auditStack.length?btn('prev','上一页'):''}${audit.length>50?btn('next','下一页'):''}
+      </div></div></section>`
+}
+
+let session = remote ? null : sessionStorage.getItem('session')
 let data, service, policy, page = 'overview', metric = 'pingMs', windowMin = 15, filter = '', search = '', live = []
 let lastSync, pending, locked = false, timer, modal, taskDetail
 const ready = () => data.instance.state === 'ready'
@@ -95,19 +188,27 @@ const explain = error => errors.find(([regex]) => regex.test(error.message))?.[1
 
 function disconnected() {
   clearInterval(timer)
-  sessionStorage.removeItem('session')
+  if (!remote) sessionStorage.removeItem('session')
+  data=service=policy=taskDetail=modal=undefined
+  page='overview'
+  devices=[]; audit=[]; auditStack=[]; live=[]; before=undefined; search=''; filter=''
+  $('#rail').classList.remove('menu')
+  $('#footer').replaceChildren()
+  $('#nav').replaceChildren()
+  $('#bar').replaceChildren()
   session = null
   dialogs.close()
   dialogs.replaceChildren()
   $('#toast').hidden = true
   $('#bar').hidden = $('#rail').hidden = $('#notice').hidden = $('#scrim').hidden = true
+  if (remote) return signIn()
   $('#main').innerHTML = `<div class="splash"><span class="round">${icon('shield',28)}</span><h2>需要本机授权</h2><p>请在终端重新运行 <code>opencot-agent web</code>，使用新链接打开控制台。</p></div>`
 }
 async function api(path, body = {}, bearer = session) {
   const response = await fetch('/api/' + path, { method: 'POST', headers: {
-    Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(path === 'update' || path === 'backup' ? 180000 : 60000) })
-  if (response.status === 401) disconnected()
+    ...(!remote?{Authorization:'Bearer '+bearer}:{}), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(path === 'update' || path === 'backup' ? 180000 : 60000) })
+  if (response.status === 401 && path!=='login') disconnected()
   const result = await response.json()
   if (!response.ok) throw new Error(result.error)
   return result
@@ -122,11 +223,11 @@ function notify(text, bad = false) {
 }
 function navigation() {
   $('#rail').hidden = $('#bar').hidden = false
-  $('#nav').innerHTML = Object.entries(pages).map(([key, title]) =>
+  $('#nav').innerHTML = Object.entries(pages).filter(([key])=>visiblePage(key)).map(([key, title]) =>
     (key === 'overview' ? '<small>工作台</small>' : key === 'maintenance' ? '<small>系统管理</small>' : '') +
     `<button data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key,19)}${title}${key==='tasks' ? '<span id="nav-total"></span>' : ''}</button>`).join('')
-  $('#footer').innerHTML = `<div class="foot-info">${icon('shield')}<div>仅本机访问<small>控制台 v${esc(data.version)}</small></div>${tool('logout','退出控制台','logout')}</div>`
-  $('#bar').innerHTML = `<div class="row trail">${tool('menu','打开菜单','menu')}${icon('terminal',17)} 本机实例 ${icon('right',14)} <strong>${pages[page]}</strong></div>
+  $('#footer').innerHTML = `<div class="foot-info">${icon('shield')}<div>${remote?'远程 · '+roleLabels[data.access.role]:'仅本机访问'}<small>控制台 v${esc(data.version)}</small></div>${tool('logout','退出控制台','logout')}</div>`
+  $('#bar').innerHTML = `<div class="row trail">${tool('menu','打开菜单','menu')}${icon('terminal',17)} ${remote?'远程实例':'本机实例'} ${icon('right',14)} <strong>${pages[page]}</strong></div>
     <div class="row sync"><span id="updated"></span>${tool('refresh','刷新数据','refresh')}<i></i>${tool('help','使用帮助','help')}</div>`
   document.title = pages[page] + ' · OpenCoT Agent'
   bar()
@@ -140,6 +241,7 @@ function heading(title, subtitle, actions = '', pill = '') {
   return `<div class="heading"><div><h1>${title}${pill}</h1><p>${esc(subtitle)}</p></div><div class="row actions">${actions}</div></div>`
 }
 function power() {
+  if (!owner()) return ''
   if (!data.config) return btn('setup','配置实例','settings','primary')
   if (ready() || data.instance.state === 'recovering') return btn('stop','停止实例','stop')
   return data.instance.state === 'stopped' ? btn('start','启动实例','play','primary') : ''
@@ -205,26 +307,26 @@ function chart() {
     ${grid}${times}${shapes}</svg>${points.length<2?`<span class="waiting">${ready()?'正在积累运行数据':'此时段暂无采样'}</span>`:''}</div></section>`
 }
 function taskTable(tasks, small=false) {
-  if (!tasks.length) return blank('calendar', small?'暂无任务计划':'没有匹配的任务',small && ready()?btn('new','创建第一个任务','plus','text'):'')
-  return `<div class="table-wrap"><table><thead><tr><th>任务名称</th><th>状态</th><th>执行计划</th><th>下次执行</th><th>最近结果</th><th>操作</th></tr></thead>
+  if (!tasks.length) return blank('calendar', small?'暂无任务计划':'没有匹配的任务',small && ready() && owner()?btn('new','创建第一个任务','plus','text'):'')
+  return `<div class="table-wrap"><table><thead><tr><th>${owner()?'任务名称':'任务编号'}</th><th>状态</th><th>执行计划</th><th>下次执行</th><th>最近结果</th>${viewer()?'':'<th>操作</th>'}</tr></thead>
     <tbody>${tasks.map(t=>{
       const name = t.name, id=esc(t.id)
       const schedule = t.schedule === 'once' ? '单次执行' : /^\d+[smhd]$/.test(t.schedule) ? '每 '+t.schedule : t.schedule
       const playable = ['active','paused','finished'].includes(t.state)
-      return `<tr><td><button class="task-title" data-do="detail" data-id="${id}" title="${esc(name)}"><span class="symbol ${t.notify==='off'?'blue':'green'}">${icon(t.notify==='off'?'calendar':'bell',16)}</span><b>${esc(name)}</b></button></td>
+      return `<tr><td><button class="task-title" ${owner()?'data-do="detail"':'disabled'} data-id="${id}" title="${esc(name)}"><span class="symbol ${t.notify==='off'?'blue':'green'}">${icon(t.notify==='off'?'calendar':'bell',16)}</span><b>${esc(name)}</b></button></td>
       <td>${badge(t.state)}</td><td class="mono">${esc(schedule)}</td><td title="${esc(t.zone)}">${t.nextLocal && t.state==='active'?esc(t.nextLocal.slice(5,16)):'—'}</td>
       <td class="${t.last==='failed'?'danger':''}">${esc(label(t.last))}</td>
-      <td><div class="row commands">${playable?tool('run','立即执行','play',id):''}${!small && t.state==='active'?tool('pause','暂停','pause',id):''}${!small && t.state==='paused'?tool('resume','恢复','refresh',id):''}${tool('detail','查看详情','right',id)}</div></td></tr>`
+      ${viewer()?'':`<td><div class="row commands">${playable?tool('run','立即执行','play',id):''}${!small && t.state==='active'?tool('pause','暂停','pause',id):''}${!small && t.state==='paused'?tool('resume','恢复','refresh',id):''}${owner()?tool('detail','查看详情','right',id):''}</div></td>`}</tr>`
     }).join('')}</tbody></table></div>`
 }
 function overview() {
   const { instance:n, config:c, now } = data
   const mode = n.service || service?.installed ? 'Windows 服务' : '普通后台'
   return heading('运行概览', ready()?'已连续运行 ' + age(now.uptimeSec) + '   ·   内核重启 ' + now.restarts + ' 次':'本机智能体的运行状态与任务计划',
-    power() + (ready()?btn('new','新建任务','plus','primary'):''), badge(n.state)) +
+    power() + (ready() && owner()?btn('new','新建任务','plus','primary'):''), badge(n.state)) +
     (now.status!=='healthy'&&n.state!=='stopped'?`<div class="warning">${icon('warn')}${esc(now.reasons.map(label).join(' · '))}${btn('seehealth','查看监控','right','text')}</div>`:'')+
-    stats() + `<div class="split">${chart()}<section class="panel info"><div class="panel-top"><h2>实例信息</h2>${tool('setup','查看配置','settings')}</div>
-    ${rows([['运行模式', mode],['当前模型',c?.model],['运行版本',n.version?'v'+n.version:'—'],['进程 PID',n.pid],['内核 PID',n.kernelPid],['工作区',c?.workspace]])}
+    stats() + `<div class="split">${chart()}<section class="panel info"><div class="panel-top"><h2>实例信息</h2>${owner()?tool('setup','查看配置','settings'):icon('shield')}</div>
+    ${rows(owner()?[['运行模式', mode],['当前模型',c?.model],['运行版本',n.version?'v'+n.version:'—'],['进程 PID',n.pid],['内核 PID',n.kernelPid],['工作区',c?.workspace]]:[['设备权限',roleLabels[data.access.role]],['设备编号',data.access.actor],['运行版本',n.version?'v'+n.version:'—'],['主机时区',data.zone],['计划总数',ready()?data.tasks.length:'—'],['本次登录到期',stamp(data.access.expires)]])}
     </section></div>
     <section><div class="panel-top inset"><h2>最近任务</h2>${btn('seeTasks','查看全部','arrow','text after')}</div>
     ${ready()?taskTable(data.tasks.slice(0,5),true):blank('calendar','启动实例后查看任务')}</section>`
@@ -234,9 +336,9 @@ function filtered() {
     (t.name+' '+t.id).toLowerCase().includes(search.toLowerCase()))
 }
 function taskPage() {
-  const head = heading('任务管理','安排定时任务、文件监测和提醒，查看每次执行的结果。',ready()?btn('new','新建任务','plus','primary'):power())
+  const head = heading('任务管理',owner()?'安排定时任务、文件监测和提醒，查看每次执行的结果。':viewer()?'当前设备仅可查看计划编号和运行状态。':'可按编号执行、暂停或恢复任务。',ready()&&owner()?btn('new','新建任务','plus','primary'):power())
   if (!ready()) return head+offline()
-  return head+`<section><div class="filters"><label class="search">${icon('search',17)}<input id="query" placeholder="搜索任务名称或编号" value="${esc(search)}" aria-label="搜索任务"></label>
+  return head+`<section><div class="filters"><label class="search">${icon('search',17)}<input id="query" placeholder="${owner()?'搜索任务名称或编号':'搜索任务编号'}" value="${esc(search)}" aria-label="搜索任务"></label>
     <select id="filter" class="compact" aria-label="筛选状态">${Object.entries({'':'全部状态',active:'已启用',paused:'已暂停',running:'执行中',queued:'排队中',done:'已结束',blocked:'配置已变更'}).map(([k,title])=>`<option value="${k}" ${filter===k?'selected':''}>${title}</option>`).join('')}</select>
     <span class="muted" id="count">共 ${filtered().length} 项</span></div><div id="task-list">${taskTable(filtered())}</div></section>`
 }
@@ -265,7 +367,7 @@ function settings() {
   const auth = { none:'无需密钥',env:'环境变量' }
   if (data.platform==='win32') auth.stored='Windows 加密存储'
   const stop = n.state !== 'stopped'
-  const reason = c?.bound?'请先在终端解除 Telegram 绑定。': service?.installed?'请先在终端卸载此实例的 Windows 服务，再更改模型配置。':
+  const reason = remote?'模型、工作区和认证方式仅可在本机控制台修改。':c?.bound?'请先在终端解除 Telegram 绑定。': service?.installed?'请先在终端卸载此实例的 Windows 服务，再更改模型配置。':
     stop?'请先停止实例，再更改模型或工作区。':''
   const memory=n.memory
   return heading(c?'实例配置':'设置第一个实例',c?'管理模型连接、工作区与记忆维护时间。':'填写兼容 OpenAI 的模型服务信息，保存后启动智能体。',c?power():'',c?badge(n.state):'')+
@@ -392,7 +494,7 @@ function taskInput(form,d) {
 }
 
 function render() {
-  $('#main').innerHTML = ({overview, tasks:taskPage,health:monitoring,settings,maintenance})[page]()
+  $('#main').innerHTML = ({overview, tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
   fitChart()
 }
 function fitChart() {
@@ -420,8 +522,10 @@ async function sync(force=false) {
     const prev=data
     const latest=await api('overview')
     if (force || !prev || latest.instance.state!==prev.instance.state) {
-      service=latest.config?await api('instance').catch(()=>null):null
+      service=latest.access.role==='owner'&&latest.config?await api('instance').catch(()=>null):null
     }
+    if (prev && latest.access.actor!==prev.access.actor) { disconnected(); location.reload(); return }
+    if (page==='security' && force) await loadSecurity()
     if (page==='maintenance') policy=latest.instance.state==='ready'?await api('policies').catch(()=>null):null
     if (!session) return
     data=latest
@@ -434,7 +538,7 @@ async function sync(force=false) {
     bar()
     if (force || prev.instance.state!==data.instance.state || !$('#main').children.length) render()
     else if (page==='tasks') table()
-    else if (page!=='settings' && !document.activeElement?.matches('#range:focus')) render()
+    else if (page!=='security' && page!=='settings' && !document.activeElement?.matches('#range:focus')) render()
   })().catch(e=>{
     if (!session) return
     $('#notice').hidden=false
@@ -468,7 +572,9 @@ async function change(route,body,done,target) {
 document.addEventListener('submit', e=>{
   e.preventDefault()
   const form=e.target, d=Object.fromEntries(new FormData(form))
+  if (form.id==='login') return loginRemote(form,d.credential.trim())
   run(async()=>{
+    if (form.id==='grant') return issue(d)
     if (form.id==='task') {
       const payload=taskInput(form,d)
       if (payload.action==='add') { search=''; filter='' }
@@ -483,6 +589,8 @@ document.addEventListener('input',e=>{
 })
 document.addEventListener('change',e=>{
   const el=e.target
+  if (el.name==='role') explainRole()
+  if (el.id==='outcome') { selectedOutcome=el.value; $('#audit-table').innerHTML=auditTable() }
   if (el.id==='filter') { filter=el.value; table() }
   if (el.id==='range') { windowMin=Number(el.value); fitChart() }
   if (['kind','mode'].includes(el.name)) taskFields()
@@ -498,21 +606,38 @@ document.addEventListener('change',e=>{
 async function click(action,id,target) {
   target ||= ({seehealth:'health',seeTasks:'tasks',setup:'settings'})[action]
   if (target) {
-    if (target==='maintenance'||target==='settings') {
+    if (!visiblePage(target)) return
+    if (target==='security') { before=undefined; auditStack=[]; selectedOutcome='' }
+    if (['maintenance','settings','security'].includes(target)) {
       page=target
       await sync(true)
     }
     if (session) go(target)
     return
   }
+  if (action==='grant') deviceForm()
+  if (action==='copy') {
+    await navigator.clipboard.writeText($('.secret textarea').value)
+    $('[data-do="copy"]').textContent='已复制'
+  }
+  if (action==='revoke') confirmAction('撤销设备授权','撤销设备 '+id+' 后，凭据和现有会话将在下一次请求时失效。',()=>change('revoke',{id},'授权已撤销'),true)
+  if (['latest','next','prev'].includes(action)) {
+    if (action==='next') { auditStack.push(before); before=audit[49].seq }
+    if (action==='prev') before=auditStack.pop()
+    if (action==='latest') { auditStack=[]; before=undefined }
+    await sync(true)
+  }
+  if (action==='remote-help') open('启动远程控制台',`<p>在主机上准备与访问地址匹配的受信任证书和私钥。替换下面的地址及文件路径，再在终端执行。</p>
+    <pre>opencot-agent web --remote --listen 192.168.1.10 --port 8443 --cert chain.pem --key key.pem</pre>
+    <p>在授权设备上访问 https://192.168.1.10:8443 并输入设备凭据。使用域名证书时添加 --hostname 和域名。仅向受信任网络开放端口。</p>`)
   if (action==='menu') $('#scrim').hidden=!$('#rail').classList.toggle('menu')
   if (action==='refresh') await sync(true)
   if (action==='close') dialogs.close()
   if (action==='confirm') await modal()
-  if (action==='help') open('使用帮助',`<p>此控制台仅在本机开放，每 5 秒刷新。任务计划使用各自时区，执行记录和监控时间按本机显示。</p>
-    <p>在终端按 Ctrl+C 可关闭控制台，后台实例继续运行。退出后，重新运行 <code>opencot-agent web</code> 获取新链接。</p>
+  if (action==='help') open('使用帮助',`<p>${remote?'已通过 HTTPS 连接，当前权限为'+roleLabels[data.access.role]+'。':'当前为本机控制台。'}页面每 5 秒刷新。任务计划使用各自时区，执行记录和监控时间按本机显示。</p>
+    <p>在终端按 Ctrl+C 可关闭控制台，后台实例继续运行。${remote?'退出后请使用设备凭据重新登录。':'退出后重新运行 opencot-agent web 获取新链接。'}</p>
     <p>服务安装、主人绑定、数据恢复等操作请使用命令行。运行 <code>opencot-agent --help</code> 查看说明。</p>`)
-  if (action==='logout') confirmAction('退出控制台','当前链接将失效。后台实例继续运行。',async()=>{
+  if (action==='logout') confirmAction('退出控制台',remote?'结束当前登录，保留设备授权。':'当前链接将失效。后台实例继续运行。',async()=>{
     await api('logout')
     disconnected()
   })
@@ -540,10 +665,31 @@ document.addEventListener('click',e=>{
 })
 dialogs.addEventListener('cancel',e=>{ if (locked) e.preventDefault() })
 window.addEventListener('resize',fitChart)
-async function connect() {
+dialogs.addEventListener('close',()=>{
+  if (!dialogs.open) { dialogs.replaceChildren(); modal=taskDetail=undefined }
+})
+async function loginRemote(form,credential) {
+  const button=form.querySelector('button')
+  if (button.disabled) return
+  button.disabled=true
+  form.reset()
+  try {
+    await api('login',{credential})
+    session=true
+    await connect(true)
+  } catch(e) {
+    const warning=$('#login-error')
+    if (warning) { warning.hidden=false; warning.textContent=explain(e) }
+    button.disabled=false
+  }
+}
+async function connect(signedIn=false) {
   const ticket=location.hash.slice(1)
   history.replaceState(null,'',location.pathname)
-  if (ticket) {
+  if (remote) {
+    try { session=signedIn || (await api('session')).authenticated }
+    catch { return signIn() }
+  } else if (ticket) {
     try {
       const logged=await api('login',{},ticket)
       session=logged.session
@@ -551,7 +697,11 @@ async function connect() {
     } catch { return disconnected() }
   }
   if (!session) return disconnected()
+  clearInterval(timer)
   await sync()
   if (session) timer=setInterval(()=>{ if (!locked&&!pending&&!document.hidden) sync() },5000)
 }
+document.addEventListener('visibilitychange',()=>{
+  if (!document.hidden && remote && session && !locked && !pending) sync()
+})
 connect()

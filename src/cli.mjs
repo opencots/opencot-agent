@@ -16,6 +16,9 @@ const help = 'opencot-agent ' + version + '\n' + [
   '       [--auth env|none | --key-stdin (Windows)]',
   '  start [--foreground]      Start the background service',
   '  web [--port PORT]         Local web console. Keep this terminal open',
+  '  web --remote --listen IP --cert CHAIN.pem --key KEY.pem [--hostname DNS] [--port 8443]',
+  '  web grant --name DEVICE [--role viewer|operator|owner] [--days 30]',
+  '  web devices | web revoke ID | web audit [--limit 60] [--before SEQ]',
   '  status                    Show live instance state',
   '  doctor [--probe]          Test kernel connectivity. --probe calls the model',
   '  health [history|watch]    Health, recent samples or continuous monitoring',
@@ -50,8 +53,9 @@ const help = 'opencot-agent ' + version + '\n' + [
 ].join('\n')
 
 const taskFlags = ['name', 'cron', 'at', 'every', 'tz', 'missed', 'notify', 'quiet', 'limit', 'watch', 'message']
-const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir', 'port', ...taskFlags]
-const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm']
+const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir',
+  'port', 'listen','cert','key','hostname','role','days','before', ...taskFlags]
+const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm', 'remote']
 const options = Object.fromEntries([...strings, ...switches].map(k => [k, {
   type: strings.includes(k) ? 'string' : 'boolean',
 }]))
@@ -61,7 +65,7 @@ const allowed = {
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
-  web: ['port'],
+  web: ['port','remote','listen','cert','key','hostname','role','days','before','limit','name'],
 }
 
 async function input(limit) {
@@ -80,7 +84,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -88,9 +92,18 @@ async function main() {
 
   const home = directory(flags.home)
   if (cmd === 'web') {
+    if (args.length) {
+      const { accessCommand } = await import('./web-access.mjs')
+      const result = await accessCommand(home, args, flags)
+      if (result.credential && !flags.json) console.log('设备凭据仅显示一次。请妥善保管，勿放入 URL 或日志。')
+      return console.log(JSON.stringify(result, null, flags.json ? 0 : 2))
+    }
+    if (['name','role','days','before','limit'].some(k=>flags[k]!=null)) throw new Error('Expected a web subcommand.')
     const { openConsole } = await import('./web.mjs')
-    const app = await openConsole(home, flags.port)
+    const app = await openConsole(home, flags.port, flags)
     console.log(flags.json ? JSON.stringify({ url: app.url, pid: process.pid }) :
+      flags.remote ? 'OpenCoT Agent · 远程控制台\n\n  ' + app.url +
+      '\n\n请使用在本机签发的设备凭据登录。按 Ctrl+C 关闭远程访问。' :
       'OpenCoT Agent · 本机管理控制台\n\n  ' + app.url +
       '\n\n请在 10 分钟内打开此一次性链接。请勿转发。按 Ctrl+C 关闭控制台，智能体独立运行。')
     process.once('SIGINT', app.close)

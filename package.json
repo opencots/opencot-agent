@@ -1,8 +1,8 @@
 {
   "name": "opencot-agent",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "opencotRuntime": 1,
-  "description": "A standalone background agent with a local Web console and CLI powered by OpenCoT host-core",
+  "description": "Standalone OpenCoT agent with a CLI and an optional authenticated HTTPS console",
   "license": "MIT",
   "type": "module",
   "bin": { "opencot-agent": "src/cli.mjs" },

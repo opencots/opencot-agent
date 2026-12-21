@@ -239,3 +239,26 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 }
 @media (max-width:380px) { #updated { display:none } .spark { display:none } }
 @media (prefers-reduced-motion:reduce) { * { transition:none!important; animation:none!important } }
+/* HTTPS sign-in and access management */
+.login { display:grid; gap:20px; justify-items:center; align-content:center; min-height:calc(100vh - 80px) }
+.login section { padding:36px; width:min(430px,100%); box-shadow:0 10px 45px #1020360a }
+.login-brand { display:flex; align-items:center; gap:11px; font-size:17px; color:var(--ink); font-weight:600; margin-bottom:28px }
+.login-brand span { display:grid; place-items:center; border-radius:12px; width:42px; height:42px; background:var(--brand); color:#fff }
+.login form { margin:24px 0 }
+.login h1 { font-size:23px }
+.login .btn,.login input { height:43px }
+.login summary { padding:16px 0 0; color:var(--brand) }
+.login small { display:flex; align-items:center; gap:6px; font-size:12px }
+.security td small { display:block; font-size:11.5px; margin-top:2px }
+.security td b { display:block; overflow:hidden; max-width:220px; text-overflow:ellipsis }
+.device-help { background:#f9fbfd; border-radius:0 0 12px 12px; border-top:1px solid var(--line); font-size:13px; color:#65758c; padding:10px 20px; display:flex; flex-wrap:wrap; align-items:center; gap:9px }
+.secret { margin:20px 0 8px }
+.secret textarea { font:14px/1.6 Consolas, monospace; overflow-wrap:anywhere }
+.task-title:disabled { cursor:default; opacity:1 }
+.task-title:disabled b { color:var(--ink); font-family:Consolas,monospace }
+@media(max-width:540px) {
+  .login section { padding:24px }
+  .login details { overflow-wrap:anywhere }
+  .security .inset { gap:7px; flex-wrap:wrap }
+  .device-help { padding:12px 14px }
+}

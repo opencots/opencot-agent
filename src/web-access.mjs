@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: MIT
+// One owner, with individually revocable capabilities for the owner's devices.
+// No key, session token, request body, URL or free-form error belongs in the audit log.
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { join } from 'node:path'
+import { lstatSync, mkdirSync, readdirSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { load } from './profile.mjs'
+
+const DAY = 86400000
+const columns = 'id,name,role,created,expires,used,revoked'
+const digest = secret => createHash('sha256').update(secret).digest()
+const roles = ['viewer','operator','owner']
+const allowed = {
+  viewer: ['overview','logout'],
+  operator: ['overview','logout','task.run','task.pause','task.resume'],
+  owner: ['overview','logout','instance','policies','verify','memory','audit',
+    'power.start','power.stop','backup.enable','backup.disable','backup.create',
+    'update.enable','update.disable','update.check','task.show','task.history',
+    'task.run','task.pause','task.resume','task.add','task.edit','task.cancel'],
+}
+const operations = new Set([...allowed.owner, 'login','configure','devices','grant','revoke'])
+export const permitted = (role, op) => roles.includes(role) && allowed[role].includes(op)
+
+export function operation(route, body) {
+  const key = ['power','backup','task','update'].includes(route) ?
+    route + '.' + (typeof body.action === 'string' ? body.action : '') : route
+  return operations.has(key) ? key : 'unknown'
+}
+
+function validate(ok, message) {
+  if (!ok) throw Object.assign(new Error(message), { httpCode: 400 })
+}
+
+function safeFile(path) {
+  let info
+  try { info = lstatSync(path) } catch (e) { if (e.code !== 'ENOENT') throw e }
+  if (info && (!info.isFile() || info.nlink !== 1)) throw new Error('Invalid web access database file.')
+}
+
+// Separate from application snapshots: restoring an old backup must never
+// restore access credentials, remove revocations or roll back the audit log.
+export class AccessStore {
+  constructor(home, initialized = true) {
+    if (!initialized) {
+      mkdirSync(home, { recursive:true, mode:0o700 })
+      const known = ['workspace','instance.lock.sqlite','instance.lock.sqlite-journal',
+        'web-access.sqlite','web-access.sqlite-journal','.initializing.json']
+      if (readdirSync(home).some(name => !known.includes(name))) throw new Error('Use a dedicated --home directory.')
+    }
+    this.path = join(home, 'web-access.sqlite')
+    this.use(db => db.exec(`
+      CREATE TABLE IF NOT EXISTS devices(
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL,
+        fingerprint BLOB NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
+        used INTEGER, revoked INTEGER);
+      CREATE TABLE IF NOT EXISTS audit(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, source TEXT NOT NULL,
+        peer TEXT, actor TEXT, role TEXT, operation TEXT NOT NULL, target TEXT,
+        outcome TEXT NOT NULL, status INTEGER);
+      CREATE TRIGGER IF NOT EXISTS cap_audit AFTER INSERT ON audit BEGIN
+        DELETE FROM audit WHERE seq <= NEW.seq - 10000;
+      END;`), true)
+  }
+
+  use(fn, create = false) {
+    for (const suffix of ['', '-journal','-wal','-shm']) safeFile(this.path + suffix)
+    if (!create && !lstatSync(this.path).isFile()) throw new Error('Missing web access database.')
+    const db = new DatabaseSync(this.path)
+    try {
+      db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=1500; PRAGMA synchronous=FULL')
+      return fn(db)
+    } finally { db.close() }
+  }
+
+  record(context, op, target, status = null) {
+    const {source,peer,actor,role} = context
+    // Targets are internal task, backup or device identifiers. Never store arbitrary input.
+    const id = typeof target === 'string' && /^([a-f0-9]{12}|[a-f0-9]{16}|\d{13}-[0-9a-f]{16})$/.test(target) ? target : null
+    return this.use(db => db.prepare(`INSERT INTO audit(at,source,peer,actor,role,operation,target,outcome,status)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(Date.now(), source, peer ?? null, actor ?? null, role ?? null,
+        operations.has(op) ? op : 'unknown', id, outcome(status), status).lastInsertRowid)
+  }
+
+  finish(seq, status, target) {
+    const id = typeof target === 'string' && /^(?:[a-f0-9]{12,16}|\d{13}-[0-9a-f]{16})$/.test(target) ? target : null
+    this.use(db => db.prepare('UPDATE audit SET status=?,outcome=?,target=coalesce(?,target) WHERE seq=?')
+      .run(status, outcome(status), id, seq))
+  }
+
+  audit(limit = 60, before = Number.MAX_SAFE_INTEGER) {
+    validate(Number.isSafeInteger(limit) && limit >= 1 && limit <= 200 &&
+      Number.isSafeInteger(before) && before > 0, 'Use --limit 1 to 200 and a positive --before sequence number.')
+    return this.use(db => ({ events:db.prepare('SELECT * FROM audit WHERE seq<? ORDER BY seq DESC LIMIT ?').all(before,limit) }))
+  }
+
+  grant(name, role = 'viewer', days = 30) {
+    validate(typeof name === 'string' && name.trim() && name.length<=48 && !/[\x00-\x1f\x7f]/.test(name),
+      'Provide a short device name with --name.')
+    validate(roles.includes(role), 'Use --role viewer, operator or owner.')
+    validate(Number.isInteger(days) && days>=1 && days<=90, 'Use --days 1 to 90.')
+    const id = randomBytes(8).toString('hex')
+    const secret = randomBytes(32).toString('hex')
+    const created = Date.now(), expires = created + days * DAY
+    this.use(db => {
+      db.exec('BEGIN IMMEDIATE')
+      db.prepare('DELETE FROM devices WHERE expires<? OR revoked<?').run(created-90*DAY,created-90*DAY)
+      validate(db.prepare('SELECT count(*) n FROM devices WHERE revoked IS NULL AND expires>?').get(created).n<64,
+        'Revoke an existing device first (64 active devices maximum).')
+      db.prepare('INSERT INTO devices(id,name,role,fingerprint,created,expires) VALUES(?,?,?,?,?,?)')
+        .run(id,name.trim(),role,digest(secret),created,expires)
+      db.exec('COMMIT')
+    })
+    return { id, name:name.trim(), role, expires, credential: 'oca_'+id+'.'+secret }
+  }
+
+  devices() {
+    return this.use(db => ({ devices: db.prepare('SELECT '+columns+' FROM devices ORDER BY created DESC').all() }))
+  }
+
+  revoke(id) {
+    validate(typeof id === 'string' && /^[a-f0-9]{16}$/.test(id), 'Invalid device ID.')
+    const changed = this.use(db => db.prepare('UPDATE devices SET revoked=?,fingerprint=zeroblob(32) WHERE id=? AND revoked IS NULL')
+      .run(Date.now(),id).changes)
+    validate(changed, 'Unknown or already revoked device.')
+    return { id, revoked:true }
+  }
+
+  authenticate(credential) {
+    if (typeof credential !== 'string') return null
+    const parts = /^oca_([a-f0-9]{16})\.([a-f0-9]{64})$/.exec(credential)
+    if (!parts) return null
+    return this.use(db => {
+      const row = db.prepare('SELECT id,role,expires,fingerprint FROM devices WHERE id=? AND revoked IS NULL AND expires>?')
+        .get(parts[1],Date.now())
+      if (!timingSafeEqual(digest(parts[2]),row?.fingerprint ?? Buffer.alloc(32)) || !row || !roles.includes(row.role)) return null
+      const changed = db.prepare('UPDATE devices SET used=? WHERE id=? AND revoked IS NULL AND expires>?')
+        .run(Date.now(),row.id,Date.now()).changes
+      return changed ? { actor:row.id, role:row.role, expires:row.expires } : null
+    })
+  }
+
+  active(identity) {
+    return this.use(db => !!db.prepare('SELECT 1 FROM devices WHERE id=? AND role=? AND revoked IS NULL AND expires>?')
+      .get(identity.actor,identity.role,Date.now()))
+  }
+}
+
+function outcome(status) {
+  return status == null ? 'started' : status < 400 ? 'success' : [401,403,429].includes(status) ? 'denied' : 'failed'
+}
+
+export async function accessCommand(home, args, flags) {
+  const [op,id] = args
+  const fields = { grant:['name','role','days'], devices:[], revoke:[], audit:['limit','before'] }
+  validate(Object.hasOwn(fields,op) && args.length === (op==='revoke'?2:1) &&
+    Object.keys(flags).every(k=>['home','json',...fields[op]].includes(k)), 'Invalid web subcommand or arguments. See --help.')
+  await load(home)
+  const store = new AccessStore(home)
+  const seq = store.record({source:'cli',actor:'local',role:'owner'},op,id)
+  try {
+    const result = op==='grant' ? store.grant(flags.name,flags.role,Number(flags.days ?? 30))
+      : op==='revoke' ? store.revoke(id) : op==='devices' ? store.devices()
+      : store.audit(Number(flags.limit ?? 60),Number(flags.before ?? seq))
+    store.finish(seq,200,result.id)
+    return result
+  } catch(e) {
+    store.finish(seq,e.httpCode ?? 500)
+    throw e
+  }
+}

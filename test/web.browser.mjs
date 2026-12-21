@@ -8,6 +8,7 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
+import { certificate, openConsole } from './web-tls.mjs'
 import { sandbox } from './fixture.mjs'
 
 const cli = process.env.TEST_AGENT_CLI || fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
@@ -134,4 +135,83 @@ test('Chrome: initialize, launch, edit and run a reminder, monitor, back up, sto
     console.error(errors, (await page.textContent('body')).trim().slice(-650))
     throw e
   }
+})
+
+test('Chrome: local device enrollment, remote login, limited controls, audit and revocation', {
+  skip: !driver, timeout: 90000,
+}, async t => {
+  const { home, run, init } = await sandbox(t)
+  const tls = certificate(t, home)
+  if (!tls) return
+  await run(init)
+  await run(['start'])
+  await run(['task','add','--name','private-title','--message','private-detail','--every','2h'])
+  const local = await openConsole(home)
+  t.after(local.close)
+  const child = spawn(process.execPath, [cli, 'web', '--remote', '--listen', tls.listen, '--port', '0',
+    '--cert', tls.cert,'--key', tls.key,'--home',home,'--json'], {windowsHide:true})
+  t.after(()=>child.kill())
+  const [line] = await once(createInterface({input:child.stdout}),'line')
+  const { url } = JSON.parse(line)
+  assert.match(url,/^https:\/\/127\.0\.0\.1:\d+\/$/)
+  const { chromium } = createRequire(import.meta.url)(driver)
+  const browser = await chromium.launch({ executablePath: process.env.OPENCOT_TEST_CHROME })
+  t.after(()=>browser.close())
+  const desktop = await browser.newPage({viewport:{width:1440,height:940}})
+  // A fresh browser context only visits the local fixture's ephemeral certificate.
+  // The Node HTTPS tests separately validate the certificate chain and hostname.
+  const device = await browser.newPage({ignoreHTTPSErrors:true,viewport:{width:390,height:844}})
+  const errors=[]
+  for(const page of [desktop,device]) {
+    page.on('pageerror',e=>errors.push(e.message))
+    page.setDefaultTimeout(9000)
+  }
+  const shot=async(page,name)=>{
+    if(captures) await page.screenshot({path:join(captures,name+'.png')})
+  }
+  await desktop.goto(local.url)
+  await desktop.click('[data-page=security]')
+  await desktop.click('[data-do=grant]')
+  await desktop.fill('#grant [name=name]','随身笔记本')
+  await desktop.selectOption('#grant [name=role]','operator')
+  await shot(desktop,'authorize')
+  await desktop.click('#grant [type=submit]')
+  const credential=await desktop.inputValue('.secret textarea')
+  await desktop.click('dialog [data-do=close]')
+  await desktop.waitForSelector('.secret',{state:'detached'})
+  await desktop.waitForSelector('[data-do=revoke]')
+  await device.goto(url)
+  await device.waitForSelector('#login')
+  await shot(device,'login')
+  await device.fill('#login input','incorrect')
+  await device.click('#login button')
+  await device.waitForSelector('#login-error:visible')
+  await device.fill('#login input',credential)
+  await device.click('#login button')
+  await device.waitForSelector('#plot')
+  assert.equal(await device.evaluate(()=>document.body.scrollWidth),390)
+  assert.equal(await device.evaluate(()=>sessionStorage.length+localStorage.length),0)
+  assert.equal(await device.evaluate(()=>document.cookie),'')
+  assert.equal(await device.locator('[data-do=stop],[data-page=settings],[data-page=security],[data-do=new],[data-do=detail]').count(),0)
+  assert.doesNotMatch(await device.textContent('body'),/private-title|private-detail/)
+  await device.reload()
+  await device.waitForSelector('#plot')
+  await shot(device,'operator')
+  await device.click('#bar [data-do=menu]')
+  await device.click('[data-page=tasks]')
+  await device.click('[data-do=pause]')
+  await device.waitForSelector('[data-do=resume]')
+  await desktop.click('[data-do=latest]')
+  await desktop.getByText('暂停任务',{exact:true}).first().waitFor()
+  await shot(desktop,'audit')
+  await desktop.selectOption('#outcome','denied')
+  await desktop.waitForSelector('#audit-table td .red')
+  await desktop.click('[data-do=revoke]')
+  await desktop.click('[data-do=confirm]')
+  await desktop.getByText('已撤销',{exact:true}).first().waitFor()
+  await device.click('[data-do=refresh]')
+  await device.waitForSelector('#login')
+  assert.equal(await device.locator('tbody tr').count(),0)
+  assert.equal((await run(['task','list'])).tasks[0].state,'paused')
+  assert.deepEqual(errors,[])
 })

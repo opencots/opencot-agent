@@ -119,7 +119,8 @@ export async function initialize(home, flags, storeKey, expected) {
       const name = existing ? 'config.json' : '.initializing.json'
       const current = JSON.parse(await readFile(join(home, name), 'utf8'))
       if (current.product !== 'opencot-agent') throw new Error('Not an opencot-agent profile.')
-    } else if (contents.some(f => !['workspace', 'instance.lock.sqlite', 'instance.lock.sqlite-journal'].includes(f))) {
+    } else if (contents.some(f => !['workspace', 'instance.lock.sqlite', 'instance.lock.sqlite-journal',
+      'web-access.sqlite', 'web-access.sqlite-journal'].includes(f))) {
       throw new Error('Select a dedicated, empty --home directory.')
     }
     return existing
