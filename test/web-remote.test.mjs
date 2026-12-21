@@ -7,11 +7,11 @@ import { request } from 'node:https'
 import { sandbox } from './fixture.mjs'
 import { openConsole, certificate } from './web-tls.mjs'
 
-async function remote(t, home, allow=false) {
+async function remote(t, home, allow=false, fleet=false) {
   const tls=certificate(t,home)
   if (!tls) return
   const ca=await readFile(tls.cert)
-  const app=await openConsole(home,'0',{...tls,'allow-workspace':allow})
+  const app=await openConsole(home,'0',{...tls,'allow-workspace':allow,'allow-fleet':fleet})
   t.after(app.close)
   const {origin,hash,protocol}=new URL(app.url)
   assert.equal(protocol,'https:')
@@ -108,7 +108,7 @@ test('HTTPS: enforce device roles on the server, hide sensitive fields and inval
   const a=await login(viewer.credential), b=await login(operator.credential), c=await login(admin.credential)
   await post('conversation',{action:'list'},403,c)
   await post('notes',{action:'list'},403,c)
-  for(const route of ['plugin','plan','fact','thread'])await post(route,{action:'list'},403,c)
+  for(const route of ['plugin','plan','fact','thread','fleet'])await post(route,{action:'list'},403,c)
   await post('power',{action:'start'},200,c)
   const prompt='confidential-unique-message'
   const {data:{id}}=await post('task',{action:'add',options:{message:prompt,every:'1h'}},200,c)
@@ -166,6 +166,32 @@ test('HTTPS: failed login throttling, session expiration and expired device cred
   now+=86400000
   await post('overview',{},401,second)
   await post('login',{credential},401)
+})
+
+test('HTTPS: fleet owner can review and pause with explicit access, without local administration',async t=>{
+  const {home,run,init}=await sandbox(t)
+  await run(init)
+  await run(['start'])
+  const client=await remote(t,home,false,true)
+  if(!client)return
+  const grant=async role=>client.login((await run(['web','grant','--name','remote-'+role,'--role',role])).credential)
+  const owner=await grant('owner')
+  const send=(action,code,id,cookie=owner)=>client.post('fleet',{action,id,options:{confirm:true}},code,cookie)
+  await send('list',403,undefined,await grant('operator'))
+  for(const action of ['grant','run','import','enable','join','material','result'])await send(action,403)
+  const fleet=(action,options,id)=>run(['fleet',action,...id?[id]:[],'--confirm'],{input:JSON.stringify(options)})
+  const {id}=await fleet('grant',{kind:'pc',days:1,name:'Test PC',skills:['weekly']})
+  const {hash}=await fleet('save',{spec:{id:'weekly',name:'Weekly',kind:'transfer',goal:'collect'}})
+  await fleet('enable',{local:false,hash,target:id},'weekly')
+  const {ids:[job]}=await fleet('run',{hash,skill:'weekly'})
+  const {data}=await send('list',200)
+  assert.equal(data.remote,true)
+  assert.equal(data.jobs[0].id,job)
+  assert.doesNotMatch(JSON.stringify(data),/credential|workspace|secret|lease|examples/)
+  await send('pause',200,job)
+  assert.equal((await send('show',200,job)).data.state,'paused')
+  const {events}=await run(['web','audit'])
+  assert.ok(events.some(e=>e.operation==='fleet.pause'&&e.target===job&&e.outcome==='success'))
 })
 
 test('HTTPS: restoring an old snapshot never undoes revocation or audit events',async t=>{

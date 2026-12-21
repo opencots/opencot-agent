@@ -21,6 +21,7 @@ import { checkSession } from './workspace.mjs'
 import { Models } from './models.mjs'
 
 const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
+  ['/fleet.js', ['fleet.js','text/javascript']],
   ['/computer.js', ['computer.js', 'text/javascript']],
   ['/extensions.js', ['extensions.js', 'text/javascript']],
   ['/work.js', ['work.js', 'text/javascript']],
@@ -132,6 +133,10 @@ async function action(home, route, body, initial, remote) {
     allow(body,['action','session','id','channel'])
     return request(home,'work',{action,session,id,options:{channel:body.channel}})
   }
+  if(route==='fleet'){
+    allow(body,['action','id','options'])
+    return request(home,'fleet',{action:body.action,id:body.id,options:body.options,remote:!!remote})
+  }
   if(['computer','studio','plugin','plan','fact','thread'].includes(route)){
     if(route==='computer')requireInput(body.action!=='connect','请通过本机命令行传入凭据。',403)
     requireInput(!remote,'仅本机主人可使用。',403)
@@ -211,12 +216,12 @@ async function action(home, route, body, initial, remote) {
   requireInput(false, '未知操作。', 404)
 }
 
-async function readBody(req) {
+async function readBody(req,max=65536) {
   const parts = []
   let n = 0
   for await (const chunk of req) {
     n += chunk.length
-    requireInput(n <= 65536, '请求过大。', 413)
+    requireInput(n <= max, '请求过大。', 413)
     parts.push(chunk)
   }
   let body
@@ -304,6 +309,16 @@ export async function openConsole(home, port, flags = {}) {
         res.setHeader('Retry-After','60')
         requireInput(false,'登录尝试过多，请一分钟后重试。',429)
       }
+      if(route==='node'){
+        requireInput(remote&&flags['allow-fleet']===true,'节点入口未启用。',403)
+        const auth=req.headers.authorization||''
+        requireInput(/^Bearer [0-9a-f]{16}\.[0-9a-f]{64}$/.test(auth),'节点未授权。',401)
+        requireInput(!changed&&revision(await load(home))===remote.scope,'配置已变化。',403)
+        const packet=await readBody(req,6*1024*1024)
+        const reply=await request(home,'node',{options:{credential:auth.slice(7),packet}}).catch(()=>null)
+        requireInput(reply,'节点或任务授权已失效。',403)
+        return json(200,reply)
+      }
       const body=await readBody(req)
       op=operation(route,body)
       if (remote && (changed || revision(await load(home))!==remote.scope)) {
@@ -338,11 +353,13 @@ export async function openConsole(home, port, flags = {}) {
         Object.assign(ctx,identity,{expires})
       }
       const {source,role,actor}=ctx
-      target=['task','verify','revoke'].includes(route) ? body.id : null
+      target=['fleet','task','verify','revoke'].includes(route) ? body.id : null
       if (remote) requireInput(permitted(role,op),'当前设备无权执行此操作。',403)
+      const fleet=role==='owner'&&(!remote||flags['allow-fleet']===true)
+      if(route==='fleet')requireInput(fleet,'未开放电脑调度。',403)
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
-      const read=['computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
+      const read=['fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
@@ -352,7 +369,7 @@ export async function openConsole(home, port, flags = {}) {
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
-      const skipped=['computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
+      const skipped=['fleet.list','computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
         if (exclusive) writing=true
@@ -369,7 +386,7 @@ export async function openConsole(home, port, flags = {}) {
           requireInput(!remote && models,'仅限本机管理。',403)
           result=route==='cloud'?await models.account(body,flags.desktop?undefined:actual):await models.command(body)
         } else {
-          result=await dispatch(home,route,body,initial,store,{source,role,actor,expires:ctx.expires,...(workspace?{workspace:true}:{})})
+          result=await dispatch(home,route,body,initial,store,{source,role,actor,expires:ctx.expires,...(remote&&fleet?{fleet:true}:{}),...(workspace?{workspace:true}:{})})
           if (remote && workspace && ['conversation','notes'].includes(route)) {
             requireInput(sessions.lookup(req),'设备登录已失效。',401)
           }

@@ -24,6 +24,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  balance [NAME | --account [--service]] [--before ID]  Models and usage',
   '  web [--port PORT]         Local web console. Keep this terminal open',
   '  web --remote --listen IP --cert CHAIN.pem --key KEY.pem [--hostname DNS] [--port 8443]',
+  '      [--allow-fleet]       Accept paired nodes and owner-only fleet reviews on remote HTTPS',
   '      [--allow-workspace]   Allow owner devices to chat and access local notes',
   '  web grant --name DEVICE [--role viewer|operator|owner] [--days 30]',
   '  web devices | web revoke ID | web audit [--limit 60] [--before SEQ]',
@@ -46,6 +47,10 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  studio goal "text goal" | studio goal (JSON stdin) | studio models',
   '  studio files [DIR] | studio preview (JSON stdin) | studio submit TICKET',
   '  studio write RUN_ID RELATIVE_PATH --confirm',
+  '  fleet list|show|group|history|export|result|attachment [ID]',
+  '  fleet models|learn|material|frame [ID] (JSON stdin when applicable)',
+  '  fleet save|import|enable|disable|rollback|run|schedule|retry|decide|write [ID] --confirm (JSON stdin)',
+  '  fleet grant|join --confirm (JSON stdin) | fleet revoke|leave|unschedule|pause|cancel [ID] --confirm',
   '  computer bridge --confirm  Link a logged-in Windows user session to the local Agent',
   '  computer list|windows|show|view|stop [RUN_ID]',
   '  computer install|launch|disconnect|remove --confirm',
@@ -85,7 +90,7 @@ const help = 'opencot-agent ' + version + '\n' + [
 const taskFlags = ['channel','name', 'cron', 'at', 'every', 'tz', 'missed', 'notify', 'quiet', 'limit', 'watch', 'message']
 const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir',
   'port', 'listen','cert','key','hostname','role','days','before','kind', ...taskFlags]
-const switches = ['execute', 'help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm', 'remote', 'desktop', 'allow-workspace']
+const switches = ['execute', 'help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm', 'remote', 'desktop', 'allow-workspace','allow-fleet']
 const options = Object.fromEntries([...strings, ...switches,'service','account'].map(k => [k, {
   type: strings.includes(k) ? 'string' : 'boolean',
 }]))
@@ -93,11 +98,11 @@ const allowed = {
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
-  plugin: [], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
+  fleet:['confirm'], plugin: [], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
-  web: ['port','remote','listen','cert','key','hostname','role','days','before','limit','name','desktop','allow-workspace'],
+  web: ['port','remote','listen','cert','key','hostname','role','days','before','limit','name','desktop','allow-workspace','allow-fleet'],
 }
 
 async function input(limit) {
@@ -116,7 +121,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -136,6 +141,7 @@ async function main() {
     }
     if (['name','role','days','before','limit'].some(k=>flags[k]!=null)) throw new Error('Expected a web subcommand.')
     const { openConsole } = await import('./web.mjs')
+    if (flags['allow-fleet']&&!flags.remote) throw new Error('--allow-fleet requires --remote.')
     if (flags['allow-workspace'] && !flags.remote) throw new Error('--allow-workspace requires --remote.')
     if (flags.desktop && (flags.remote || flags.port || !flags.json || process.stdin.isTTY)) {
       throw new Error('Desktop mode requires a local pipe and --json.')
@@ -176,6 +182,15 @@ async function main() {
     if ((await status(home)).state !== 'ready') throw new Error('Start the service first.')
     const result = await request(home, cmd, { action, text: rest.join(' '), options: values })
     return console.log(JSON.stringify(result, null, flags.json ? 0 : 2))
+  }
+  if(cmd==='fleet'){
+    const [action='list',id,...extra]=args
+    if(extra.length)throw Error('请核对任务、技能或节点编号。')
+    const body=['learn','material','frame','save','import','enable','disable','rollback','run','schedule','retry','decide','write','grant','join'].includes(action)
+    const options=body?JSON.parse(await input(64000)):{}
+    options.confirm=flags.confirm===true
+    const result=await request(home,cmd,{action,id,options})
+    return console.log(JSON.stringify(result,null,flags.json?0:2))
   }
   if(cmd==='computer'){
     const [action='list',id,...extra]=args

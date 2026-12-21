@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { fleetPanel } from './fleet.js'
 import { extensions } from './extensions.js'
 import { workPanel } from './work.js'
 import { createPanel } from './models.js'
@@ -38,7 +39,8 @@ function icon(name, size = 18) {
 }
 icons.security=icons.shield
 icons.plugins='M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6'
-const pages = { overview: '运行概览', conversation:'智能对话', notes:'长期记忆', tasks: '任务管理', plugins:'插件与渠道', health: '健康监控', maintenance: '备份与升级', models:'账号与模型', settings: '实例配置', security:'访问与审计' }
+icons.fleet='M3 4h18v11H3zM12 15v5M7 20h10M6 8h5M6 11h8'
+const pages = { overview: '运行概览', conversation:'智能对话', notes:'长期记忆', tasks: '任务管理', plugins:'插件与渠道', fleet:'电脑调度', health: '健康监控', maintenance: '备份与升级', models:'账号与模型', settings: '实例配置', security:'访问与审计' }
 const labels = { valid:'有效', revoked:'已撤销', expired:'已过期', success:'成功', denied:'已拒绝', started:'待确认', ready: '运行中', stopped: '已停止', recovering: '恢复中', updating: '升级中', stopping: '停止中',
   healthy: '健康', degraded: '需关注', down: '不可用', active: '已启用', paused: '已暂停', finished: '已结束',
   queued: '排队中', running: '执行中', completed: '执行成功', failed: '失败', skipped: '已跳过', interrupted: '已中断',
@@ -98,7 +100,7 @@ const owner=()=>data.access.role==='owner'
 const viewer=()=>data.access.role==='viewer'
 let devices=[], audit=[], before, auditStack=[], selectedOutcome=''
 const dateTime=value=>value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '—'
-const visiblePage=key=>['plugins','models'].includes(key)?!remote&&owner():workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
+const visiblePage=key=>key==='fleet'?owner()&&(!remote||data.access.fleet===true):['plugins','models'].includes(key)?!remote&&owner():workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
 function signIn() {
   $('#main').innerHTML=`<div class="login"><section>
     <div class="login-brand"><span>${icon('shield',26)}</span> OpenCoT Agent</div>
@@ -523,6 +525,7 @@ function taskInput(form,d) {
   return {action:id?'edit':'add',id,revision,options,prompt}
 }
 
+const fleet=fleetPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close:()=>dialogs.close()})
 const ext=extensions({api,esc,btn,heading,open,confirmAction,notify,render,updateCount:n=>{attention=n;bar()},thread:()=>thread,ready,offline,bound:()=>data.config?.bound,close:()=>dialogs.close()})
 const workspacePage = key=>['conversation','notes'].includes(key)
 let thread='main', noteDraft='', workspaceEpoch=0, sending=false
@@ -660,7 +663,7 @@ function render() {
     void loadWorkspace()
     return
   }
-  $('#main').innerHTML = ({overview,plugins:ext.page,models:()=>modelPanel.page(data,service), tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
+  $('#main').innerHTML = ({overview,fleet:fleet.page,plugins:ext.page,models:()=>modelPanel.page(data,service), tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
   fitChart()
 }
 function fitChart() {
@@ -692,6 +695,7 @@ async function sync(force=false) {
     }
     if (prev && latest.access.actor!==prev.access.actor) { disconnected(); location.reload(); return }
     if (page==='models' && (force || prev?.instance.state!==latest.instance.state)) await modelPanel.load(latest.instance)
+    if(page==='fleet'&&latest.instance.state==='ready'&&!dialogs.open)await fleet.load()
     let updatedInbox=false
     if (page==='plugins' && latest.instance.state==='ready' && prev?.instance.state==='ready' && !remote && !dialogs.open) updatedInbox=await ext.load()
     if(remote||latest.access.role!=='owner'||latest.instance.state!=='ready'||latest.instance.service)attention=0
@@ -757,6 +761,7 @@ document.addEventListener('submit', e=>{
   const form=e.target, d=Object.fromEntries(new FormData(form))
   if (form.id==='login') return loginRemote(form,d.credential.trim())
   run(async()=>{
+    if (form.id==='fleet-form'&&page==='fleet')return fleet.submit(form,d)
     if (form.id==='ext-form' && !remote && page==='plugins') return ext.submit(form,d)
     if (form.id==='pick') {
       if (!/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.test(d.name)) throw new Error('请输入有效会话名。probe- 为保留前缀。')
@@ -793,7 +798,7 @@ document.addEventListener('change',e=>{
   if (el.id==='outcome') { selectedOutcome=el.value; $('#audit-table').innerHTML=auditTable() }
   if (el.id==='filter') { filter=el.value; table() }
   if (el.id==='range') { windowMin=Number(el.value); fitChart() }
-  if (['kind','mode'].includes(el.name)) taskFields()
+  if (el.closest('#task')&&['kind','mode'].includes(el.name)) taskFields()
   if (el.name==='auth') {
     const key=$('[name="key"]')
     key.required=el.value==='stored'
@@ -807,6 +812,7 @@ async function click(action,id,target) {
   target ||= ({seehealth:'health',seeTasks:'tasks',setup:'settings'})[action]
   if (target) {
     if (!visiblePage(target)) return
+    if (target==='fleet'&&ready())await fleet.load()
     if (target==='plugins' && !remote && ready()) await ext.load()
     if (target==='security') { before=undefined; auditStack=[]; selectedOutcome='' }
     if (['models','maintenance','settings','security'].includes(target)) {
@@ -825,6 +831,7 @@ async function click(action,id,target) {
     if(session)go('plugins')
     return
   }
+  if(action?.startsWith('fleet-')&&page==='fleet')return fleet.click(action.slice(6),id)
   if (action?.startsWith('x-') && !remote && page==='plugins') return ext.click(action,id)
   if (action?.startsWith('m-') && !remote && page==='models') return modelPanel.click(action,id,data)
   if (action==='grant') deviceForm()

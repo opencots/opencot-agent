@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process'
+import { Fleet } from './fleet.mjs'
 import { Computer } from './computer.mjs'
 import { Studio } from './studio.mjs'
 import { Work } from './work.mjs'
@@ -47,7 +48,7 @@ export async function serve(home, report, transport, host, system) {
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
-    restarts, since, lastError, active: busy.size + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active) + Number(!!plugins?.computer?.active),
+    restarts, since, lastError, active: busy.size + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active) + Number(!!plugins?.computer?.active) + Number(!!plugins?.fleet?.active),
     plugins:plugins?.summary(), destinations:plugins?.destinations(),
     workspace: config.workspace, model: config.model, auth: config.auth,
     source:config.name, fallback:config.fallback, lastSelection:core?.lastSelection,
@@ -57,6 +58,7 @@ export async function serve(home, report, transport, host, system) {
 
   function crashed(instance, reason) {
     if (shuttingDown || core !== instance) return
+    plugins?.fleet?.runner.halt()
     plugins?.computer?.stop()
     if (since && Date.now() - Date.parse(since) > 60_000) failures = 0
     since = undefined
@@ -107,6 +109,7 @@ export async function serve(home, report, transport, host, system) {
       const closing=plugins
       plugins=undefined
       continuity=undefined
+      await closing?.fleet?.close()
       await closing?.computer?.close()
       await closing?.studio?.runs.close()
       await closing?.close()
@@ -148,6 +151,12 @@ export async function serve(home, report, transport, host, system) {
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
     if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
+    if(method==='node')return plugins.fleet.remote(options?.credential,options?.packet)
+    if(method==='fleet'){
+      mutations++
+      try{return await plugins.fleet.command(core,action,id,options,remote)}
+      finally{mutations--}
+    }
     if(method==='computer'){
       if(remote||!plugins.computer)throw Error('电脑操作仅限本机主人。')
       return plugins.computer.command(core,action,id,options)
@@ -209,6 +218,8 @@ export async function serve(home, report, transport, host, system) {
       if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
       if (!remote && !session.startsWith('probe-')) {
         if(!execute){
+          const fleet=plugins.fleet.localPrompt(prompt)
+          if(fleet)return {session,reply:fleet,control:'fleet'}
           const local=await plugins.computer.localPrompt(prompt)
           if(local)return {session,...local,control:'computer'}
         }
@@ -262,6 +273,7 @@ export async function serve(home, report, transport, host, system) {
     plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)
     plugins.studio=new Studio(tasks,plugins)
     plugins.computer=new Computer(plugins.studio,undefined,!!host)
+    plugins.fleet=new Fleet(plugins.computer,current)
     if(!host)tasks.goalNotices=plugins.studio.notices
     if(!host)tasks.tickStudio=()=>{
       const liveCore=current()

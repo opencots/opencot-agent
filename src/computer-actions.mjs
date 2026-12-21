@@ -76,9 +76,9 @@ export function prepareAction(studio,run,frame,op){
   return {action,review:action}
 }
 
-export function nextPrompt(run,observation,assessment,shared=[]){
+export function nextPrompt(run,observation,assessment,shared=[],guidance){
   const controls=observation.controls?.slice(0,100).map(c=>({...c,value:c.value.slice(0,90),name:c.name.slice(0,80)}))
-  const context={requirements:run.requirements,plan:run.plan,callsLeft:run.limit-run.calls,
+  const context={guidance,requirements:run.requirements,plan:run.plan,callsLeft:run.limit-run.calls,
     history:run.events.slice(-16),evidence:run.evidence.slice(-12),latest:observation.id,
     controls,width:observation.width,height:observation.height,receipt:observation.receipt,feedback:run.feedback,
     shared:shared.filter(item=>item.id!==observation.id).map(({id,kind,receipt})=>({id,kind,excerpt:JSON.stringify(receipt).slice(0,2500)}))}

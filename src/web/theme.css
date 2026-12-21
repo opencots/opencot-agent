@@ -390,6 +390,16 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 #pc-home p,.pc-list small,.pc-nodes small,.pc-log small { color:var(--muted); overflow-wrap:anywhere }
 #pc-home .row,#pc-detail .row,.pc-list .row { flex-wrap:wrap; margin:12px 0 }
 .pc-list,.pc-nodes { max-height:42vh; overflow:auto; margin:12px 0 }
+.fleet-stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px }
+.fleet-stats>div { padding:16px 20px; border:1px solid var(--line); border-radius:12px; background:var(--pale) }
+.fleet-stats strong { display:block; font-size:25px; font-weight:600; margin-top:7px }
+.fleet-tabs { margin:18px 0; gap:8px; flex-wrap:wrap }
+#fleet-panel .panel { margin-bottom:14px }
+#fleet-panel .focus-entry { flex-wrap:wrap }
+#fleet-panel .focus-entry>div:first-child { min-width:0; flex:1 1 220px; overflow-wrap:anywhere }
+#fleet-panel .focus-entry small { display:block; margin-top:5px }
+#fleet-panel .focus-entry .row { flex-shrink:1 }
+@media(max-width:640px){.fleet-stats>div {padding:12px 8px}.fleet-stats {gap:6px}.fleet-stats strong {font-size:20px}}
 .pc-list .focus-entry { flex-wrap:wrap; gap:4px }
 .pc-nodes { border:1px solid var(--line); border-radius:10px }
 .pc-nodes>div { display:grid; grid-template-columns:25% 33% 1fr; padding:10px; gap:6px; font-size:13px; overflow-wrap:anywhere }

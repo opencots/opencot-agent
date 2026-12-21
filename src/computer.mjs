@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {motionPattern} from './fleet-skills.mjs'
 import {randomUUID} from 'node:crypto'
 import {setTimeout as wait} from 'node:timers/promises'
 import {ComputerRuntime,launchApp,focusApp} from './computer-runtime.mjs'
@@ -65,6 +66,7 @@ export class Computer{
     const r=this.current
     this.pending=this.preview=this.binding=this.frame=this.shared=null
     this.current=null
+    this.context=undefined
     if(!r||terminal.includes(r.state))return
     const uncertain=r.state==='dispatch'||r.state==='uncertain'
     this.save(r,uncertain?'uncertain':cancel?'cancelled':'paused',uncertain?unknown:cancel?'已取消':'已接管，旧授权已失效')
@@ -149,6 +151,7 @@ export class Computer{
     this.preview=null
     clearTimeout(this.expiration)
     this.current=r
+    this.context=o.guidance?{steps:o.guidance,material:o.material}:undefined
     this.binding={worker:p.worker,connection:p.connection}
     this.shared=[]
     delete r.answer
@@ -179,7 +182,7 @@ export class Computer{
     this.check(r,signal)
     r.calls++
     this.save(r,'thinking',result?'逐项验收':'根据当前状态规划')
-    const reply=await core.call('computer.infer',{...selection,prompt:nextPrompt(r,frame,result,this.shared),png:frame.png},70000)
+    const reply=await core.call('computer.infer',{...selection,prompt:nextPrompt(r,frame,result,this.shared,this.context),png:frame.png},70000)
     this.check(r,signal)
     return parse(reply.text)
   }
@@ -190,7 +193,7 @@ export class Computer{
     this.save(r,state)
   }
   pause(r,reason){
-    this.pending=this.current=this.frame=this.binding=this.shared=null
+    this.pending=this.current=this.frame=this.binding=this.shared=this.context=null
     this.save(r,r.calls+1>=r.limit?'exhausted':'paused',reason)
   }
   run(core,r,frame,execute){
@@ -208,7 +211,7 @@ export class Computer{
         if(this.current!==r||signal.aborted)return
         if(r.state==='dispatch'){
           this.save(r,'uncertain',unknown)
-          this.current=this.pending=this.frame=this.binding=this.shared=null
+          this.current=this.pending=this.frame=this.binding=this.shared=this.context=null
         }else this.pause(r,'已暂停，请核对控制器、窗口、模型和已有记录后再继续。')
       }finally{this.job=null}
     })
@@ -298,7 +301,7 @@ export class Computer{
       }else{
         ensure(receipt?.status==='dispatched')
         r.feedback='动作已派发，请检查新观察中是否真的生效。'
-        event(r,'动作已派发，尚未验收',{kind:op.kind,key})
+        event(r,'动作已派发，尚未验收',{kind:op.kind,key,pattern:motionPattern(action,live)})
       }
       this.save(r,'observe')
       await wait(400,undefined,{signal})
@@ -369,7 +372,8 @@ export class Computer{
         this.check(r,new AbortController().signal)
         if(action==='accept'){
           ensure(r.state==='review')
-          this.save(r,'completed','主人已验收')
+          if(o.automatic===true)r.autoAccepted=true
+          this.save(r,'completed',r.autoAccepted?'按预授权自动验收只读结果':'主人已验收')
           this.stop()
           return label(r)
         }
@@ -384,7 +388,7 @@ export class Computer{
         }else{
           ensure(action==='approve'?r.state==='approval':r.state==='receipt')
           this.pending=null
-          this.save(r,action==='approve'?'observe':'thinking',action==='approve'?'主人已批准本次动作':'主人已确认分享回执')
+          this.save(r,action==='approve'?'observe':'thinking',action==='approve'?(o.automatic===true?'按预授权操作唯一匹配的控件':'主人已批准本次动作'):'主人已确认分享回执')
           if(action==='share'){
             this.frame=p.frame
             if(p.frame.receipt){

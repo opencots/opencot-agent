@@ -312,7 +312,7 @@ export class Plugins {
     const binding=worker.binding
     let row=this.db.prepare("SELECT * FROM mail WHERE binding=? AND state IN ('queued','running','reply') ORDER BY dispatch IS NOT NULL,seq LIMIT 1").get(binding.id)
     // A quiet window on one notification must not delay another goal or approval.
-    while(row?.dispatch&&!/^(approval|owner)-/.test(row.dispatch)&&this.tasks.pushPolicy(row.dispatch)==='hold'){
+    while(row?.dispatch&&!/^(approval|owner|fleet)-/.test(row.dispatch)&&this.tasks.pushPolicy(row.dispatch)==='hold'){
       row=this.db.prepare("SELECT * FROM mail WHERE binding=? AND state='reply' AND dispatch IS NOT NULL AND seq>? ORDER BY seq LIMIT 1").get(binding.id,row.seq)
     }
     if(!row)return
@@ -325,7 +325,9 @@ export class Plugins {
     }
     if(row.state==='reply'){
       if(this.workers.get(binding.channel)!==worker)return
-      if(row.dispatch?.startsWith('approval-')){
+      if(row.dispatch?.startsWith('fleet-')){
+        if(!this.fleet?.mayDeliver(binding.id,row.dispatch))return this.db.prepare("UPDATE mail SET state='revoked' WHERE seq=?").run(row.seq)
+      }else if(row.dispatch?.startsWith('approval-')){
         if(!this.work?.mayForward(binding.id,row.dispatch))return this.db.prepare("UPDATE mail SET state='revoked' WHERE seq=?").run(row.seq)
       }else if(row.dispatch&&!/^owner-[0-9a-f-]{36}$/.test(row.dispatch)){
         const policy=this.tasks.pushPolicy(row.dispatch)
@@ -346,7 +348,7 @@ export class Plugins {
     if(row.state==='queued'){
       try{
         if(!group){
-          const response=this.work?.answer(binding.id,row.session,message.text)||this.query(message.text)||await this.models.handle(core,row.session,message.text,row.run)
+          const response=await this.fleet?.chat(binding,row.session,message.text,row.run)||this.work?.answer(binding.id,row.session,message.text)||this.query(message.text)||await this.models.handle(core,row.session,message.text,row.run)
           if(response)return finish(response)
         }
         await prepareSession(core,row.session,false,true)
