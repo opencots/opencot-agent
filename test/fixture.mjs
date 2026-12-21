@@ -76,7 +76,10 @@ export async function sandbox(t, respond) {
     const stopped = await run(['stop']).catch(() => null)
     server.closeAllConnections()
     server.close()
-    if (stopped && dirname(resolve(root)) === resolve(tmpdir())) await rm(root, { recursive: true, force: true })
+    // On Windows, the daemon can briefly hold its cwd after closing IPC.
+    if (stopped && dirname(resolve(root)) === resolve(tmpdir())) {
+      await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
+    }
   })
   return { run, home, calls, blocked, release, init: ['init', '--base-url', url, '--model', 'test-model'] }
 }
