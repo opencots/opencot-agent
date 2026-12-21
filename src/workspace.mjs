@@ -6,7 +6,7 @@ export function checkSession(name) {
   if (!named(name)) throw Object.assign(new Error('会话名支持 1 至 64 个英文字母、数字、下划线或短横线，probe- 为保留前缀。'), {httpCode:400})
 }
 
-export async function conversations(core, action, name, busy) {
+export async function conversations(core, action, name, busy, target) {
   const workspaceId = 'agent'
   if (action === 'list') {
     const { sessions } = await core.call('session.list', { workspaceId, limit:100 })
@@ -16,7 +16,7 @@ export async function conversations(core, action, name, busy) {
   }
   if (action !== 'history') throw new Error('Unknown conversation action.')
   checkSession(name)
-  const sessionId = 'agent-' + name
+  const sessionId = target ?? 'agent-' + name
   let result
   try { result = await core.call('session.get', {workspaceId, sessionId}) }
   catch (e) {
@@ -24,7 +24,7 @@ export async function conversations(core, action, name, busy) {
     throw e
   }
   const {session, messages} = result
-  if (session.id !== sessionId || session.workspaceId !== workspaceId || session.parentSessionId || session.ownerTaskId) {
+  if (session.id !== sessionId || session.workspaceId !== workspaceId || (session.parentSessionId && (!target||target==='agent-'+name||!target.startsWith('agent-'+name+'-rot-'))) || session.ownerTaskId) {
     throw new Error('Conversation unavailable.')
   }
   const visible = messages.filter(m => ['user','assistant'].includes(m.role) && typeof m.text === 'string' && m.text.trim())

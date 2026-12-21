@@ -108,6 +108,7 @@ test('HTTPS: enforce device roles on the server, hide sensitive fields and inval
   const a=await login(viewer.credential), b=await login(operator.credential), c=await login(admin.credential)
   await post('conversation',{action:'list'},403,c)
   await post('notes',{action:'list'},403,c)
+  for(const route of ['plugin','plan','fact','thread'])await post(route,{action:'list'},403,c)
   await post('power',{action:'start'},200,c)
   const prompt='confidential-unique-message'
   const {data:{id}}=await post('task',{action:'add',options:{message:prompt,every:'1h'}},200,c)

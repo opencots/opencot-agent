@@ -297,3 +297,15 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 .wallet h3 { margin:20px 0 12px }
 .wallet th,.wallet td { padding:10px 8px }
 @media (max-width:800px){ .model-pair { grid-template-columns:minmax(0,1fr) } }
+.ext-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(335px,100%),1fr)); gap:16px; margin-top:16px }
+.ext-tabs, .ext-item .row { flex-wrap:wrap; gap:8px }
+.ext-tabs { margin:12px 0 18px }
+.ext-item { display:flex; flex-direction:column; gap:12px; min-width:0; margin:0 }
+.ext-item .panel-top { gap:12px; flex-wrap:wrap }
+.ext-item h2,.ext-copy,.ext-output { overflow-wrap:anywhere }
+.ext-copy { color:var(--text); line-height:1.7; font-size:14px; flex:1 }
+.ext-copy small { display:block; margin-top:8px; color:var(--muted) }
+.ext-output { border-radius:8px; padding:12px; max-height:280px; overflow:auto; background:var(--pale); white-space:pre-wrap }
+#ext-form { display:grid; gap:14px; margin-top:16px }
+#ext-form label { display:grid }
+#ext-form textarea { width:100%; resize:vertical }

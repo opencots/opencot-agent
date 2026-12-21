@@ -7,6 +7,7 @@ import { openChatModels, parseModelCommand } from './chat-models.mjs'
 import { conversations } from './workspace.mjs'
 import { lockHome, load, version } from './profile.mjs'
 import { listen, status } from './ipc.mjs'
+import { Plugins } from './plugins.mjs'
 import { openTelegram } from './telegram.mjs'
 import { openTasks } from './tasks.mjs'
 import { profileId } from './windows.mjs'
@@ -39,11 +40,12 @@ export async function serve(home, report, transport, host, system) {
   let state = 'starting', lastError, restarts = 0, failures = 0, since
   const busy = new Set()
   const identity=new Identity(home,!!host)
-  let chatModels
+  let chatModels, continuity, plugins
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
-    restarts, since, lastError, active: busy.size,
+    restarts, since, lastError, active: busy.size + Number(!!continuity?.active) + Number(!!plugins?.active),
+    plugins:plugins?.summary(), destinations:plugins?.destinations(),
     workspace: config.workspace, model: config.model, auth: config.auth,
     source:config.name, fallback:config.fallback, lastSelection:core?.lastSelection,
     telegram: telegram?.snapshot(),
@@ -97,6 +99,10 @@ export async function serve(home, report, transport, host, system) {
     try {
       await health?.close()
       await ops?.close()
+      const closing=plugins
+      plugins=undefined
+      continuity=undefined
+      await closing?.close()
       await telegram?.close()
       telegram = undefined
       await tasks?.close()
@@ -135,8 +141,21 @@ export async function serve(home, report, transport, host, system) {
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
     if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
+    if (['plugin','plan','fact','thread'].includes(method)) {
+      if(remote)throw Error('此操作仅限本机。')
+      mutations++
+      try{
+        if(method==='plugin')return await plugins.command(action,id,options)
+        if(method==='fact')return continuity.facts(action,id)
+        if(method==='plan')return continuity.plans(action,id,options?.steps)
+        if(!/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.test(session||'')||busy.has(session))throw Error('会话名无效或正在使用。')
+        busy.add(session)
+        try {return await continuity.manage(core,'agent-'+session,action,options)}
+        finally {busy.delete(session)}
+      }finally{ mutations-- }
+    }
     if (method === 'conversation') {
-      const result=await conversations(core, action, session, busy)
+      const result=await conversations(core, action, session, busy, continuity.thread('agent-'+session).target)
       if (!remote && action==='history') {
         await chatModels.refresh()
         result.chatModel=chatModels.view('agent-'+session)
@@ -168,11 +187,23 @@ export async function serve(home, report, transport, host, system) {
       const instance=core
       if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
       if (!remote && !session.startsWith('probe-')) {
+        const catalog=plugins?.query(prompt)
+        if(catalog)return {session,reply:catalog,control:'plugin'}
+        if(/^\/(compact|rotate)$/.test(prompt.trim())){
+          await continuity.manage(instance,thread,prompt.trim().slice(1))
+          return {session,reply:'已更新会话上下文。',control:'thread'}
+        }
+        const tool=await plugins?.toolPrompt(prompt)
+        if(tool)return {session,reply:tool,control:'tool'}
         const reply=await chatModels.handle(instance,thread,prompt)
         if (reply) return {session,reply,control:'model',chatModel:chatModels.view(thread)}
       }
       const selection=await chatModels.route(instance,thread)
-      return await chat(instance, session, prompt, 300_000, selection)
+      if(session.startsWith('probe-'))return await chat(instance,session,prompt,300_000,selection)
+      const cursor=remote?continuity.thread(thread):await continuity.manage(instance,thread,'auto')
+      const result=await chat(instance,session,prompt,300_000,selection,{target:cursor.target,context:continuity.context('local')})
+      if(!remote)continuity.record(thread,prompt,result.reply)
+      return result
     }
     finally { busy.delete(session) }
   }
@@ -182,12 +213,14 @@ export async function serve(home, report, transport, host, system) {
     const live = () => state === 'ready' && accepting ? core : null
     const current = () => ops?.copying ? null : live()
     tasks = await openTasks(home, config, current, () => telegram)
+    continuity=tasks.continuity
     if (config.telegram) {
       // Fail before contacting Telegram if an older P0 runtime is installed.
       const check = await core.call('telegram.inspect', {})
       if (check.authorized !== false) throw new Error('Telegram owner verification unavailable.')
       telegram = await openTelegram(home, config.telegram, token, current, transport, tasks, chatModels)
     }
+    plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)
     closeIpc = await listen(home, handle, host?.listening)
     if (host?.signal.aborted) return
     await report(snapshot())

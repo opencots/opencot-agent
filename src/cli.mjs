@@ -40,13 +40,17 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  service start|stop|restart|enable|disable|refresh',
   '    install starts at boot. disable switches to manual startup.',
   '    On install/refresh supply required model and bot credentials via environment.',
+  '  plugin refresh|search|list|install|configure|enable|disable|update|rollback|uninstall|probe|queue|retry|tool|inject|attachment ID [TEXT]',
+  '  plan add "step one" "step two" | plan list|show|resume|cancel [ID]',
+  '  fact list|private|shared|forget [ID]',
+  '  thread status|compact|rotate [--session NAME] | thread policy COMPACT_CHARS ROTATE_TURNS',
   '  telegram bind --owner ID [--bot ID] [--approval-ttl SECONDS]',
   '  telegram unbind           Revoke this binding while stopped',
   '  telegram queue            Show channel health and pending deliveries',
   '  telegram retry ID         Resend a failed or uncertain delivery',
   '  task add [PROMPT] [--name NAME] [--cron EXPR | --at ISO | --every 30m]',
   '       [--tz Asia/Shanghai] [--missed once|skip] [--notify off|always|changes]',
-  '       [--quiet 22:00-07:00] [--limit 20] [--watch FILE | --message TEXT]',
+  '       [--channel ID] [--quiet 22:00-07:00] [--limit 20] [--watch FILE | --message TEXT]',
   '  task list | task show|history|run|pause|resume|cancel ID',
   '  memory add|search|forget|restore TEXT_OR_ID [--telegram]',
   '  memory list|preview|maintain|history|archives [--telegram]',
@@ -60,7 +64,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   'Set OPENCOT_AGENT_API_KEY at start for --auth env. Never put a key in a URL.',
 ].join('\n')
 
-const taskFlags = ['name', 'cron', 'at', 'every', 'tz', 'missed', 'notify', 'quiet', 'limit', 'watch', 'message']
+const taskFlags = ['channel','name', 'cron', 'at', 'every', 'tz', 'missed', 'notify', 'quiet', 'limit', 'watch', 'message']
 const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir',
   'port', 'listen','cert','key','hostname','role','days','before','kind', ...taskFlags]
 const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm', 'remote', 'desktop', 'allow-workspace']
@@ -71,6 +75,7 @@ const allowed = {
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session'],
+  plugin: [], plan: [], fact: [], thread: ['session'],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
@@ -93,7 +98,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -153,6 +158,20 @@ async function main() {
     if ((await status(home)).state !== 'ready') throw new Error('Start the service first.')
     const result = await request(home, cmd, { action, text: rest.join(' '), options: values })
     return console.log(JSON.stringify(result, null, flags.json ? 0 : 2))
+  }
+  if(['plugin','plan','thread','fact'].includes(cmd)){
+    const [action,id,...tail]=args
+    let options={}
+    if(cmd==='plugin'){
+      if(action==='configure'){
+        if(process.stdin.isTTY)throw Error('请通过标准输入提供 JSON，避免密钥进入命令历史。')
+        try{options=JSON.parse(await input(32768))}catch{throw Error('请输入有效配置 JSON。')}
+      }else options={text:tail.join(' ')}
+    }
+    if(cmd==='plan'&&action==='add')options.steps=args.slice(1)
+    if(cmd==='thread'&&action==='policy')options={compact:Number(id),rotate:Number(tail[0])}
+    const result=await request(home,cmd,{action,id,session:flags.session||'main',options})
+    return console.log(JSON.stringify(result,null,flags.json?0:2))
   }
   if (cmd === 'telegram') {
     const [action, id] = args

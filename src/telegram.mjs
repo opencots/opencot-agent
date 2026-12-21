@@ -150,6 +150,8 @@ export async function openTelegram(home, binding, token, current, transport, tas
         box.run("UPDATE inbox SET state='done' WHERE binding=? AND id=?",row.id)
         return
       }
+      const catalog=tasks?.plugins?.query(incoming.message.text)
+      if(catalog)return box.finish(row,catalog)
       const response=await chatModels?.handle(core,row.session,incoming.message.text,row.run)
       if (response) return box.finish(row,response)
       let selected
@@ -157,7 +159,7 @@ export async function openTelegram(home, binding, token, current, transport, tas
       catch { return box.finish(row,'会话模型不可用，请重新选择模型或发送“恢复默认模型”。') }
       await prepareSession(core, row.session, true)
       const { model, providerId } = await selectModel(core,selected)
-      const injectedContext = await recall(core, source(row).message.text, true)
+      const injectedContext = [await recall(core, incoming.message.text, true),tasks?.continuity?.context('telegram:'+binding.id)].filter(Boolean).join('\n')||undefined
       const start = await core.call('telegram.start', { ...source(row), model, providerId, injectedContext })
       if (start.id !== row.run || start.sessionId !== row.session) throw new Error('Run mismatch.')
       box.db.prepare("UPDATE inbox SET state='running',started=? WHERE binding=? AND id=?")
@@ -171,6 +173,7 @@ export async function openTelegram(home, binding, token, current, transport, tas
         if (e.code === 'NO_TEXT') return '模型已结束本轮任务，没有返回文本。'
         throw e
       })
+      tasks?.continuity?.capture('telegram:'+binding.id,source(row).message.text)
       return box.finish(row, reply)
     }
     if (['cancelled', 'interrupted', 'failed'].includes(status)) {

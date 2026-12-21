@@ -14,6 +14,8 @@ export function evaluate(snapshot, { pingMs, freeBytes, backupFailed, updateFail
   if (scheduler?.error) reasons.push('scheduler-error')
   if (scheduler?.memory?.error) reasons.push('memory-error')
   if (scheduler?.next && scheduler.next < now - 120000) reasons.push('task-overdue')
+  if (snapshot.plugins?.some(x=>['offline','blocked'].includes(x.state))) reasons.push('plugin-offline')
+  if (snapshot.plugins?.some(x=>x.review)) reasons.push('deliveries-to-review')
   if (telegram) {
     if (!telegram.verified || Object.keys(telegram.errors).length) reasons.push('telegram-error')
     if (telegram.verified && now - (telegram.lastPoll ?? Date.parse(snapshot.since)) > 120000) reasons.push('telegram-stale')

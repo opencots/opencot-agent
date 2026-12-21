@@ -148,7 +148,7 @@ export async function answer(core, sessionId, runId) {
   return final || last
 }
 
-export async function prepareSession(core, sessionId, remote = false) {
+export async function prepareSession(core, sessionId, remote = false, noTools = false) {
   const { workspace } = core.config
   await core.call('session.create', { sessionId, workspaceId, projectPath: workspace, runtime: 'opencot' })
   await core.call('session.settings.update', {
@@ -159,8 +159,8 @@ export async function prepareSession(core, sessionId, remote = false) {
   for (const group of catalog.groups) {
     for (const tool of group.tools) {
       if (!tool.allowed) continue
-      if (remote && group.kind === 'native' && tool.name === 'create_file') continue
-      if (group.kind === 'native' && tool.capability === 'read' && workspaceTools.has(tool.name)) continue
+      if (!noTools && remote && group.kind === 'native' && tool.name === 'create_file') continue
+      if (!noTools && group.kind === 'native' && tool.capability === 'read' && workspaceTools.has(tool.name)) continue
       await core.call('tool.enablement.set', { sessionId, item: tool.name, enabled: false })
     }
   }
@@ -189,11 +189,12 @@ export async function selectModel(core,override) {
   return {model:selected.model,providerId}
 }
 
-export async function chat(core, session, prompt, timeoutMs = 300_000, override) {
-  const sessionId = 'agent-' + session
+export async function chat(core, session, prompt, timeoutMs = 300_000, override, options = {}) {
+  const sessionId = options.target ?? 'agent-' + session
   const { model, providerId } = await selectModel(core,override)
-  await prepareSession(core, sessionId)
-  const injectedContext = session.startsWith('probe-') ? undefined : await recall(core, prompt)
+  await prepareSession(core, sessionId, false, !!options.isolated)
+  const notes = session.startsWith('probe-') || options.isolated ? undefined : await recall(core, prompt)
+  const injectedContext = [notes, options.context].filter(Boolean).join('\n') || undefined
   const start = await core.call('run.start', { sessionId, model, prompt, metadata: { workspaceId, providerId, injectedContext } })
   const runId = start.id || start.runId
   if (!runId) throw new Error('Kernel did not return a run ID.')

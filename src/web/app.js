@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { extensions } from './extensions.js'
 import { createPanel } from './models.js'
 const $ = selector => document.querySelector(selector)
 const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
@@ -35,13 +36,14 @@ function icon(name, size = 18) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${icons[name]}"/></svg>`
 }
 icons.security=icons.shield
-const pages = { overview: '运行概览', conversation:'智能对话', notes:'长期记忆', tasks: '任务管理', health: '健康监控', maintenance: '备份与升级', models:'账号与模型', settings: '实例配置', security:'访问与审计' }
+icons.plugins='M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6'
+const pages = { overview: '运行概览', conversation:'智能对话', notes:'长期记忆', tasks: '任务管理', plugins:'插件与渠道', health: '健康监控', maintenance: '备份与升级', models:'账号与模型', settings: '实例配置', security:'访问与审计' }
 const labels = { valid:'有效', revoked:'已撤销', expired:'已过期', success:'成功', denied:'已拒绝', started:'待确认', ready: '运行中', stopped: '已停止', recovering: '恢复中', updating: '升级中', stopping: '停止中',
   healthy: '健康', degraded: '需关注', down: '不可用', active: '已启用', paused: '已暂停', finished: '已结束',
   queued: '排队中', running: '执行中', completed: '执行成功', failed: '失败', skipped: '已跳过', interrupted: '已中断',
   blocked: '配置已变更', cancelled: '已取消', cancelling: '取消中', sent: '已发送', pending: '待发送',
   uncertain: '待确认', off: '仅本地', sending: '发送中', unchanged: '无变化', superseded: '已替代', enqueued: '已入队' }
-const reasons = { 'kernel-unreachable':'内核无响应', 'kernel-slow':'心跳较慢', 'scheduler-error':'调度出错',
+const reasons = { 'plugin-offline':'插件连接或配置异常', 'kernel-unreachable':'内核无响应', 'kernel-slow':'心跳较慢', 'scheduler-error':'调度出错',
   'memory-error':'记忆维护出错', 'task-overdue':'任务逾期', 'telegram-error':'消息通道异常', 'telegram-stale':'消息轮询超时',
   'deliveries-to-review':'有消息待核对', 'queue-backlog':'消息积压', 'low-disk':'磁盘空间不足', 'disk-unavailable':'磁盘不可用',
   'backup-failed':'备份失败', 'update-failed':'升级检查或安装失败', 'history-write-failed':'历史记录写入失败', unreachable:'无法连接实例' }
@@ -94,7 +96,7 @@ const owner=()=>data.access.role==='owner'
 const viewer=()=>data.access.role==='viewer'
 let devices=[], audit=[], before, auditStack=[], selectedOutcome=''
 const dateTime=value=>value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '—'
-const visiblePage=key=>key==='models'?!remote&&owner():workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
+const visiblePage=key=>['plugins','models'].includes(key)?!remote&&owner():workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
 function signIn() {
   $('#main').innerHTML=`<div class="login"><section>
     <div class="login-brand"><span>${icon('shield',26)}</span> OpenCoT Agent</div>
@@ -476,7 +478,8 @@ function taskForm(t={}) {
     <div data-mode="at">${field('执行时间（浏览器本地）','at',local,'type="datetime-local" required')}</div>
     </div>
     <div class="pair">${field('计划时区','tz',t.zone||data.zone,'required')}
-    ${select('通知','notify',t.notify||'off',data.config.bound?{off:'仅本地',always:'每次推送到 Telegram',changes:'仅变化时推送'}:{off:'仅本地（未绑定 Telegram）'})}</div>
+    ${select('通知','notify',t.notify||'off',data.config.bound||(!remote&&data.config.destinations?.length)?{off:'仅本地',always:'每次推送',changes:'仅变化时推送'}:{off:'仅本地（未绑定渠道）'})}</div>
+    ${!remote&&data.config.destinations?.length?select('推送渠道','channel',t.destination||'',Object.fromEntries([...(data.config.bound?[['telegram','Telegram']]:[]),...data.config.destinations])):''}
     <details><summary>更多选项</summary>
       ${select('错过执行时间时','missed',t.missed||'once',{once:'补跑一次',skip:'跳过'})}
       <div class="pair">${field('免打扰时段','quiet',t.quiet,'placeholder="22:00-07:00"')}
@@ -512,6 +515,7 @@ function taskInput(form,d) {
   return {action:id?'edit':'add',id,revision,options,prompt}
 }
 
+const ext=extensions({api,esc,btn,heading,open,confirmAction,notify,render,thread:()=>thread,ready,offline,bound:()=>data.config?.bound,close:()=>dialogs.close()})
 const workspacePage = key=>['conversation','notes'].includes(key)
 let thread='main', noteDraft='', workspaceEpoch=0, sending=false
 const drafts=new Map()
@@ -571,7 +575,7 @@ async function loadWorkspace() {
       const messages=result.messages.map(m=>`<article class="${m.role==='user'?'mine':''}"><small>${m.role==='user'?'你':'智能体'} · ${stamp(m.at)}</small><p>${esc(m.text)}</p></article>`).join('')
       stream.innerHTML=(result.truncated?'<small>仅展示最近的消息</small>':'')+
         (messages||(notice?'':blank('conversation','在这里开始对话')))+
-        (notice?'<article class="model-notice"><small>会话模型</small><p>'+esc(notice)+'</p></article>':'')+
+        (notice?'<article class="model-notice"><small>'+esc(({model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p></article>':'')+
         (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')
       bottom()
     } else {
@@ -605,7 +609,7 @@ async function compose(value,fromPicker=false) {
     const result=await api('conversation',{action:'send',session:name,prompt:value})
     if (epoch===workspaceEpoch) {
       if (!fromPicker) drafts.delete(name)
-      if (result.control==='model') modelNotices.set(name,result.reply)
+      if (result.control) modelNotices.set(name,{kind:result.control,text:result.reply})
       else modelNotices.delete(name)
     }
   } catch(e) {
@@ -640,7 +644,7 @@ function render() {
     void loadWorkspace()
     return
   }
-  $('#main').innerHTML = ({overview,models:()=>modelPanel.page(data,service), tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
+  $('#main').innerHTML = ({overview,plugins:ext.page,models:()=>modelPanel.page(data,service), tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
   fitChart()
 }
 function fitChart() {
@@ -672,6 +676,7 @@ async function sync(force=false) {
     }
     if (prev && latest.access.actor!==prev.access.actor) { disconnected(); location.reload(); return }
     if (page==='models' && (force || prev?.instance.state!==latest.instance.state)) await modelPanel.load(latest.instance)
+    if (page==='plugins' && latest.instance.state==='ready' && prev?.instance.state==='ready' && !remote && !dialogs.open) await ext.load()
     if (page==='security' && force) await loadSecurity()
     if (page==='maintenance') policy=latest.instance.state==='ready'?await api('policies').catch(()=>null):null
     if (!session) return
@@ -730,6 +735,7 @@ document.addEventListener('submit', e=>{
   const form=e.target, d=Object.fromEntries(new FormData(form))
   if (form.id==='login') return loginRemote(form,d.credential.trim())
   run(async()=>{
+    if (form.id==='ext-form' && !remote && page==='plugins') return ext.submit(form,d)
     if (form.id==='pick') {
       if (!/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.test(d.name)) throw new Error('请输入有效会话名。probe- 为保留前缀。')
       thread=d.name
@@ -779,6 +785,7 @@ async function click(action,id,target) {
   target ||= ({seehealth:'health',seeTasks:'tasks',setup:'settings'})[action]
   if (target) {
     if (!visiblePage(target)) return
+    if (target==='plugins' && !remote && ready()) await ext.load()
     if (target==='security') { before=undefined; auditStack=[]; selectedOutcome='' }
     if (['models','maintenance','settings','security'].includes(target)) {
       page=target
@@ -787,6 +794,7 @@ async function click(action,id,target) {
     if (session) go(target)
     return
   }
+  if (action?.startsWith('x-') && !remote && page==='plugins') return ext.click(action,id)
   if (action?.startsWith('m-') && !remote && page==='models') return modelPanel.click(action,id,data)
   if (action==='grant') deviceForm()
   if (action==='copy') {

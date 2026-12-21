@@ -21,6 +21,7 @@ import { checkSession } from './workspace.mjs'
 import { Models } from './models.mjs'
 
 const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
+  ['/extensions.js', ['extensions.js', 'text/javascript']],
   ['/models.js', ['models.js', 'text/javascript']],
   ['/theme.css', ['theme.css', 'text/css']]])
 const token = () => randomBytes(32).toString('hex')
@@ -87,7 +88,7 @@ function taskPayload(body) {
     return { action, text: id }
   }
   const options = {}
-  allow(body.options, ['name', 'message', 'watch', 'every', 'cron', 'at', 'tz', 'missed', 'notify', 'quiet', 'limit'])
+  allow(body.options, ['channel','name', 'message', 'watch', 'every', 'cron', 'at', 'tz', 'missed', 'notify', 'quiet', 'limit'])
   for (const [key, value] of Object.entries(body.options)) {
     const clean = text(value, key === 'message' ? 3500 : key === 'watch' ? 500 : key === 'name' ? 70 : 128, true)
     options[key] = clean
@@ -110,7 +111,7 @@ async function overview(home) {
   return {
     version, platform: process.platform, zone: localZone(), home, defaultWorkspace: join(home, 'workspace'),
     config: config && { model: config.model, baseUrl: config.baseUrl, workspace: config.workspace, auth: config.auth,
-      source:config.name, fallback:config.fallback, bound: !!config.telegram, revision: revision(config) },
+      source:config.name, fallback:config.fallback, destinations:instance.destinations, bound: !!config.telegram, revision: revision(config) },
     instance: { state, version: runtime, pid, kernelPid, service: service?.name, since,lastSelection:instance.lastSelection,
       memory: scheduler?.memory && { clock: scheduler.memory.clock, zone: scheduler.memory.zone, next: scheduler.memory.nextLocal } },
     now, samples, tasks: tasks.tasks,
@@ -118,6 +119,12 @@ async function overview(home) {
 }
 
 async function action(home, route, body, initial, remote) {
+  if(['plugin','plan','fact','thread'].includes(route)){
+    requireInput(!remote,'仅本机主人可使用。',403)
+    allow(body,['action','id','options','session'])
+    const {action,id,options,session}=body
+    return request(home,route,{action,id,options,session})
+  }
   if (route==='conversation') {
     const {action,session}=body
     if (action==='list') {
@@ -141,6 +148,7 @@ async function action(home, route, body, initial, remote) {
     return body.action==='list'?{items:result.items.map(item=>({content:item.content}))}:{saved:true}
   }
   if (route === 'configure') return configure(home, body)
+  if(route==='task'&&remote&&body.options?.channel)requireInput(false,'仅限本机配置渠道。',403)
   if (route === 'task') return request(home, 'task', taskPayload(body))
   if (route === 'memory') {
     allow(body, ['clock', 'zone'])
@@ -322,7 +330,7 @@ export async function openConsole(home, port, flags = {}) {
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
       const read=['overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
-        'conversation.list','conversation.history','notes.list'].includes(op)
+        'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
       // or an unrelated task while waiting for a model response.
       const exclusive=!read && op!=='conversation.send'
@@ -330,7 +338,7 @@ export async function openConsole(home, port, flags = {}) {
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
-      const skipped=['overview','instance','policies'].includes(op)
+      const skipped=['overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
         if (exclusive) writing=true

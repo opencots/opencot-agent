@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT Agent contributors
 // Modified 2026-12-21 by OpenCoT Agent contributors for scoped memory recall.
+// Modified 2026-12-21 by OpenCoT Agent contributors for channel isolation.
 
 //! Only the local supervisor owns stdio. Its Bot API client supplies the
 //! platform envelope. Never accept an owner flag, session or run from a chat.
@@ -94,6 +95,79 @@ impl Binding {
 // Serialize the lookup and creation of a stable run. Even a lost response to
 // telegram.start can be retried without launching a second model turn.
 static START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+// The trusted supervisor supplies the binding on its private stdio pipe.
+// No channel receives that pipe. Only normalized, unprivileged fields cross
+// from an adapter, never its choice of owner, tool, session or run id.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChannelMessage {
+    message_id: String,
+    conversation_id: String,
+    conversation_kind: String,
+    sender_id: String,
+    text: String,
+    #[serde(default)]
+    topic: String,
+}
+
+fn component_id(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+}
+
+pub(super) async fn channel(runtime: &HostRuntime, method: &str, params: Value) -> Result<Value> {
+    let binding = &params["binding"];
+    let channel = binding["channel"].as_str().unwrap_or_default();
+    let id = binding["id"].as_str().unwrap_or_default();
+    let Ok(msg) = serde_json::from_value::<ChannelMessage>(params["message"].clone()) else {
+        return Ok(json!({"authorized":false}));
+    };
+    let allowed = match msg.conversation_kind.as_str() {
+        "dm" => msg.topic.is_empty(),
+        "group" => binding["groups"].as_array().is_some_and(|groups| {
+            groups.iter().any(|g| g.as_str() == Some(msg.conversation_id.as_str()))
+        }),
+        _ => false,
+    };
+    if !allowed
+        || !matches!(channel, "feishu" | "wechat" | "wecom" | "dingtalk" | "loopback")
+        || id.len() != 32
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        || binding["owner"].as_str() != Some(msg.sender_id.as_str())
+        || ![&msg.message_id, &msg.conversation_id, &msg.sender_id].iter().all(|s| component_id(s))
+        || (!msg.topic.is_empty() && !component_id(&msg.topic))
+        || msg.text.trim().is_empty()
+        || msg.text.len() > 24000
+    {
+        return Ok(json!({"authorized":false}));
+    }
+    let scope = json!([channel, id, msg.conversation_kind, msg.conversation_id, msg.topic]);
+    let session = format!("channel-{}", hex::encode(Sha256::digest(serde_json::to_vec(&scope)?)));
+    let identity = json!([session, msg.message_id]);
+    let run = RunId::new(format!("delivery-{}", hex::encode(Sha256::digest(serde_json::to_vec(&identity)?))));
+    if method == "channel.inspect" {
+        return Ok(json!({"authorized":true,"sessionId":session,"runId":run}));
+    }
+    let _guard = START.lock().await;
+    let existing = {
+        let state = runtime.state();
+        let state = state.lock().map_err(|_| anyhow!("host state unavailable"))?;
+        RunStore::get(&state.runtime, &run)?
+    };
+    if let Some(record) = existing {
+        ensure!(record.session_id.as_str() == session, "wrong channel session");
+        return Ok(serde_json::to_value(record)?);
+    }
+    let input = RunStart {
+        session_id: SessionId::new(session),
+        lane_id: None,
+        prompt: msg.text,
+        model: Some(params["model"].as_str().ok_or_else(|| anyhow!("missing model"))?.to_owned()),
+        metadata: Some(json!({"workspaceId":"agent","providerId":params["providerId"],
+            "injectedContext": if msg.conversation_kind == "dm" { params["injectedContext"].clone() } else { Value::Null }})),
+    };
+    Ok(serde_json::to_value(runtime.start_run_with_id(input, run).await?)?)
+}
 
 pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) -> Result<Value> {
     let binding: Binding = serde_json::from_str(&std::env::var("OPENCOT_TELEGRAM_BINDING")?)?;

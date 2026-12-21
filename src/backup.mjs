@@ -167,6 +167,11 @@ async function quarantine(home, draft, m) {
       "UPDATE occurrences SET notice='cancelled' WHERE notice='pending';" +
       "UPDATE occurrences SET state='interrupted',finished=unixepoch()*1000 WHERE state IN ('running','queued','cancelling')")
   })
+  if (m.files['tasks.sqlite']) await database(join(draft,'tasks.sqlite'),false,db=>{
+    const exists=name=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
+    if(exists('plans')) db.exec("UPDATE plans SET state='interrupted' WHERE state IN ('running','queued','cancelling')")
+    if(exists('facts')) db.exec("UPDATE facts SET state='review' WHERE state='shared'")
+  })
   if (m.files['telegram.sqlite']) await database(join(draft, 'telegram.sqlite'), false, db => {
     db.exec("UPDATE inbox SET state='done',code=NULL,expires=NULL WHERE state!='done';" +
       "UPDATE outbox SET state='cancelled' WHERE state!='sent'")

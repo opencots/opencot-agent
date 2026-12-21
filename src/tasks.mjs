@@ -3,6 +3,7 @@ import { realpath, open } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { answer, prepareSession, selectModel } from './core.mjs'
 import { routeId } from './profile.mjs'
+import { Continuity } from './continuity.mjs'
 import { Memories, recall } from './memory.mjs'
 import { advance, clock, duration, nextCron, quietAt, quietHours, timestamp } from './time.mjs'
 
@@ -83,6 +84,7 @@ export class Tasks {
       CREATE INDEX IF NOT EXISTS run_queue ON occurrences(state,seq);
       CREATE INDEX IF NOT EXISTS notifications ON occurrences(notice,seq);`)
     this.memory = new Memories(db, config, now)
+    this.continuity = new Continuity(this)
   }
 
   transaction(fn) {
@@ -94,7 +96,7 @@ export class Tasks {
   get(id) { return parse(this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id)) }
 
   valid(task) {
-    return task.profile === this.profile && (!task.binding || task.binding === this.binding)
+    return task.profile === this.profile && (!task.binding || task.binding === (task.channel?this.plugins?.binding(task.channel):this.binding))
   }
 
   latest(id) {
@@ -105,7 +107,7 @@ export class Tasks {
     if (!row) return null
     const { task: id, dispatch, due, trigger, state, started, finished, result, notice } = row
     const delivery = notice === 'enqueued' && this.valid(task)
-      ? this.channel()?.delivery(dispatch) || notice : notice
+      ? (task.channel?this.plugins:this.channel())?.delivery(dispatch) || notice : notice
     return { id, dispatch, runId: started ? 'scheduled-' + dispatch : null,
       scheduledAt: due, trigger, state, started, finished, result, delivery }
   }
@@ -118,7 +120,7 @@ export class Tasks {
     return { id: task.id, name: task.name, state: this.valid(task) ? state : 'blocked',
       schedule: task.cron || task.interval || 'once', zone: task.zone, next,
       nextLocal: next == null ? null : clock(task.zone).display(next), missed: task.missed,
-      notify: task.notify, destination: task.binding ? 'telegram' : 'local',
+      notify: task.notify, destination: task.channel || (task.binding ? 'telegram' : 'local'),
       last: detail ? info : info?.state, delivery: info?.delivery,
       ...(detail ? { prompt: task.prompt, message: task.message, watch: task.watch, remote: task.remote,
         revision: task.revision, every: task.interval, cron: task.cron,
@@ -143,7 +145,9 @@ export class Tasks {
     const prompt = text.trim()
     if (!missedModes.includes(missed) || !notifyModes.includes(notify)) throw new Error('Use --missed once|skip and --notify always|changes|off.')
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error('Daily limit must be 1–1000.')
-    if (notify !== 'off' && !this.binding) throw new Error('Bind Telegram before enabling notifications.')
+    const channel=!remote&&notify!=='off'&&options.channel!=='telegram'?options.channel:undefined
+    const binding=channel?this.plugins?.binding(channel):this.binding
+    if (notify!=='off' && (!binding||(channel&&!this.plugins?.destination(channel))))throw new Error(channel?'请先绑定渠道并完成一次主人私聊。':'Bind Telegram before enabling notifications.')
     if ([cron, at, every].filter(Boolean).length > 1) throw new Error('Choose one schedule.')
     if ((!prompt && !watch && !message) || (message && (prompt || watch)) ||
         prompt.length > 8000 || message?.length > 3500) throw new Error('Provide a prompt, --watch file, or --message text.')
@@ -152,7 +156,7 @@ export class Tasks {
     const name = (options.name || watch || message || prompt).replace(/\s+/g, ' ').slice(0, 70)
     const interval = every && duration(every)
     const spec = { name, cron, every: interval, interval: every, prompt, message, watch, zone, missed, notify, limit,
-      quiet, hours: quietHours(quiet), remote, binding: notify !== 'off' || remote ? this.binding : null,
+      quiet, hours: quietHours(quiet), remote, channel, binding: notify !== 'off' || remote ? binding : null,
       profile: this.profile, workspace: this.config.workspace }
     const due = cron ? await nextCron(this.current(), cron, zone, now)
       : at ? timestamp(at, now) : now + (interval || 0)
@@ -317,12 +321,12 @@ export class Tasks {
   }
 
   notify(now) {
-    const channel = this.channel()
-    if (!channel) return
     const pending = this.db.prepare("SELECT * FROM occurrences WHERE notice='pending' ORDER BY seq").all()
     for (const row of pending) {
       const task = this.get(row.task)
-      if (!this.valid(task) || task.binding !== this.binding || task.state === 'paused') continue
+      if (!this.valid(task) || task.state === 'paused') continue
+      const channel=task.channel?this.plugins:this.channel()
+      if(!channel)continue
       if (quietAt(task.hours, now, task.zone)) continue
       const local = clock(task.zone)
       const day = local.display(now).slice(0, 10)
@@ -330,11 +334,12 @@ export class Tasks {
       if (used >= task.limit) continue
       // The mailbox transaction deduplicates by dispatch. A crash before our
       // UPDATE leaves a retryable intent, not a second Telegram message.
-      channel.push(task.binding, row.dispatch, [
+      const pushed=channel.push(task.binding, row.dispatch, [
         '任务 ' + task.name + ' · ' + (statusText[row.state] || row.state),
         local.display(row.due) + ' ' + task.zone + ' · ' + task.id,
         row.result,
       ].join('\n'))
+      if(pushed===false)continue
       this.db.prepare("UPDATE occurrences SET notice='enqueued',sent_day=? WHERE seq=?").run(day, row.seq)
     }
   }
@@ -350,6 +355,7 @@ export class Tasks {
     const core = this.current()
     if (!core) return
     await this.memory.tick(core, now)
+    await this.continuity.tick(core,now)
     await this.claim(core, now)
     const rows = this.db.prepare('SELECT * FROM occurrences WHERE state IN ' + live +
       " ORDER BY CASE state WHEN 'cancelling' THEN 0 WHEN 'running' THEN 1 ELSE 2 END,seq").all()
