@@ -21,7 +21,7 @@ const allowed = {
     'task.run','task.pause','task.resume','task.add','task.edit','task.cancel'],
 }
 const operations = new Set([
-  ...['list','goal','files','preview','submit','write','draft','models','enqueue','show','resume','cancel','save','run','team','reflect','auto','pause','install','enable','disable','rollback','remove'].map(x=>'studio.'+x),
+  ...['list','goal','inbox','attention','snooze','dismiss','approve','share','lesson','files','preview','submit','write','draft','models','enqueue','show','resume','cancel','save','run','team','reflect','auto','pause','install','enable','disable','rollback','remove'].map(x=>'studio.'+x),
   ...['status','approve','deny','forward','cancel','run'].map(x=>'work.'+x),
   ...['pair','poll','bind','refresh','attachment','inject','search','list','install','update','configure','enable','disable','uninstall','probe','tool','rollback','queue','retry'].map(x=>'plugin.'+x),
   ...['list','private','shared','forget'].map(x=>'fact.'+x),

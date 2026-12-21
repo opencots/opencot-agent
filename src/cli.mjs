@@ -46,6 +46,8 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  studio goal "text goal" | studio goal (JSON stdin) | studio models',
   '  studio files [DIR] | studio preview (JSON stdin) | studio submit TICKET',
   '  studio write RUN_ID RELATIVE_PATH --confirm',
+  '  studio inbox | studio snooze|dismiss ID SOURCE REVISION',
+  '  studio approve|share RUN_ID TICKET --confirm | studio lesson RUN_ID TEXT',
   '  studio show|draft|cancel RUN_ID | studio resume RUN_ID [EXTRA_CALLS]',
   '  plan add "step one" "step two" | plan list|show|resume|cancel [ID]',
   '  chat --execute "goal"     One local execution turn with owner review',
@@ -170,7 +172,7 @@ async function main() {
   if(cmd==='studio'){
     const queued=args[0]==='enqueue'
     const [action,id,...tail]=queued?args.slice(1):args
-    if(flags.confirm&&action!=='write')throw Error('--confirm 只用于保存目标成果。')
+    if(flags.confirm&&!['write','approve','share'].includes(action))throw Error('此操作不支持 --confirm。')
     if((action==='goal'||action==='preview')&&!queued){
       if(action==='preview'&&id)throw Error('请通过标准输入提供目标和文件选择。')
       if(!id&&process.stdin.isTTY)throw Error('请提供目标，或通过标准输入传入 JSON。')
@@ -188,6 +190,12 @@ async function main() {
       if(!row)throw Error('未知技能。')
       const {name,description,version,steps,example}=row
       options={version,review:JSON.stringify({id,name,description,version,steps,example})}
+    }
+    if(action==='lesson')options={text:tail.join(' ')}
+    if(['snooze','dismiss'].includes(action))options={source:tail[0],revision:tail[1]}
+    if(['approve','share'].includes(action)){
+      if(tail.length!==1||!flags.confirm)throw Error('请先通过 studio show 核对工具、参数或回执，再提供对应的 ticket 和 --confirm。')
+      options={ticket:tail[0]}
     }
     if(action==='files')options={dir:id}
     if(action==='submit')options={ticket:id}

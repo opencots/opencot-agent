@@ -340,7 +340,7 @@ export async function openConsole(home, port, flags = {}) {
       if (remote) requireInput(permitted(role,op),'当前设备无权执行此操作。',403)
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
-      const read=['studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
+      const read=['studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
@@ -350,7 +350,7 @@ export async function openConsole(home, port, flags = {}) {
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
-      const skipped=['studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
+      const skipped=['studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
         if (exclusive) writing=true

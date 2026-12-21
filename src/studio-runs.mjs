@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {draftGoal,goalRequest,executeGoal,goalDetail,extendBudget,isGoalError} from './goals.mjs'
+import {suggestMemory,checkMemory,candidate} from './studio-focus.mjs'
+import {goalTools,toolDetail,decideTool} from './goal-tools.mjs'
 import {FileReviews,browse,saveAnswer} from './goal-files.mjs'
 import {randomUUID} from 'node:crypto'
 import {expand,skill} from './skill.mjs'
@@ -25,12 +27,14 @@ export class StudioRuns{
     this.db=studio.db
     this.reviews=new FileReviews(studio.tasks?.config.workspace)
     this.db.exec('CREATE TABLE IF NOT EXISTS studio_runs(id TEXT PRIMARY KEY,profile TEXT,kind TEXT,title TEXT,request TEXT,outputs TEXT,state TEXT,created INTEGER,updated INTEGER,reason TEXT);'+
+      'CREATE TABLE IF NOT EXISTS studio_todos(profile TEXT,todo TEXT,revision TEXT,run TEXT,PRIMARY KEY(profile,todo,revision));'+
       'CREATE INDEX IF NOT EXISTS studio_run_queue ON studio_runs(profile,state,updated)')
+    this.db.prepare("UPDATE studio_runs SET state='uncertain',reason=? WHERE profile=? AND state='tool_running'").run('工具执行期间实例重启，请检查实际情况，不会自动重试。',this.profile)
     // Never replay requests during startup. An in-flight call may have been billed.
     this.db.prepare("UPDATE studio_runs SET state='interrupted',reason=? WHERE profile=? AND state IN ('running','queued')").run(restart,this.profile)
     this.db.prepare("UPDATE studio_runs SET state='cancelled' WHERE profile=? AND state='cancelling'").run(this.profile)
   }
-  get active(){return !!this.current}
+  get active(){return !!this.current||!!this.toolJob}
   list(){
     return this.db.prepare("SELECT id,kind,title,state,created,updated,reason,json_array_length(outputs) AS total,"+
       "(SELECT count(*) FROM json_each(outputs) WHERE value IS NOT NULL) AS done FROM studio_runs WHERE profile=? "+
@@ -44,7 +48,7 @@ export class StudioRuns{
   }
   show(id){
     const record=this.read(id)
-    if(record.kind==='goal')return goalDetail(record,this.current?.id===id?this.current.pending:null)
+    if(record.kind==='goal')return {...goalDetail(record,this.current?.id===id?this.current.pending:null),tool:toolDetail(this.studio,record)}
     const {request,outputs,profile,...row}=record
     const names=row.kind==='team'?[...request.tasks.map(t=>t.role),'汇总']:request.spec.steps.map((_,i)=>'第 '+(i+1)+' 步')
     const parts=names.map((name,i)=>({
@@ -56,6 +60,7 @@ export class StudioRuns{
   check(kind,request){
     if(kind==='team')return
     if(kind==='goal'){
+      checkMemory(this.studio,request.memories)
       if(request.reference){
         const row=this.studio.row(request.reference.id)
         ensure(row?.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.reference),changed)
@@ -74,7 +79,7 @@ export class StudioRuns{
     ensure(n<16,'已有 16 个任务排队，请稍后提交。')
   }
   async goal(options,session,preview=false){
-    ensure(preview||(!options.files&&!options.materials&&!options.ticket),'请先预览工作区材料。')
+    ensure(preview||(!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools),'请先预览材料、记忆和工具选项。')
     const request=await goalRequest(this.studio.plugins.models,options,session)
     if(options.reference){
       const row=this.studio.row(options.reference)
@@ -82,13 +87,28 @@ export class StudioRuns{
       request.reference=skill(JSON.parse(row.manifest))
       if(options.referenceReview!=null)ensure(JSON.stringify(request.reference)===options.referenceReview,changed)
     }
+    if(options.todo)request.todo=this.studio.focus.todo(options.todo)
+    if(options.recall===true)request.memories=suggestMemory(this.studio,request.input)
+    if(options.tools===true){
+      request.tools=goalTools(this.studio,options.files?.length)
+      ensure(request.tools.length,'请先添加文件片段、启用浏览器或搜索插件，或配置预设命令。')
+    }
     if(preview)return this.reviews.preview(request,options.files)
     return this.queueGoal(request)
   }
   queueGoal(request){
     this.capacity()
     this.check('goal',request)
-    return this.insert('goal',request.input.replace(/\s+/g,' ').slice(0,70),request,1)
+    const add=()=>this.insert('goal',request.input.replace(/\s+/g,' ').slice(0,70),request,1)
+    if(!request.todo)return add()
+    this.db.exec('BEGIN IMMEDIATE')
+    try{
+      const todo=this.studio.focus.todo(request.todo)
+      const result=add()
+      this.db.prepare('INSERT OR REPLACE INTO studio_todos VALUES(?,?,?,?)').run(this.profile,todo.id,todo.revision,result.id)
+      this.db.exec('COMMIT')
+      return result
+    }catch(e){this.db.exec('ROLLBACK');throw e}
   }
   enqueue(id,options){
     this.capacity()
@@ -128,6 +148,11 @@ export class StudioRuns{
     if(action==='show')return this.show(id)
     if(action==='draft')return draftGoal(this.read(id))
     const row=this.read(id)
+    if(action==='approve'||action==='share')return decideTool(this,row,action,options)
+    if(action==='lesson'){
+      ensure(row.kind==='goal'&&row.state==='completed'&&row.request.passed===true&&row.request.lesson,'没有可保存的复核经验。')
+      return candidate(this.studio,'lesson',options.text,'目标复核 · '+id.slice(0,8))
+    }
     let state
     if(action==='resume'){
       ensure(row.state==='interrupted','仅可继续已中断的运行。')
@@ -136,7 +161,7 @@ export class StudioRuns{
       this.capacity()
       state='queued'
     }else{
-      ensure(action==='cancel'&&['queued','running','interrupted'].includes(row.state),'任务状态已变化，请刷新。')
+      ensure(action==='cancel'&&['queued','running','interrupted','approval','receipt'].includes(row.state),'任务状态已变化，请刷新。')
       state=row.state==='running'?'cancelling':'cancelled'
     }
     this.db.prepare('UPDATE studio_runs SET state=?,reason=NULL,updated=?,request=? WHERE id=?').run(state,Date.now(),JSON.stringify(row.request),id)
@@ -189,7 +214,8 @@ export class StudioRuns{
           .run(JSON.stringify(request),JSON.stringify(outputs),Date.now(),id)
         const ok=await executeGoal(this.studio,core,row,job,save,()=>this.check(kind,request))
         signal.throwIfAborted()
-        if(ok)finish('completed')
+        if(ok==='approval')finish('approval')
+        else if(ok)finish('completed')
         else finish('needs_review','修订后仍有未通过项，请查看复核意见。')
         return
       }
@@ -222,6 +248,7 @@ export class StudioRuns{
   async close(){
     this.closed=true
     this.current?.controller.abort()
-    await this.current?.finished
+    this.toolJob?.controller.abort()
+    await Promise.all([this.current?.finished,this.toolJob?.finished])
   }
 }

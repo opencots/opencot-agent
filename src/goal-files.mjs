@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {publicTools} from './goal-tools.mjs'
 import {randomUUID} from 'node:crypto'
 import {lstatSync,opendirSync} from 'node:fs'
 import {ensure,prepareFile,snapshot,workspacePath} from './work-files.mjs'
@@ -86,19 +87,19 @@ export class FileReviews{
   }
   preview(request,files){
     const now=Date.now(),ticket=randomUUID(),expires=now+300000
-    const materials=readMaterials(this.root,files)
+    const materials=(request.memories||request.tools)&&(!files||files.length===0)?[]:readMaterials(this.root,files)
     if(this.#entries.size>=16)this.#release(this.#entries.keys().next().value)
     const timer=setTimeout(()=>this.#release(ticket),300000).unref()
     this.#entries.set(ticket,{expires,timer,request:{...request,materials}})
     const models=[...new Set(Object.values(request.models).filter(Boolean).map(s=>s.name+' · '+s.model))]
-    return {ticket,expires,models,limit:request.limit,input:request.input,materials,reference:request.reference?.steps}
+    return {ticket,expires,models,memories:request.memories?.map(m=>m.note),tools:publicTools(request.tools),limit:request.limit,input:request.input,materials,reference:request.reference?.steps}
   }
   take(ticket){
     const pending=this.#release(ticket)
     ensure(pending&&pending.expires>Date.now(),'预览已过期或已提交，请重新核对。')
     const {request}=pending
     let current
-    try{current=readMaterials(this.root,request.materials)}catch{throw Error(stale)}
+    try{current=request.materials.length?readMaterials(this.root,request.materials):[]}catch{throw Error(stale)}
     ensure(current.every((m,i)=>m.sha256===request.materials[i].sha256),stale)
     return {...request,materials:current}
   }

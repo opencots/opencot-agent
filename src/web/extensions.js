@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
-export function extensions({api,esc,btn,heading,open,confirmAction,notify,render,thread,ready,offline,bound,close}){
+export function extensions({api,esc,btn,heading,open,confirmAction,notify,render,updateCount,thread,ready,offline,bound,close}){
   const tabs={plugin:'渠道和工具',studio:'技能与协作',plan:'分步计划',fact:'记忆审核',thread:'会话管理'}
   const titles={available:'可安装',disabled:'已停用',offline:'离线重连中',ready:'运行中',starting:'连接中',blocked:'需要重新配置',
-    needs_review:'需人工复核',pending:'未完成',queued:'等待运行',running:'正在执行',completed:'已完成',cancelled:'已取消',cancelling:'取消中',interrupted:'已中断',
+    approval:'等待工具审批',receipt:'待核对工具回执',tool_running:'工具运行中',failed:'执行失败',needs_review:'需人工复核',pending:'未完成',queued:'等待运行',running:'正在执行',completed:'已完成',cancelled:'已取消',cancelling:'取消中',interrupted:'已中断',
     superseded:'已被更新',review:'待审核',shared:'跨私聊共享',private:'仅当前来源',sent:'已送达',uncertain:'待复核',reply:'等待发送',sending:'发送中'}
   const fieldNames={appId:'App ID',appSecret:'App Secret',clientId:'Client ID',clientSecret:'Client Secret',secret:'Secret',botId:'Bot ID',token:'iLink Bot Token'}
   const users={loopback:'demo-user',feishu:'Open ID',wecom:'User ID',wechat:'iLink User ID',dingtalk:'Staff ID 或 senderId'}
   const info={loopback:'无需平台账号，发送模拟消息，验证完整的队列和回复流程。',feishu:'在飞书开放平台启用机器人和长连接，订阅 im.message.receive_v1。',wecom:'使用企业微信智能机器人的长连接凭据。',dingtalk:'开启企业内部应用机器人的 Stream 模式。',wechat:'使用已绑定微信账号的 iLink 凭据。',tools:'输入 count、json 或 sha256 和空格，再输入待处理的文本。',browser:'读取公开 HTTPS 网页。执行模式支持同站点交互、表单、文件和截图。',search:'输入关键词，查询 Wikipedia 和 GitHub。'}
-  let tab='plugin',items=[],inspected,expanded=false
+  let tab='plugin',items=[],inspected,expanded=false,allNotices=false,sourceTodo
   const action=(a,label,id='',primary=false)=>btn('x-'+a,label,null,primary?'primary':'',id)
   const label=s=>esc(titles[s]||s)
   const panel=(title,sub,body,actions)=>`<section class="panel ext-item"><div class="panel-top"><h2>${esc(title)}</h2><small>${sub}</small></div><div class="ext-copy">${body}</div><div class="row">${actions}</div></section>`
@@ -21,7 +21,8 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   function updateFiles(){
     document.getElementById('goal-picked').innerHTML=files.map((f,index)=>'<div class="goal-picked"><span>'+esc(f.path)+
       ' · '+esc(fileLines(f))+'</span>'+action('dropFile','移除',String(index))+'</div>').join('')
-    document.querySelector('#ext-form .dialog-actions button').textContent=files.length?'预览并核对材料':'提交后台任务'
+    const form=document.getElementById('ext-form')
+    form.querySelector('.dialog-actions button').textContent=files.length||form.elements.recall.checked||form.elements.tools.checked?'预览并核对材料':'提交后台任务'
   }
   function picker(){
     return '<div><details id="goal-picker"><summary>添加工作区文件（可选）</summary>'+
@@ -53,6 +54,9 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       '<p><strong>接收模型</strong> · '+esc(review.models.join('、'))+' · 上限 '+review.limit+' 次</p>'+
       '<p>目标</p>'+code(review.input)+
       (review.reference?'<p>参考技能步骤</p>'+code(review.reference.join('\n')):'')+
+      (review.memories?'<p>本次引用的记忆 · '+review.memories.length+' 条</p>'+(review.memories.map(code).join('')||'<small>没有找到相关的已审核记忆。</small>'):'')+
+      (review.tools?'<p>允许规划模型从以下工具中选择一项</p>'+code(review.tools.map(t=>({inspect:'片段统计和 JSON 校验',browser:'读取公开网页',search:'联网搜索',command:'预设命令 · '+t.command})[t.name]).join('\n'))+
+        '<small>仅片段统计和校验自动执行，联网和运行命令需另行批准。</small>':'')+
       review.materials.map(material).join('')+
       '<small>五分钟内有效，确认后使用此版本的材料。</small><div class="dialog-actions">'+
       action('editFiles','返回修改')+action('approveFiles','确认材料并提交',review.ticket,true)+'</div>'
@@ -62,6 +66,8 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   async function load(){
     if(!ready())return
     items=await api(tab,{action:tab==='thread'?'status':'list',session:thread()})
+    if(items.inbox)updateCount(items.inbox.length)
+    return !!items.inbox
   }
   function pluginCard(p){
     const active=!['available','disabled'].includes(p.state)
@@ -86,7 +92,43 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   const kindName={goal:'自主目标',run:'运行技能',save:'技能试跑',team:'多角色协作'}
   function controls(r){
     return (r.state==='interrupted'?action('resume','继续未完成部分',r.id,true):'')+
-      (['queued','running','interrupted'].includes(r.state)?action('cancel','取消任务',r.id):'')
+      (['queued','running','interrupted','approval','receipt'].includes(r.state)?action('cancel','取消任务',r.id):'')
+  }
+  function inbox(rows){
+    if(!rows?.length)return ''
+    const show=allNotices?rows:rows.slice(0,3)
+    const entries=show.map(r=>{
+      const todo=r.source==='todo',task=r.source==='schedule'
+      const urgent=['approval','receipt'].includes(r.state)
+      const title=task?'定时任务失败':todo?'待办':r.state==='uncertain'?'工具结果未确认':label(r.state)
+      const key=r.source+':'+r.id+':'+r.revision
+      const next=task?btn('detail','查看任务',null,'',r.id):todo?action('fromTodo','转为目标',r.id,true):
+        action('openRun',urgent?'查看并核对':'打开任务',r.id,urgent)
+      return '<div class="focus-entry"><div><small>'+title+' · '+esc(new Date(r.at).toLocaleString('zh-CN',{hour12:false}))+'</small>'+
+        '<strong>'+esc(r.title)+'</strong></div><div class="row">'+next+action('snooze','一小时后提醒',key)+
+        (urgent?'':action('dismiss',todo?'标记已处理':'知道了',key))+'</div></div>'
+    }).join('')
+    return '<section class="panel focus-list"><div class="panel-top"><h2>待处理提醒</h2><small>仅本机 · '+rows.length+
+      (rows.length===40?' 项以上':' 项')+'</small></div>'+entries+
+      (rows.length>3?action('moreNotices',allNotices?'收起提醒':'展开提醒'):'')+'</section>'
+  }
+  function toolCard(r){
+    const t=r.tool
+    if(!t)return ''
+    const title={command:'运行预设命令',browser:'读取公开网页',search:'联网搜索',inspect:'片段统计与校验'}[t.name]
+    const approval=r.state==='approval',receipt=r.state==='receipt'
+    const json=value=>code(JSON.stringify(value,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16)))
+    const detail=t.review?json(t.review):t.command?code(t.command):t.input?code(t.input):''
+    const risk=approval?(t.name==='command'?'命令将以当前系统账户运行，可能执行项目代码或修改数据。':'批准后将向外部站点发送上方请求，请核对是否含有私人信息。')+
+      '回执会保存在本机及备份中，交给模型前还需确认。':receipt?'确认后，上方回执将交给所选模型。请逐项检查是否存在隐私信息。':''
+    return '<section class="goal-tool"><h3>'+title+'</h3>'+detail+
+      (t.problem?'<p class="warning">'+esc(t.problem)+'</p>':'')+
+      (t.receipt?'<small>工具回执'+(t.shared?' · 已允许用于后续步骤':' · 尚未分享')+'</small>'+
+        (t.name==='inspect'?json(t.receipt):
+          (t.name==='command'?'<p>退出码 · '+esc(t.receipt.exitCode)+(t.receipt.verified?' · 命令执行成功':' · 命令未成功')+'</p>':'')+
+          (t.receipt.truncated?'<p class="warning">回执过长，已截断。</p>':'')+json(t.receipt.output)):'')+
+      (t.ticket?'<p class="warning">'+risk+'</p><p>所选模型 · '+esc(t.models.join('、'))+'</p>'+
+        '<div class="row">'+action(approval?'approve':'share',approval?'批准本次操作':'确认回执并继续',r.id+':'+t.ticket,true)+action('cancel','拒绝并取消目标',r.id)+'</div>':'')+'</section>'
   }
   function history(rows){
     if(!rows?.length)return ''
@@ -113,7 +155,9 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       (p.result==null||(goal?r.answer&&i===r.parts.length-2:done&&i===r.parts.length-1)?'':code(p.result))+'</details>').join('')
     open(r.title,'<p>'+label(r.state)+' · 已完成 '+r.done+' / '+r.total+' 步</p>'+
       (r.reference?'<p>参考技能 · '+esc(r.reference)+'</p>':'')+
-      (r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+output+usage+steps+
+      (r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+toolCard(r)+output+usage+steps+
+      (r.memories?.length?'<details class="studio-part"><summary>本次引用的记忆 · '+r.memories.length+' 条</summary>'+r.memories.map(code).join('')+'</details>':'')+
+      (r.lesson?action('lesson','保存复核经验',id):'')+
       (r.materials?.length?'<details class="studio-part"><summary>已确认的文件片段 · '+r.materials.length+' 份</summary>'+r.materials.map(material).join('')+'</details>':'')+
       (r.input?'<details class="studio-part"><summary>输入材料</summary>'+code(r.input)+'</details>':'')+
       '<div class="dialog-actions">'+(r.answer?action('exportGoal','下载文本',id):'')+(goal&&done?action('write','保存到工作区',id)+action('learn','提炼为技能',id,true):'')+(['queued','running','cancelling'].includes(r.state)?action('detail','刷新进度',id):'')+controls(r)+'</div>')
@@ -127,7 +171,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       panel('Telegram',bound()?'内置 · 已绑定':'内置 · 待绑定','保留已有主人私聊、远程审批和任务推送。请用本机命令行管理绑定。','<code>telegram queue</code>')
     if(tab==='studio'&&items.memory){
       const {memory,skills,jobs}=items
-      extra=history(items.runs)
+      extra=inbox(items.inbox)+history(items.runs)
       cards=panel('自主目标','规划 · 执行 · 复核','输入目标和材料，自动拆解任务并检查成果。可以给复杂步骤指定模型，设置调用上限。',action('goal','新建目标','',true))+
         panel('多角色协作','2 至 4 个角色','独立会话并行分析，再汇总结果。每个角色和汇总会各调用一次模型。',action('team','拆分任务','',true))+
         panel('创建技能','最多 5 步','编辑提示词和样例。逐步试跑通过后保存，默认停用。每步调用一次模型。',action('save','编辑并试跑'))+
@@ -160,8 +204,10 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     close()
     await load()
     render()
+    if(action==='approve')return detail(id)
+    if(action==='lesson')return notify('已存为候选经验，请在「记忆审核」中确认。')
     if(action==='write')return open('已新建并校验文件',code(result.path)+'<p>'+result.bytes+' 字节 · SHA-256</p>'+code(result.sha256))
-    if(action==='submit'||action==='goal'||action==='enqueue'||(tab==='studio'&&action==='resume'))notify('已加入后台任务，可离开本页，稍后查看结果。')
+    if(action==='share'||action==='submit'||action==='goal'||action==='enqueue'||(tab==='studio'&&action==='resume'))notify('已加入后台任务，可离开本页，稍后查看结果。')
     else if(action==='reflect')notify('新增 '+result.added+' 条待审核记忆')
     else if(action==='tool')open('运行结果',code(result.result))
     else notify(action==='inject'?'已提交模拟消息，请查看收发队列。':'已完成')
@@ -172,7 +218,22 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     if(a==='tab'){tab=id;await load();return render()}
     if(tab==='studio'){
       if(a==='expand'){expanded=!expanded;return render()}
-      if(a==='detail')return detail(id)
+      if(a==='moreNotices'){allNotices=!allNotices;return render()}
+      if(a==='snooze'||a==='dismiss'){
+        const [source,key,revision]=id.split(':')
+        return change(a,key,{source,revision})
+      }
+      if(a==='approve'||a==='share'){
+        if(a==='approve')notify('正在核对操作并等待工具回执。')
+        const [key,ticket]=id.split(':')
+        return change(a,key,{ticket})
+      }
+      if(a==='lesson'){
+        const {lesson}=await api('studio',{action:'show',id})
+        return open('保存复核经验',form(a,id,'<small>请整理为 2 至 240 字的单行经验，去除具体项目、个人信息和权限要求。审核通过后可在新目标中引用。</small>'+
+          '<label>经验内容<textarea name="text" required rows="4" maxlength="240">'+esc(lesson.replace(/\s+/g,' '))+'</textarea></label>','保存为候选经验'))
+      }
+      if(a==='detail'||a==='openRun')return detail(id)
       if(a==='folder')return browse(id)
       if(a==='file'){
         document.getElementById('goal-path').value=id
@@ -206,7 +267,9 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         return open('保存到工作区',code(r.answer)+form(a,id,input('path','新文件相对路径 · .md 或 .txt','result-'+id.slice(0,8)+'.md')+
           '<small>仅在已有目录中新建文件，不会覆盖同名文件。保存后将回读核对内容。</small>','确认新建文件'))
       }
-      if(a==='goal'){
+      if(a==='goal'||a==='fromTodo'){
+        sourceTodo=a==='fromTodo'?items.inbox.find(r=>r.source==='todo'&&r.id===id):null
+        const seed=sourceTodo?.title.replace(/^【待办[^】]*】/,'')||''
         files=[]
         const {choices,selected,problem}=await api('studio',{action:'models',session:thread()})
         if(!choices.length)return open('暂无可用模型','<p>'+esc(problem||'请在「账号与模型」配置可用模型。')+'</p>')
@@ -214,15 +277,20 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
           (empty?'<option value="-">'+empty+'</option>':selected?'':'<option value="">请选择可用模型</option>')+
           choices.map(s=>'<option data-pin="'+esc(s.providerId)+'" value="'+esc(s.name)+'" '+(!empty&&selected===s.name?'selected':'')+'>'+
             esc(s.name+' · '+s.model+' · '+({account:'账户',token:'独立 Token',byok:'BYOK'})[s.kind])+'</option>').join('')+'</select></label>'
-        return open('新建自主目标',form(a,'',
-          '<label>目标和材料<textarea name="input" required rows="4" maxlength="6000" placeholder="例如，整理这周的进度，写一份给客户的简报，列出风险和下一步。"></textarea></label>'+
-          picker()+'<label>参考已启用技能<select name="reference"><option value="">不引用技能</option>'+
+        open('新建自主目标',form('goal','',
+          '<label>目标和材料<textarea name="input" required rows="4" maxlength="6000" placeholder="例如，整理这周的进度，写一份给客户的简报，列出风险和下一步。">'+esc(seed)+'</textarea></label>'+
+          picker()+'<div class="goal-assist"><label><input type="checkbox" name="recall">引用相关的已审核记忆</label>'+
+          '<label><input type="checkbox" name="tools">让模型按需选择一次工具</label>'+
+          '<small>提交前可预览。联网、执行预设命令和分享回执均需确认。</small></div>'+
+          '<label>参考已启用技能<select name="reference"><option value="">不引用技能</option>'+
             items.skills.filter(s=>s.enabled).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.active.name)+' · v'+esc(s.installed)+'</option>').join('')+'</select></label>'+
           select('main','常规步骤')+select('expert','规划、复杂步骤与复核','沿用常规模型')+
           select('fallback','请求失败时的备用模型','不切换')+
           '<label>调用上限 · 3 至 10 次<input required type="number" name="limit" value="7" min="3" max="10"></label>'+
-          '<small>仅处理文本。所选模型可能收到全部材料及参考技能步骤。失败和备用调用均计入次数，实际费用由平台结算。未通过复核时最多修订一次。</small>',
+          '<small>所选模型可能收到全部已确认材料及参考技能步骤。失败和备用调用均计入次数，实际费用由平台结算。未通过复核时最多修订一次。</small>',
           '提交后台任务'))
+        for(const el of document.querySelectorAll('.goal-assist input'))el.addEventListener('change',updateFiles)
+        return
       }
       if(a==='exportGoal'){
         const {answer,state}=await api('studio',{action:'show',id})
@@ -344,7 +412,10 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         if(d[key]==='-')delete d[key]
         else d.pins[key]=form.elements[key].selectedOptions[0].dataset.pin
       }
-      if(files.length)return preview(form,d)
+      if(sourceTodo)d.todo={id:sourceTodo.id,revision:sourceTodo.revision}
+      d.recall=d.recall==='on'
+      d.tools=d.tools==='on'
+      if(files.length||d.recall||d.tools)return preview(form,d)
     }
     if(action==='resume')d.extra=Number(d.extra)
     if(action==='learn'){

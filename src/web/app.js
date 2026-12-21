@@ -233,7 +233,7 @@ async function api(path, body = {}, bearer = session) {
   if (!response.ok) throw new Error(result.error)
   return result
 }
-let toastTimer
+let toastTimer,attention=0
 function notify(text, bad = false) {
   $('#toast').textContent = text
   $('#toast').className = bad ? 'bad' : ''
@@ -248,12 +248,18 @@ function navigation() {
     `<button data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key,19)}${title}${key==='tasks' ? '<span id="nav-total"></span>' : ''}</button>`).join('')
   $('#footer').innerHTML = `<div class="foot-info">${icon('shield')}<div>${remote?'远程 · '+roleLabels[data.access.role]:'仅本机访问'}<small>控制台 v${esc(data.version)}</small></div>${tool('logout','退出控制台','logout')}</div>`
   $('#bar').innerHTML = `<div class="row trail">${tool('menu','打开菜单','menu')}${icon('terminal',17)} ${remote?'远程实例':'本机实例'} ${icon('right',14)} <strong>${pages[page]}</strong></div>
-    <div class="row sync"><span id="updated"></span>${tool('refresh','刷新数据','refresh')}<i></i>${tool('help','使用帮助','help')}</div>`
+    <div class="row sync"><button type="button" class="focus-button" data-do="see-goals" id="focus-button" hidden aria-live="polite">${icon('bell',16)}<span></span></button><span id="updated"></span>${tool('refresh','刷新数据','refresh')}<i></i>${tool('help','使用帮助','help')}</div>`
   document.title = pages[page] + ' · OpenCoT Agent'
   bar()
 }
 function bar() {
   if (!$('#updated')) return
+  const bell=$('#focus-button')
+  bell.hidden=!ready()||remote||!owner()||!attention
+  const count=attention>=40?'40+':String(attention)
+  bell.title='查看待处理提醒'
+  bell.setAttribute('aria-label','查看待处理提醒，共 '+count+' 项')
+  if(bell.lastElementChild.textContent!==count)bell.lastElementChild.textContent=count
   $('#updated').textContent = '更新于 ' + stamp(lastSync,'time')
   $('#nav-total').textContent = ready() ? data.tasks.filter(t=>['active','running','queued','paused'].includes(t.state)).length : ''
 }
@@ -517,7 +523,7 @@ function taskInput(form,d) {
   return {action:id?'edit':'add',id,revision,options,prompt}
 }
 
-const ext=extensions({api,esc,btn,heading,open,confirmAction,notify,render,thread:()=>thread,ready,offline,bound:()=>data.config?.bound,close:()=>dialogs.close()})
+const ext=extensions({api,esc,btn,heading,open,confirmAction,notify,render,updateCount:n=>{attention=n;bar()},thread:()=>thread,ready,offline,bound:()=>data.config?.bound,close:()=>dialogs.close()})
 const workspacePage = key=>['conversation','notes'].includes(key)
 let thread='main', noteDraft='', workspaceEpoch=0, sending=false
 const drafts=new Map()
@@ -686,7 +692,13 @@ async function sync(force=false) {
     }
     if (prev && latest.access.actor!==prev.access.actor) { disconnected(); location.reload(); return }
     if (page==='models' && (force || prev?.instance.state!==latest.instance.state)) await modelPanel.load(latest.instance)
-    if (page==='plugins' && latest.instance.state==='ready' && prev?.instance.state==='ready' && !remote && !dialogs.open) await ext.load()
+    let updatedInbox=false
+    if (page==='plugins' && latest.instance.state==='ready' && prev?.instance.state==='ready' && !remote && !dialogs.open) updatedInbox=await ext.load()
+    if(remote||latest.access.role!=='owner'||latest.instance.state!=='ready'||latest.instance.service)attention=0
+    else if(!updatedInbox){
+      const focus=await api('studio',{action:'attention'}).catch(()=>null)
+      attention=focus?.count||0
+    }
     if (page==='security' && force) await loadSecurity()
     if (page==='maintenance') policy=latest.instance.state==='ready'?await api('policies').catch(()=>null):null
     if (!session) return

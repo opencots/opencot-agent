@@ -6,6 +6,7 @@ import {chat} from './core.mjs'
 import {recipes} from './plugin-index.mjs'
 import {skill,expand} from './skill.mjs'
 import {ensure} from './work-files.mjs'
+import {Focus,candidate} from './studio-focus.mjs'
 import {improveMemory} from './reflection.mjs'
 
 const text=(v,n)=>typeof v==='string'&&v.trim()&&v.length<=n
@@ -35,6 +36,7 @@ export class Studio{
     this.catalog=skillCatalog(recipes)
     this.jobs=0
     this.runs=new StudioRuns(this)
+    this.focus=new Focus(this)
   }
   sync(rows){
     const incoming=skillCatalog(rows)
@@ -146,6 +148,15 @@ export class Studio{
     return this.plugins.prepareExtension(action,args)
   }
   async goalPrompt(prompt,session){
+    const todo=/^(?:\/todo(?:\s+|$)|(?:记个待办|添加待办)[：:]\s*)([\s\S]*)$/iu.exec(prompt.trim())
+    if(todo){
+      if(!todo[1]||todo[1]==='list'){
+        const list=this.focus.list().filter(row=>row.source==='todo')
+        return list.map(r=>r.title).join('\n')||'当前没有待提醒的事项。发送 /todo 加上内容即可记录。'
+      }
+      candidate(this,'todo',todo[1],session)
+      return '已加入本机待办。可以在「技能与协作」转成目标、稍后提醒或标记已处理。'
+    }
     const match=/^(?:\/goal(?:\s+|$)|自主完成[：:]\s*)([\s\S]*)$/iu.exec(prompt.trim())
     if(!match)return
     const input=match[1].trim()
@@ -159,7 +170,7 @@ export class Studio{
     if(/^show(?:\s|$)/i.test(input))return '请输入 /goal show 和完整运行编号。'
     if(!input||input==='list'){
       const rows=this.runs.list().filter(r=>r.kind==='goal').slice(0,6)
-      const labels={running:'执行中',queued:'排队中',completed:'复核通过',needs_review:'需人工复核',cancelled:'已取消',cancelling:'正在取消',interrupted:'已中断'}
+      const labels={running:'执行中',queued:'排队中',completed:'复核通过',needs_review:'需人工复核',approval:'等待批准',tool_running:'工具执行中',receipt:'待核对回执',uncertain:'请核对工具执行情况',cancelled:'已取消',cancelling:'正在取消',interrupted:'已中断'}
       return rows.map(r=>r.title+' · '+r.done+'/'+r.total+' · '+(labels[r.state]||r.state)+'\n/goal show '+r.id).join('\n')||
         '发送 /goal 加上目标和材料，即可后台处理文本。每项目标最多调用当前会话模型 7 次。'
     }
@@ -167,10 +178,13 @@ export class Studio{
     return '已提交后台文本任务，最多调用当前会话模型 7 次。在「插件与渠道 → 技能与协作」查看或取消。\n/goal show '+result.id
   }
   async command(core,action,id,options={},session){
+    if(action==='inbox')return this.focus.list()
+    if(action==='attention')return {count:this.focus.list().length}
+    if(action==='dismiss'||action==='snooze')return this.focus.mark(action,id,options)
     if(action==='models')return goalModels(this.plugins.models,session)
     if(action==='goal'||action==='preview')return this.runs.goal(options,session,action==='preview')
-    if(['files','submit','write','enqueue','resume','cancel','show','draft'].includes(action))return this.runs.command(action,id,options)
-    if(action==='list')return {skills:this.list(),runs:this.runs.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}
+    if(['files','submit','write','approve','share','lesson','enqueue','resume','cancel','show','draft'].includes(action))return this.runs.command(action,id,options)
+    if(action==='list')return {skills:this.list(),inbox:this.focus.list(),runs:this.runs.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}
     if(['auto','pause','reflect'].includes(action))return this.reflect(core,action)
     if(action==='team'){
       const {results,partial}=await this.team(core,options.tasks)
