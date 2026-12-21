@@ -250,10 +250,12 @@ export async function serve(home, report, transport, host, system) {
     }
     plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)
     plugins.studio=new Studio(tasks,plugins)
+    if(!host)tasks.goalNotices=plugins.studio.notices
     if(!host)tasks.tickStudio=()=>{
       const liveCore=current()
       if(!plugins||!liveCore)return
       const studio=plugins.studio
+      studio.notices.tick()
       studio.runs.tick(liveCore)?.catch(()=>{tasks.error='后台任务无法保存，请检查数据目录。'})
       if(!busy.size&&!studio.runs.active)studio.idle(liveCore)
     }

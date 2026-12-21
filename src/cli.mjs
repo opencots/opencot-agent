@@ -46,7 +46,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  studio goal "text goal" | studio goal (JSON stdin) | studio models',
   '  studio files [DIR] | studio preview (JSON stdin) | studio submit TICKET',
   '  studio write RUN_ID RELATIVE_PATH --confirm',
-  '  studio inbox | studio snooze|dismiss ID SOURCE REVISION',
+  '  studio inbox | studio snooze|dismiss ID SOURCE REVISION | studio mute RUN_ID',
   '  studio approve|share RUN_ID TICKET --confirm | studio lesson RUN_ID TEXT',
   '  studio show|draft|cancel RUN_ID | studio resume RUN_ID [EXTRA_CALLS]',
   '  plan add "step one" "step two" | plan list|show|resume|cancel [ID]',

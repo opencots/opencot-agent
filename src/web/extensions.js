@@ -22,7 +22,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     document.getElementById('goal-picked').innerHTML=files.map((f,index)=>'<div class="goal-picked"><span>'+esc(f.path)+
       ' · '+esc(fileLines(f))+'</span>'+action('dropFile','移除',String(index))+'</div>').join('')
     const form=document.getElementById('ext-form')
-    form.querySelector('.dialog-actions button').textContent=files.length||form.elements.recall.checked||form.elements.tools.checked?'预览并核对材料':'提交后台任务'
+    form.querySelector('.dialog-actions button').textContent=files.length||form.querySelector('.goal-assist input:checked')?'预览并核对材料':'提交后台任务'
   }
   function picker(){
     return '<div><details id="goal-picker"><summary>添加工作区文件（可选）</summary>'+
@@ -53,9 +53,13 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     panel.innerHTML='<p class="warning">确认后，所选模型可能收到以下原文、文件名和行号。材料将随任务保存在本机及备份中。请再次核对敏感信息。</p>'+
       '<p><strong>接收模型</strong> · '+esc(review.models.join('、'))+' · 上限 '+review.limit+' 次</p>'+
       '<p>目标</p>'+code(review.input)+
+      (review.continuous?'<p>持续推进 · 安全进度可在重启后自动续跑，可能继续消耗调用次数。每个外部操作单独审批。</p>':'')+
+      (review.teamwork?'<p>动态分工 · 可并行安排 2 至 3 个独立角色。角色可能收到全部确认材料，共用上述调用上限。</p>':'')+
+      (review.routes?.length?'<div class="goal-summary"><strong>主人私聊提醒</strong><p>'+esc(review.routes.map(r=>r.name).join('、'))+'</p>'+
+        '<small>仅发送目标短编号和状态。'+(review.routes[0].quiet?'静默时段 '+esc(review.routes[0].quiet+' · '+review.routes[0].zone):'不设静默时段')+'</small></div>':'')+
       (review.reference?'<p>参考技能步骤</p>'+code(review.reference.join('\n')):'')+
       (review.memories?'<p>本次引用的记忆 · '+review.memories.length+' 条</p>'+(review.memories.map(code).join('')||'<small>没有找到相关的已审核记忆。</small>'):'')+
-      (review.tools?'<p>允许规划模型从以下工具中选择一项</p>'+code(review.tools.map(t=>({inspect:'片段统计和 JSON 校验',browser:'读取公开网页',search:'联网搜索',command:'预设命令 · '+t.command})[t.name]).join('\n'))+
+      (review.tools?'<p>可用工具 · '+(review.continuous?'最多 3 次，每次核对后再继续':'最多 1 次')+'</p>'+code(review.tools.map(t=>({inspect:'片段统计和 JSON 校验',browser:'读取公开网页',search:'联网搜索',command:'预设命令 · '+t.command})[t.name]).join('\n'))+
         '<small>仅片段统计和校验自动执行，联网和运行命令需另行批准。</small>':'')+
       review.materials.map(material).join('')+
       '<small>五分钟内有效，确认后使用此版本的材料。</small><div class="dialog-actions">'+
@@ -100,7 +104,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     const entries=show.map(r=>{
       const todo=r.source==='todo',task=r.source==='schedule'
       const urgent=['approval','receipt'].includes(r.state)
-      const title=task?'定时任务失败':todo?'待办':r.state==='uncertain'?'工具结果未确认':label(r.state)
+      const title=task?'定时任务失败':todo?'待办':(r.state==='uncertain'?'工具结果未确认':label(r.state))+' · '+esc(r.id.slice(0,8))
       const key=r.source+':'+r.id+':'+r.revision
       const next=task?btn('detail','查看任务',null,'',r.id):todo?action('fromTodo','转为目标',r.id,true):
         action('openRun',urgent?'查看并核对':'打开任务',r.id,urgent)
@@ -112,6 +116,26 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       (rows.length===40?' 项以上':' 项')+'</small></div>'+entries+
       (rows.length>3?action('moreNotices',allNotices?'收起提醒':'展开提醒'):'')+'</section>'
   }
+  function coordination(r){
+    const roles=r.roles||[],routes=r.routes||[]
+    const states={watching:'已开启',muted:'已停止',pending:'待投递',queued:'已入队',reply:'已入队',sent:'已送达',sending:'发送中',
+      failed:'投递失败',uncertain:'送达情况待核对',revoked:'绑定已变更或提醒已失效',cancelled:'已取消'}
+    const alerts=routes.map(row=>'<div class="goal-destination"><span>'+esc(row.name)+'</span><small>'+
+      (row.event?label(row.event)+' · ':'')+esc(states[row.state]||row.state)+'</small></div>').join('')
+    const work=roles.map((m,i)=>'<details class="goal-member"><summary>'+esc(m.role)+' · '+label(m.state)+'</summary>'+
+      '<p>'+esc(m.task)+'</p>'+(m.result?code(m.result):'')+'</details>').join('')
+    const earlier=(r.toolHistory||[]).map((h,i)=>'<details class="goal-member"><summary>第 '+(i+1)+' 次工具回执 · '+
+      esc(({browser:'公开网页',inspect:'片段统计',search:'联网搜索',command:'预设命令'})[h.name])+'</summary>'+
+      (h.input||h.command?code(h.input||h.command):'')+code(JSON.stringify(h.result,null,2))+'</details>').join('')
+    if(!r.continuous&&!r.teamwork&&!alerts&&!earlier)return ''
+    return '<section class="goal-summary"><div class="panel-top"><strong>目标 '+esc(r.id.slice(0,8))+'</strong>'+
+      (r.continuous?'<small>持续推进</small>':'')+'</div>'+
+      (alerts?'<h4>主人私聊提醒</h4>'+alerts+
+        (routes[0].quiet?'<small>静默时段 '+esc(routes[0].quiet+' · '+routes[0].zone)+'</small>':'')+
+        (routes.some(x=>x.enabled)?action('mute','停止本目标推送',r.id):''):'')+
+      (r.teamwork?'<h4>动态分工'+(roles.length?' · '+roles.filter(m=>m.state==='completed').length+' / '+roles.length:'')+'</h4>'+
+        (work||'<small>'+(r.parts[0].result?'本次无需分工':'等待规划')+'</small>'):'')+earlier+'</section>'
+  }
   function toolCard(r){
     const t=r.tool
     if(!t)return ''
@@ -121,6 +145,11 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     const detail=t.review?json(t.review):t.command?code(t.command):t.input?code(t.input):''
     const risk=approval?(t.name==='command'?'命令将以当前系统账户运行，可能执行项目代码或修改数据。':'批准后将向外部站点发送上方请求，请核对是否含有私人信息。')+
       '回执会保存在本机及备份中，交给模型前还需确认。':receipt?'确认后，上方回执将交给所选模型。请逐项检查是否存在隐私信息。':''
+    if(t.shared&&t.receipt){
+      const summary=t.name==='inspect'?t.receipt.map(v=>'片段 '+v.index+' · '+v.lines+' 行 · '+v.characters+' 字符 · '+v.bytes+' 字节'+
+        (v.json?' · JSON '+(v.json==='invalid'?'语法有误':v.json):'')).join('\n'):null
+      return '<details class="goal-member"><summary>'+title+' · 已确认回执</summary>'+detail+(summary?code(summary):json(t.receipt))+'</details>'
+    }
     return '<section class="goal-tool"><h3>'+title+'</h3>'+detail+
       (t.problem?'<p class="warning">'+esc(t.problem)+'</p>':'')+
       (t.receipt?'<small>工具回执'+(t.shared?' · 已允许用于后续步骤':' · 尚未分享')+'</small>'+
@@ -137,7 +166,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     return '<section class="panel studio-runs"><div class="panel-top"><h2>后台任务</h2><small>'+
       (active?active+' 项正在运行或排队':'最近 '+rows.length+' 项')+'</small></div>'+
       show.map(r=>'<div class="studio-run" data-state="'+esc(r.state)+'"><div><strong>'+esc(r.title)+'</strong><small>'+
-        kindName[r.kind]+' · '+esc(new Date(r.created).toLocaleString('zh-CN',{hour12:false}))+'</small></div>'+
+        kindName[r.kind]+(r.kind==='goal'?' · '+esc(r.id.slice(0,8)):'')+' · '+esc(new Date(r.created).toLocaleString('zh-CN',{hour12:false}))+'</small></div>'+
         '<div><span>'+label(r.state)+' · '+r.done+' / '+r.total+'</span>'+
         '<progress aria-label="完成步骤" max="'+r.total+'" value="'+r.done+'"></progress></div>'+
         '<div class="row">'+action('detail',['completed','needs_review'].includes(r.state)?'查看结果':'查看进度',r.id)+controls(r)+'</div></div>').join('')+
@@ -149,13 +178,13 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     const goal=r.kind==='goal'
     const outcome={started:'已发起',completed:'有结果',failed:'失败',cancelled:'取消',unknown:'未确认'}
     const usage=goal?'<details class="studio-part"><summary>模型调用 · '+r.calls.length+' / '+r.limit+' 次</summary>'+
-      r.calls.map(c=>'<p>'+esc(r.parts[c.step].name)+' · '+esc(c.name)+' · '+esc(c.model)+(c.fallback?' · 备用':'')+' · '+esc(outcome[c.status])+'</p>').join('')+'</details>':''
+      r.calls.map(c=>'<p>'+esc(c.phase==='coordinate'?'核对回执':c.phase==='role'?r.roles?.[c.role]?.role:r.parts[c.step].name)+' · '+esc(c.name)+' · '+esc(c.model)+(c.fallback?' · 备用':'')+' · '+esc(outcome[c.status])+'</p>').join('')+'</details>':''
     const output=goal?(r.answer?'<h3>'+(done?'成果 · 已通过模型复核':'待核对的成果')+'</h3>'+code(r.answer):''):done?'<h3>'+(r.kind==='save'?'试跑通过，已保存为停用技能':r.kind==='team'?'汇总结果':'运行结果')+'</h3>'+code(r.parts.at(-1).result):''
     const steps=r.parts.map((p,i)=>'<details class="studio-part"><summary>'+esc(p.name)+' · '+label(p.state)+'</summary><p>'+esc(p.goal)+'</p>'+
       (p.result==null||(goal?r.answer&&i===r.parts.length-2:done&&i===r.parts.length-1)?'':code(p.result))+'</details>').join('')
-    open(r.title,'<p>'+label(r.state)+' · 已完成 '+r.done+' / '+r.total+' 步</p>'+
+    open(r.title,'<p>'+label(r.state)+' · '+r.done+' / '+r.total+' 步</p>'+
       (r.reference?'<p>参考技能 · '+esc(r.reference)+'</p>':'')+
-      (r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+toolCard(r)+output+usage+steps+
+      (r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+output+coordination(r)+toolCard(r)+usage+steps+
       (r.memories?.length?'<details class="studio-part"><summary>本次引用的记忆 · '+r.memories.length+' 条</summary>'+r.memories.map(code).join('')+'</details>':'')+
       (r.lesson?action('lesson','保存复核经验',id):'')+
       (r.materials?.length?'<details class="studio-part"><summary>已确认的文件片段 · '+r.materials.length+' 份</summary>'+r.materials.map(material).join('')+'</details>':'')+
@@ -204,7 +233,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     close()
     await load()
     render()
-    if(action==='approve')return detail(id)
+    if(action==='approve'||action==='mute')return detail(id)
     if(action==='lesson')return notify('已存为候选经验，请在「记忆审核」中确认。')
     if(action==='write')return open('已新建并校验文件',code(result.path)+'<p>'+result.bytes+' 字节 · SHA-256</p>'+code(result.sha256))
     if(action==='share'||action==='submit'||action==='goal'||action==='enqueue'||(tab==='studio'&&action==='resume'))notify('已加入后台任务，可离开本页，稍后查看结果。')
@@ -218,6 +247,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     if(a==='tab'){tab=id;await load();return render()}
     if(tab==='studio'){
       if(a==='expand'){expanded=!expanded;return render()}
+      if(a==='mute')return change(a,id)
       if(a==='moreNotices'){allNotices=!allNotices;return render()}
       if(a==='snooze'||a==='dismiss'){
         const [source,key,revision]=id.split(':')
@@ -271,7 +301,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         sourceTodo=a==='fromTodo'?items.inbox.find(r=>r.source==='todo'&&r.id===id):null
         const seed=sourceTodo?.title.replace(/^【待办[^】]*】/,'')||''
         files=[]
-        const {choices,selected,problem}=await api('studio',{action:'models',session:thread()})
+        const {choices,selected,problem,destinations=[]}=await api('studio',{action:'models',session:thread()})
         if(!choices.length)return open('暂无可用模型','<p>'+esc(problem||'请在「账号与模型」配置可用模型。')+'</p>')
         const select=(key,title,empty)=>'<label>'+title+'<select name="'+key+'" required>'+
           (empty?'<option value="-">'+empty+'</option>':selected?'':'<option value="">请选择可用模型</option>')+
@@ -280,8 +310,16 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         open('新建自主目标',form('goal','',
           '<label>目标和材料<textarea name="input" required rows="4" maxlength="6000" placeholder="例如，整理这周的进度，写一份给客户的简报，列出风险和下一步。">'+esc(seed)+'</textarea></label>'+
           picker()+'<div class="goal-assist"><label><input type="checkbox" name="recall">引用相关的已审核记忆</label>'+
-          '<label><input type="checkbox" name="tools">让模型按需选择一次工具</label>'+
-          '<small>提交前可预览。联网、执行预设命令和分享回执均需确认。</small></div>'+
+          '<label><input type="checkbox" name="tools">让模型按需选择工具</label>'+
+          '<label><input type="checkbox" name="continuous">持续推进 · 重启后从安全进度继续</label>'+
+          '<small>工具默认最多 1 次，持续推进时最多 3 次。联网、执行预设命令和分享回执均需逐次确认。</small>'+
+          '<label><input type="checkbox" name="teamwork">动态分工 · 2 至 3 个角色并行分析</label>'+
+          '<small>按需分工，共用调用上限，建议预留 7 至 10 次。</small>'+
+          '<details class="goal-alert-options"><summary>主人私聊提醒（可选）</summary>'+
+          (destinations.length?'<small>审批、复核、中断和完成时仅发短编号与状态。</small>'+
+            destinations.map(t=>'<label><input type="checkbox" name="channels" value="'+esc(t.channel)+'">'+esc(t.name)+'</label>').join('')+
+            '<div>静默时段 · 本机时区<input aria-label="静默时段" name="quiet" placeholder="例如 22:00-08:00，可留空" maxlength="11"></div>':
+            '<small>请先绑定 Telegram，或启用渠道插件并完成一次主人私聊。</small>')+'</details></div>'+
           '<label>参考已启用技能<select name="reference"><option value="">不引用技能</option>'+
             items.skills.filter(s=>s.enabled).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.active.name)+' · v'+esc(s.installed)+'</option>').join('')+'</select></label>'+
           select('main','常规步骤')+select('expert','规划、复杂步骤与复核','沿用常规模型')+
@@ -289,7 +327,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
           '<label>调用上限 · 3 至 10 次<input required type="number" name="limit" value="7" min="3" max="10"></label>'+
           '<small>所选模型可能收到全部已确认材料及参考技能步骤。失败和备用调用均计入次数，实际费用由平台结算。未通过复核时最多修订一次。</small>',
           '提交后台任务'))
-        for(const el of document.querySelectorAll('.goal-assist input'))el.addEventListener('change',updateFiles)
+        for(const el of document.querySelectorAll('.goal-assist input[type=checkbox]'))el.addEventListener('change',updateFiles)
         return
       }
       if(a==='exportGoal'){
@@ -415,7 +453,12 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       if(sourceTodo)d.todo={id:sourceTodo.id,revision:sourceTodo.revision}
       d.recall=d.recall==='on'
       d.tools=d.tools==='on'
-      if(files.length||d.recall||d.tools)return preview(form,d)
+      d.continuous=d.continuous==='on'
+      d.teamwork=d.teamwork==='on'
+      const channels=new FormData(form).getAll('channels')
+      if(channels.length)d.channels=channels
+      else if(d.quiet)throw Error('设置静默时段前请先勾选提醒渠道。')
+      if(files.length||d.recall||d.tools||d.continuous||d.teamwork||channels.length)return preview(form,d)
     }
     if(action==='resume')d.extra=Number(d.extra)
     if(action==='learn'){

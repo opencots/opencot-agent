@@ -345,6 +345,7 @@ export class Tasks {
   }
 
   pushPolicy(dispatch, now = Date.now()) {
+    if(dispatch.startsWith('goal-'))return this.goalNotices?.policy(dispatch,now)??'hold'
     const ref = this.db.prepare('SELECT task FROM occurrences WHERE dispatch=?').get(dispatch)
     const task = ref && this.get(ref.task)
     if (!task || !this.valid(task) || !task.binding || task.state === 'cancelled') return 'cancel'

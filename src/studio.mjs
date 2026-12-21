@@ -6,6 +6,7 @@ import {chat} from './core.mjs'
 import {recipes} from './plugin-index.mjs'
 import {skill,expand} from './skill.mjs'
 import {ensure} from './work-files.mjs'
+import {GoalNotices} from './goal-notices.mjs'
 import {Focus,candidate} from './studio-focus.mjs'
 import {improveMemory} from './reflection.mjs'
 
@@ -37,6 +38,7 @@ export class Studio{
     this.jobs=0
     this.runs=new StudioRuns(this)
     this.focus=new Focus(this)
+    this.notices=new GoalNotices(this)
   }
   sync(rows){
     const incoming=skillCatalog(rows)
@@ -181,7 +183,8 @@ export class Studio{
     if(action==='inbox')return this.focus.list()
     if(action==='attention')return {count:this.focus.list().length}
     if(action==='dismiss'||action==='snooze')return this.focus.mark(action,id,options)
-    if(action==='models')return goalModels(this.plugins.models,session)
+    if(action==='mute')return this.notices.mute(id)
+    if(action==='models')return {...await goalModels(this.plugins.models,session),destinations:this.notices.choices()}
     if(action==='goal'||action==='preview')return this.runs.goal(options,session,action==='preview')
     if(['files','submit','write','approve','share','lesson','enqueue','resume','cancel','show','draft'].includes(action))return this.runs.command(action,id,options)
     if(action==='list')return {skills:this.list(),inbox:this.focus.list(),runs:this.runs.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}

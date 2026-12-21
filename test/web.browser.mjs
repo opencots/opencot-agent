@@ -185,6 +185,66 @@ test('Chrome: turn a local reminder into a goal, approve a named tool, release i
   assert.deepEqual(errors,[])
 })
 
+test('Chrome: coordinate a team with an inspected file and an owner-only status notification', {skip:!driver,timeout:60000},async t=>{
+  const {home,init,run,calls}=await sandbox(t,(_,p)=>{
+    const content=p.includes('【规划】')?JSON.stringify({steps:[{title:'编写交付简报',task:'核对进度和风险后给出行动建议',level:'simple',method:'按清单检查'}],
+      roles:[{role:'进度分析',task:'核对已交付的工作',level:'simple'},{role:'风险评估',task:'找出仍需关注的问题',level:'complex'}],
+      tool:{name:'inspect'},checks:['列出进度和风险']}):
+      p.includes('【推进】')?'{"tool":null}':p.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'覆盖两项要求'}]}):
+      p.includes('【分工】')?(p.includes('进度分析')?'本周完成接口联调和内部测试。':'新用户引导还需验证。'):'接口联调和内部测试已完成。发布前请复查新用户引导。'
+    return {role:'assistant',content}
+  })
+  await run([...init,'--auth','none'])
+  await writeFile(join(home,'workspace','进度.md'),'本周已完成接口联调和内部测试。\n发布前需要复查新用户引导。')
+  await run(['start'])
+  for(const action of ['install','configure','enable','probe'])await run(['plugin',action,'loopback'],{input:action==='configure'?'{}':''})
+  await run(['plugin','inject','loopback','本地测试'])
+  const web=await openConsole(home,0)
+  const {chromium}=createRequire(import.meta.url)(driver)
+  const browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+  t.after(async()=>{await browser.close();await web.close()})
+  const page=await browser.newPage({viewport:{width:1360,height:980}})
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  page.setDefaultTimeout(17000)
+  const click=a=>page.click('[data-do=x-'+a+']')
+  await page.goto(web.url)
+  await page.click('[data-page=plugins]')
+  await page.click('[data-do=x-tab][data-id=studio]')
+  await click('goal')
+  await page.fill('dialog [name=input]','根据项目进度，整理交付简报和上线风险。')
+  await page.click('#goal-picker summary')
+  await page.fill('#goal-path','进度.md')
+  await click('addFile')
+  await page.click('#goal-picker summary')
+  for(const name of ['tools','teamwork','continuous'])await page.check('dialog [name='+name+']')
+  await page.click('.goal-alert-options summary')
+  await page.check('input[name=channels][value=loopback]')
+  if(captures)await page.screenshot({path:join(captures,'coordination-settings.png')})
+  await page.click('#ext-form .dialog-actions button')
+  await page.waitForSelector('#goal-preview')
+  const preview=await page.innerText('#goal-preview')
+  assert.match(preview,/持续推进/)
+  assert.match(preview,/动态分工/)
+  assert.match(preview,/主人私聊提醒/)
+  await click('approveFiles')
+  await page.waitForSelector('.studio-run[data-state=completed]')
+  await click('detail')
+  await page.waitForSelector('.goal-summary .goal-member')
+  assert.equal(await page.locator('.goal-summary .goal-member').count(),2)
+  await page.locator('.goal-summary .goal-member summary').first().click()
+  assert.match(await page.innerText('dialog'),/本周完成接口联调/)
+  assert.equal(calls.filter(c=>JSON.stringify(c.messages).includes('【分工】')).length,2)
+  for(const c of calls.filter(c=>JSON.stringify(c.messages).includes('【分工】')))assert.match(JSON.stringify(c.messages),/characters/)
+  assert.ok(calls.every(c=>c.tools.length===0))
+  if(captures)await page.screenshot({path:join(captures,'coordination-report.png')})
+  await page.setViewportSize({width:390,height:844})
+  assert.equal(await page.evaluate(()=>document.querySelector('dialog').scrollWidth>document.querySelector('dialog').clientWidth),false)
+  await click('mute')
+  await page.locator('.goal-destination').filter({hasText:'已停止'}).waitFor()
+  assert.deepEqual(errors,[])
+})
+
 test('Chrome: studio releases the page, shows checkpoints and preserves results after navigation', {skip:!driver,timeout:45000},async t=>{
   const {run,home,init,blocked,release}=await sandbox(t)
   await run([...init,'--auth','none'])

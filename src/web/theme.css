@@ -338,7 +338,21 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 .goal-tool,.goal-assist { border:1px solid #d1e7e1; background:#f6fbfa; border-radius:10px; padding:14px; overflow-wrap:anywhere }
 .goal-tool h3 { margin:0 0 10px }
 #ext-form .goal-assist label { display:flex; align-items:center; gap:9px; margin:0 0 9px; cursor:pointer }
-.goal-assist input { width:16px; height:16px; accent-color:#087b6d }
+.goal-assist input[type=checkbox] { width:16px; height:16px; accent-color:#087b6d; flex-shrink:0 }
+.goal-assist small,.goal-summary small { white-space:normal; line-height:1.6 }
+.goal-assist small { display:block; margin:0 0 12px 25px }
+.goal-alert-options { border-top:1px solid #d1e7e1; padding-top:10px }
+.goal-alert-options summary,.goal-member summary { cursor:pointer; color:#07584e; font-weight:600; font-size:14px }
+.goal-alert-options div { font-size:13px; margin-top:12px }
+.goal-alert-options small { margin:8px 0 12px }
+.goal-summary { padding:14px; margin:12px 0; border:1px solid var(--line); background:#f9fbfd; border-radius:10px; overflow-wrap:anywhere }
+.goal-summary h4 { margin:12px 0 6px; font-size:14px }
+.goal-summary .btn { margin:8px 0 4px }
+.goal-member { padding:10px 0; border-top:1px solid var(--line) }
+.goal-member p { font-size:13px; margin:8px 0 }
+.goal-summary .goal-member:last-child { padding-bottom:0 }
+.goal-destination { display:flex; gap:8px; justify-content:space-between; flex-wrap:wrap; font-size:13px; padding:4px 0 }
+.goal-destination small { color:var(--brand) }
 @media(max-width:780px){
   .focus-entry { align-items:stretch; flex-direction:column; gap:10px }
   .focus-entry .row { justify-content:flex-start }

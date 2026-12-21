@@ -305,7 +305,11 @@ export class Plugins {
   }
   async pump(core,worker){
     const binding=worker.binding
-    const row=this.db.prepare("SELECT * FROM mail WHERE binding=? AND state IN ('queued','running','reply') ORDER BY dispatch IS NOT NULL,seq LIMIT 1").get(binding.id)
+    let row=this.db.prepare("SELECT * FROM mail WHERE binding=? AND state IN ('queued','running','reply') ORDER BY dispatch IS NOT NULL,seq LIMIT 1").get(binding.id)
+    // A quiet window on one notification must not delay another goal or approval.
+    while(row?.dispatch&&!/^(approval|owner)-/.test(row.dispatch)&&this.tasks.pushPolicy(row.dispatch)==='hold'){
+      row=this.db.prepare("SELECT * FROM mail WHERE binding=? AND state='reply' AND dispatch IS NOT NULL AND seq>? ORDER BY seq LIMIT 1").get(binding.id,row.seq)
+    }
     if(!row)return
     const message=JSON.parse(row.payload)
     const finish=body=>this.db.prepare("UPDATE mail SET state='reply',body=? WHERE seq=?").run(body.slice(0,100000),row.seq)

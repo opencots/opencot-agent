@@ -87,12 +87,13 @@ export class FileReviews{
   }
   preview(request,files){
     const now=Date.now(),ticket=randomUUID(),expires=now+300000
-    const materials=(request.memories||request.tools)&&(!files||files.length===0)?[]:readMaterials(this.root,files)
+    const materials=(request.memories||request.tools||request.routes||request.continuous||request.teamwork)&&(!files||files.length===0)?[]:readMaterials(this.root,files)
     if(this.#entries.size>=16)this.#release(this.#entries.keys().next().value)
     const timer=setTimeout(()=>this.#release(ticket),300000).unref()
     this.#entries.set(ticket,{expires,timer,request:{...request,materials}})
     const models=[...new Set(Object.values(request.models).filter(Boolean).map(s=>s.name+' · '+s.model))]
-    return {ticket,expires,models,memories:request.memories?.map(m=>m.note),tools:publicTools(request.tools),limit:request.limit,input:request.input,materials,reference:request.reference?.steps}
+    return {ticket,expires,models,continuous:request.continuous,teamwork:request.teamwork,
+      routes:request.routes?.map(({channel,name,quiet,zone})=>({channel,name,quiet,zone})),memories:request.memories?.map(m=>m.note),tools:publicTools(request.tools),limit:request.limit,input:request.input,materials,reference:request.reference?.steps}
   }
   take(ticket){
     const pending=this.#release(ticket)

@@ -30,8 +30,19 @@ export class StudioRuns{
       'CREATE TABLE IF NOT EXISTS studio_todos(profile TEXT,todo TEXT,revision TEXT,run TEXT,PRIMARY KEY(profile,todo,revision));'+
       'CREATE INDEX IF NOT EXISTS studio_run_queue ON studio_runs(profile,state,updated)')
     this.db.prepare("UPDATE studio_runs SET state='uncertain',reason=? WHERE profile=? AND state='tool_running'").run('工具执行期间实例重启，请检查实际情况，不会自动重试。',this.profile)
-    // Never replay requests during startup. An in-flight call may have been billed.
-    this.db.prepare("UPDATE studio_runs SET state='interrupted',reason=? WHERE profile=? AND state IN ('running','queued')").run(restart,this.profile)
+    // Only an explicitly opted-in goal at a clean checkpoint is restartable.
+    // A still-started request may already have been billed.
+    const pending=this.db.prepare("SELECT id,kind,request,outputs FROM studio_runs WHERE profile=? AND state IN ('running','queued')").all(this.profile)
+    const recover=this.db.prepare('UPDATE studio_runs SET state=?,reason=? WHERE id=?')
+    for(const {id,kind,request,outputs} of pending){
+      const r=kind==='goal'&&JSON.parse(request)
+      const saved=JSON.parse(outputs)
+      // A parallel worker can checkpoint while a peer's reply is still in memory.
+      const safe=r.continuous===true&&r.calls.every(c=>c.status==='completed'&&
+        (c.phase==='role'?r.contributions?.[c.role]!=null:c.phase==='coordinate'?
+          !!(r.toolsDone||r.toolHistory?.length):saved[c.step]!=null))
+      recover.run(safe?'queued':'interrupted',safe?null:restart,id)
+    }
     this.db.prepare("UPDATE studio_runs SET state='cancelled' WHERE profile=? AND state='cancelling'").run(this.profile)
   }
   get active(){return !!this.current||!!this.toolJob}
@@ -48,7 +59,10 @@ export class StudioRuns{
   }
   show(id){
     const record=this.read(id)
-    if(record.kind==='goal')return {...goalDetail(record,this.current?.id===id?this.current.pending:null),tool:toolDetail(this.studio,record)}
+    if(record.kind==='goal'){
+      const job=this.current?.id===id?this.current:null
+      return {...goalDetail(record,job?.pending,job?.roles),tool:toolDetail(this.studio,record),routes:this.studio.notices?.status(id)}
+    }
     const {request,outputs,profile,...row}=record
     const names=row.kind==='team'?[...request.tasks.map(t=>t.role),'汇总']:request.spec.steps.map((_,i)=>'第 '+(i+1)+' 步')
     const parts=names.map((name,i)=>({
@@ -79,13 +93,19 @@ export class StudioRuns{
     ensure(n<16,'已有 16 个任务排队，请稍后提交。')
   }
   async goal(options,session,preview=false){
-    ensure(preview||(!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools),'请先预览材料、记忆和工具选项。')
+    ensure(preview||(!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools&&!options.continuous&&!options.teamwork&&!options.channels),'请先预览材料、记忆和工具选项。')
     const request=await goalRequest(this.studio.plugins.models,options,session)
     if(options.reference){
       const row=this.studio.row(options.reference)
       ensure(row?.enabled,changed)
       request.reference=skill(JSON.parse(row.manifest))
       if(options.referenceReview!=null)ensure(JSON.stringify(request.reference)===options.referenceReview,changed)
+    }
+    if(options.channels)request.routes=this.studio.notices.preview(options.channels,options.quiet)
+    if(options.continuous===true)request.continuous=true
+    if(options.teamwork===true){
+      ensure(request.limit>=5,'动态分工至少需要 5 次模型调用预算。')
+      request.teamwork=true
     }
     if(options.todo)request.todo=this.studio.focus.todo(options.todo)
     if(options.recall===true)request.memories=suggestMemory(this.studio,request.input)
@@ -100,12 +120,15 @@ export class StudioRuns{
     this.capacity()
     this.check('goal',request)
     const add=()=>this.insert('goal',request.input.replace(/\s+/g,' ').slice(0,70),request,1)
-    if(!request.todo)return add()
+    const routes=request.routes
+    delete request.routes
+    if(!request.todo&&!routes)return add()
     this.db.exec('BEGIN IMMEDIATE')
     try{
-      const todo=this.studio.focus.todo(request.todo)
+      const todo=request.todo&&this.studio.focus.todo(request.todo)
       const result=add()
-      this.db.prepare('INSERT OR REPLACE INTO studio_todos VALUES(?,?,?,?)').run(this.profile,todo.id,todo.revision,result.id)
+      if(routes)this.studio.notices.attach(result.id,routes)
+      if(todo)this.db.prepare('INSERT OR REPLACE INTO studio_todos VALUES(?,?,?,?)').run(this.profile,todo.id,todo.revision,result.id)
       this.db.exec('COMMIT')
       return result
     }catch(e){this.db.exec('ROLLBACK');throw e}
@@ -176,7 +199,7 @@ export class StudioRuns{
     const next=this.db.prepare("SELECT id FROM studio_runs WHERE profile=? AND state='queued' ORDER BY updated,rowid LIMIT 1").get(this.profile)
     if(!next)return
     const row=this.read(next.id)
-    const needed=row.kind==='team'?row.request.tasks.length:1
+    const needed=row.kind==='team'?row.request.tasks.length:row.request.teamwork?3:1
     if(this.studio.jobs+needed>6)return
     const job={id:row.id,controller:new AbortController(),pending:new Set()}
     this.db.prepare("UPDATE studio_runs SET state='running',updated=? WHERE id=?").run(Date.now(),row.id)
