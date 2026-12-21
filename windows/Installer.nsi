@@ -79,6 +79,39 @@ Var ServiceChoice
   ${EndIf}
 !macroend
 
+; A second profile can keep the same executable mapped after the active
+; profile has stopped. Verify write/exclusive access before changing files
+; or removing registration. Never terminate an unrelated process.
+!macro Probe file
+  ${If} ${FileExists} "${file}"
+    System::Call 'kernel32::CreateFileW(w "${file}",i 0xC0000000,i 0,p 0,i 3,i 0x80,p 0)p.r6'
+    ${If} $6 == -1
+      StrCpy $7 1
+    ${Else}
+      System::Call 'kernel32::CloseHandle(p r6)'
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro CheckIdle
+  StrCpy $5 0
+  ${Do}
+    StrCpy $7 0
+    !insertmacro Probe "${APP}"
+    !insertmacro Probe "$INSTDIR\app\node.exe"
+    !insertmacro Probe "$INSTDIR\app\runtime\opencot-host-core.exe"
+    !insertmacro Probe "$INSTDIR\app\runtime\opencot-service.exe"
+    ${If} $7 == 0
+      ${ExitDo}
+    ${EndIf}
+    IntOp $5 $5 + 1
+    ${If} $5 >= 12
+      !insertmacro Fail "程序文件仍在使用中或没有写入权限。请停止使用本安装目录的其他实例，退出对应托盘及命令行控制台，再重试。"
+    ${EndIf}
+    Sleep 250
+  ${Loop}
+!macroend
+
 !macro Paths
   !insertmacro CheckDir "$INSTDIR"
   StrCpy $R9 "$INSTDIR\app"
@@ -165,6 +198,7 @@ Section "主程序和开始菜单快捷方式" Core
     ${If} $1 != 0
       Goto failed
     ${EndIf}
+    !insertmacro CheckIdle
     Rename "$INSTDIR\app" "$INSTDIR\previous"
     IfErrors failed
     Rename "$INSTDIR\Uninstall.exe" "$INSTDIR\previous\Uninstall.old"
@@ -315,6 +349,7 @@ Section "Uninstall"
     busy:
     !insertmacro Fail "程序正在使用中，请先停止实例再重试。"
   ${EndIf}
+  !insertmacro CheckIdle
   SetOutPath "$TEMP"
   !insertmacro RemoveRun
   ReadRegDWORD $0 HKCU "${ARP}" "Desktop"

@@ -43,6 +43,36 @@ function Invoke-AppCli {
  if($LASTEXITCODE){throw "CLI failed $args"}
  return ($result|ConvertFrom-Json)
 }
+function Test-BusyInstall {
+ $previousHome = $env:OPENCOT_AGENT_HOME
+ $otherHome = Join-Path $base '第二个实例'
+ $other = $null
+ try {
+  $env:OPENCOT_AGENT_HOME = $otherHome
+  $other = Start-Process -FilePath $launcher -ArgumentList '--startup' -WindowStyle Hidden -PassThru
+  if ($other.WaitForExit(1800)) {throw 'second profile tray did not start'}
+  $env:OPENCOT_AGENT_HOME = $previousHome
+  $before = (Get-Item -LiteralPath $launcher).CreationTimeUtc
+  $attempt = Start-Process -FilePath $setup -WindowStyle Hidden -PassThru -Wait -ArgumentList "/S /D=$prefix"
+  if (!$attempt.ExitCode -or (Get-Item -LiteralPath $launcher).CreationTimeUtc -ne $before) {throw 'update replaced a busy installation'}
+  Test-Install
+  if (Test-Path -LiteralPath "$prefix\incoming") {throw 'staging files left behind'}
+  Start-Process -FilePath "$prefix\Uninstall.exe" -ArgumentList '/S' -WindowStyle Hidden -Wait
+  Test-Install
+  if ($other.HasExited -or !(Test-Path -LiteralPath "$app\src\cli.mjs") -or !(Test-Path -LiteralPath "$prefix\Uninstall.exe")) {
+   throw 'uninstall touched another profile'
+  }
+  'Second tray blocks upgrade and uninstall without losing files or shortcuts.'
+ } finally {
+  try {
+   $env:OPENCOT_AGENT_HOME = $otherHome
+   if ($other -and !$other.HasExited) {
+    Start-Process -FilePath $launcher -ArgumentList '--quit' -WindowStyle Hidden -Wait
+    if (!$other.WaitForExit(8000)) {throw 'second profile tray stayed alive'}
+   }
+  } finally { $env:OPENCOT_AGENT_HOME = $previousHome }
+ }
+}
 function Invoke-Remove {
  if ((Get-ItemProperty -LiteralPath $arp).InstallLocation -ne $prefix) {throw 'wrong install path'}
  foreach ($path in @($base,$prefix,$app,"$prefix\Uninstall.exe")) {
@@ -65,6 +95,7 @@ try {
  Invoke-Setup
  if ((& "$app\opencot-agent.cmd" --version) -ne $version) {throw 'unexpected bundled CLI version'}
  if ((& "$app\node.exe" "$app\windows\shell.mjs" inspect | ConvertFrom-Json).configured) {throw 'unexpected profile'}
+ Test-BusyInstall
  Invoke-AppCli init --model local-test | Out-Null
  $tray=Start-Process -FilePath $launcher -ArgumentList '--startup' -WindowStyle Hidden -PassThru
  for ($i=0;$i -lt 20;++$i) {
