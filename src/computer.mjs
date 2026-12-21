@@ -406,8 +406,14 @@ export class Computer{
         this.preview=this.windows=null
         if(action==='open')await launchApp(o.app)
         else if(action==='launch')await this.runtime.start()
-        else await this.runtime[action](o)
-        if(action==='connect')this.bridge=id
+        else if(action==='connect'){
+          const health=await this.runtime.connect(o)
+          if(health?.ready===false){
+            if(id)return health
+            throw Error('桌面尚未就绪，请核对屏保、锁屏与控制器。')
+          }
+          this.bridge=id
+        }else await this.runtime[action](o)
         return this.list()
       }
       if(action==='focus'){

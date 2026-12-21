@@ -91,7 +91,14 @@ export class ComputerRuntime{
     ensure(!this.connection&&!this.child&&typeof ca==='string'&&ca.length<12000&&ca.startsWith('-----BEGIN CERTIFICATE-----')&&
       typeof token==='string'&&/^[!-~]{16,512}$/.test(token)&&Number.isInteger(port)&&port>=1024&&port<=65535)
     this.connection={port,ca,token}
-    try{await this.call('health')}catch{this.connection=null;throw Error('控制器未就绪，请检查本机证书、端口和访问凭据。')}
+    try{
+      const health=await this.call('health')
+      if(health?.ready!==true){
+        this.connection=null
+        return {ready:false}
+      }
+      return {ready:true}
+    }catch{this.connection=null;throw Error('控制器未就绪，请检查本机证书、端口和访问凭据。')}
   }
   async start(attach){
     windows()
@@ -121,19 +128,26 @@ export class ComputerRuntime{
       const {port}=srv.address()
       await new Promise(done=>srv.close(done))
       env.COMPUTER_INTERACTION_PORT=String(port)
-      const child=this.child=spawn(exe,[],{cwd:dirname(exe),env,windowsHide:true,stdio:'ignore'})
+      env.TEMP=env.TMP=path
+      const child=this.child=spawn(powershell(),['-NoProfile','-NonInteractive','-File',script,'-Directory',dirname(exe),'-Serve'],
+        {cwd:dirname(exe),env,windowsHide:true,stdio:['pipe','ignore','ignore']})
+      child.stdin.on('error',()=>{})
       const gone=()=>{if(this.child===child)this.connection=null}
       child.once('error',gone)
       child.once('exit',gone)
       this.connection={port,token,ca}
-      for(let i=0;i<60&&this.connection;i++){
+      const until=Date.now()+35000
+      while(Date.now()<until&&this.connection){
         await wait(500)
         const healthy=attach?attach(this.connection):this.call('health')
-        if(await healthy.catch(()=>null))return
+        const result=await healthy.catch(()=>null)
+        if(result?.ready===false)throw Error('desktop-unavailable')
+        if(result?.connected||result?.ready===true)return
       }
       throw Error()
-    }catch{
+    }catch(error){
       await this.stop()
+      if(error.message==='desktop-unavailable')throw Error('桌面尚未就绪。请解除屏保或锁定，返回已登录的交互桌面后重试。')
       throw Error('控制器启动失败，请检查安装包、Windows 交互会话与权限。')
     }
   }

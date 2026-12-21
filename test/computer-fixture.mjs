@@ -10,7 +10,7 @@ import {request} from '../src/ipc.mjs'
 
 export const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 const hash=createHash('sha256').update(Buffer.from(png,'base64')).digest('hex')
-export async function desktopFixture(t,{respond,visual=false}={}){
+export async function desktopFixture(t,{respond,visual=false,locked=false}={}){
   const actions=[],token=randomUUID()
   const x=await sandbox(t,data=>{
     const message=data.messages.at(-1).content
@@ -30,7 +30,10 @@ export async function desktopFixture(t,{respond,visual=false}={}){
   const server=createServer({cert:ca,key:readFileSync(tls.key)},async(req,res)=>{
     if(req.headers.authorization!=='Bearer '+token){res.writeHead(403);res.end();return}
     const reply=data=>res.end(JSON.stringify({ok:true,data}))
-    if(req.url.startsWith('/health/ready'))return reply({ready:true})
+    if(req.url.startsWith('/health/ready')){
+      if(locked){res.statusCode=503;return reply({ready:false})}
+      return reply({ready:true})
+    }
     if(req.url.startsWith('/screenshot/screen'))return reply({displays:[{display_id:'A',primary:true,bounds_desktop_px:{x:0,y:0,width:1440,height:900},scale:1}]})
     if(req.url.startsWith('/accessibility/windows'))return reply({roots:[{pid:1357,root_id:'notes',title:'项目验收清单',app_name:'记事本',focused:true,capabilities:['visual_observe','semantic_observe']}]})
     const header={root_id:'notes',state_id:randomUUID(),lane:'semantic'}
@@ -67,6 +70,6 @@ export async function desktopFixture(t,{respond,visual=false}={}){
   await run(['plugin','enable','computer'])
   for(let i=0;i<40&&!(await call('list')).enabled;i++)await wait(150)
   const connection={ca,port:server.address().port,token,confirm:true}
-  await call('connect',connection)
+  if(!locked)await call('connect',connection)
   return {...x,actions,call,poll,connection}
 }

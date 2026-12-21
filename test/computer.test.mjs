@@ -54,6 +54,18 @@ test('controller worker, Rust isolated vision, semantic approvals and evidence r
   assert.equal((await call('list')).connected,false)
 })
 
+test('an unavailable desktop keeps the controller disconnected for both local and bridge clients',async t=>{
+  const f=await desktopFixture(t,{locked:true})
+  if(!f)return
+  const {call,connection,calls}=f
+  await assert.rejects(call('connect',connection),/桌面尚未就绪/)
+  assert.equal((await call('list')).connected,false)
+  assert.deepEqual(await call('connect',connection,'bridge'),{ready:false})
+  assert.equal((await call('list')).connected,false)
+  await assert.rejects(call('windows'))
+  assert.equal(calls.length,0)
+})
+
 test('only bounded actions tied to the observed window are accepted',()=>{
   const screen={lane:'visual',width:100,height:60}
   for(const op of [{kind:'click',x:100,y:0},{kind:'hotkey',key:'win+r'},{kind:'type',text:'x',target:'elsewhere'},
