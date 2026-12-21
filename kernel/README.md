@@ -8,6 +8,8 @@ Version 0.3 reuses the existing five-field cron parser and the host run store th
 
 Version 0.9 adapts `opencot-host-core/src/cloud.rs` for separate interactive and Windows service identities, single-use browser callbacks and fixed-origin account and Token wallet reads. Account authorization and refresh credentials remain in the native host. These changes use the existing dependency lockfile.
 
+Version 0.9.8 adds local work runs and model tools in `runtime/work.rs`. The tool adapter checks the host run ID. The authenticated local supervisor validates the run and session and presents one-time approval requests. The stdio dispatcher routes replies by their request ID prefix before the camera handler consumes them. No new Rust dependencies are required.
+
 ## Rebuild and replace the executable
 
 Windows service mode uses a private copy of the runtime. Run `opencot-agent service uninstall` before replacing it in the package, then `opencot-agent service install` with the required credentials. Disable automatic updates for a custom kernel. If `update status` shows a running version different from the launcher, use a fresh profile to test the rebuilt package without a cached update.

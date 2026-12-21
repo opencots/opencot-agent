@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-21 by OpenCoT Agent contributors for local work and scoped replies.
 // Modified 2026-12-21 by OpenCoT Agent contributors for Telegram owner routing.
 // Modified 2026-12-21 by OpenCoT Agent contributors for standalone scheduled turns.
 // Modified 2026-12-21 by OpenCoT Agent contributors for channel isolation.
@@ -376,6 +377,10 @@ async fn run_async_stdio_inner() -> Result<()> {
                 if memory_provider.handle_response_frame(&request).await { continue; }
                 // 必须在 external_executor **之前**：它会认领任何回包形状的帧，
                 // 包括认不出的 id（见 adapters/camera.rs 的模块注释）。
+                // Both handlers consume unknown response IDs. Route external
+                // replies by the prefix allocated by ExternalToolStdioExecutor.
+                if request.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with("external-"))
+                    && external_executor.handle_response_frame(&request).await { continue; }
                 if camera_bridge.handle_response_frame(&request).await { continue; }
                 if external_executor.handle_response_frame(&request).await { continue; }
                 let runtime = runtime.clone();
@@ -1031,6 +1036,7 @@ async fn process_request(
         "telegram.inspect" | "telegram.start" | "telegram.pending" | "telegram.decide" => {
             super::telegram::route(&runtime, method, params).await
         }
+        "work.start" => super::work::start(&runtime, params).await,
         "run.start" => {
             let input: RunStart = serde_json::from_value(params)
                 .map_err(|error| anyhow!("invalid run.start params: {error}"))?;
@@ -1811,7 +1817,8 @@ fn build_default_runtime(
     let provider_runtime =
         ProviderRuntime::from_environment().with_registry(provider_registry.clone());
 
-    let broker = Arc::new(ToolBroker::new().with_external_executor(external_executor));
+    let broker = Arc::new(ToolBroker::new().with_external_executor(external_executor.clone()));
+    super::work::register(&broker, external_executor)?;
     // The catalog RPC names every tool with its group, and the grouping lives on
     // these definitions — `plugin_tools` only knows the connector half.
     if let Ok(state) = state.lock() {

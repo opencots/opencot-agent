@@ -22,6 +22,7 @@ import { Models } from './models.mjs'
 
 const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
   ['/extensions.js', ['extensions.js', 'text/javascript']],
+  ['/work.js', ['work.js', 'text/javascript']],
   ['/models.js', ['models.js', 'text/javascript']],
   ['/theme.css', ['theme.css', 'text/css']]])
 const token = () => randomBytes(32).toString('hex')
@@ -119,6 +120,17 @@ async function overview(home) {
 }
 
 async function action(home, route, body, initial, remote) {
+  if(route==='work'){
+    requireInput(!remote,'执行模式仅限本机。',403)
+    const {action,session,id}=body
+    checkSession(session)
+    if(action==='run'){
+      allow(body,['action','session','prompt'])
+      return request(home,'chat',{session,prompt:text(body.prompt,12000,true),execute:true})
+    }
+    allow(body,['action','session','id'])
+    return request(home,'work',{action,session,id})
+  }
   if(['plugin','plan','fact','thread'].includes(route)){
     requireInput(!remote,'仅本机主人可使用。',403)
     allow(body,['action','id','options','session'])
@@ -328,17 +340,17 @@ export async function openConsole(home, port, flags = {}) {
       if (remote) requireInput(permitted(role,op),'当前设备无权执行此操作。',403)
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
-      const read=['overview','instance','policies','verify','devices','audit','task.show','task.history',
+      const read=['work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
       // or an unrelated task while waiting for a model response.
-      const exclusive=!read && op!=='conversation.send'
+      const exclusive=!read && op!=='conversation.send' && op!=='work.run'
       requireInput(!exclusive || !writing,'正在处理其他操作，请稍后再试。',409)
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
-      const skipped=['overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
+      const skipped=['work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
         if (exclusive) writing=true

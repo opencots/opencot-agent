@@ -42,6 +42,8 @@ const help = 'opencot-agent ' + version + '\n' + [
   '    On install/refresh supply required model and bot credentials via environment.',
   '  plugin refresh|search|list|install|configure|enable|disable|update|rollback|uninstall|probe|queue|retry|tool|inject|attachment ID [TEXT]',
   '  plan add "step one" "step two" | plan list|show|resume|cancel [ID]',
+  '  chat --execute "goal"     One local execution turn with owner review',
+  '  work status|approve|deny|cancel [ID] [--session NAME]',
   '  fact list|private|shared|forget [ID]',
   '  thread status|compact|rotate [--session NAME] | thread policy COMPACT_CHARS ROTATE_TURNS',
   '  telegram bind --owner ID [--bot ID] [--approval-ttl SECONDS]',
@@ -67,15 +69,15 @@ const help = 'opencot-agent ' + version + '\n' + [
 const taskFlags = ['channel','name', 'cron', 'at', 'every', 'tz', 'missed', 'notify', 'quiet', 'limit', 'watch', 'message']
 const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir',
   'port', 'listen','cert','key','hostname','role','days','before','kind', ...taskFlags]
-const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm', 'remote', 'desktop', 'allow-workspace']
+const switches = ['execute', 'help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm', 'remote', 'desktop', 'allow-workspace']
 const options = Object.fromEntries([...strings, ...switches,'service','account'].map(k => [k, {
   type: strings.includes(k) ? 'string' : 'boolean',
 }]))
 const allowed = {
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
-  start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session'],
-  plugin: [], plan: [], fact: [], thread: ['session'],
+  start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
+  plugin: [], plan: [], fact: [], thread: ['session'], work:['session'],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
@@ -98,7 +100,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -159,7 +161,7 @@ async function main() {
     const result = await request(home, cmd, { action, text: rest.join(' '), options: values })
     return console.log(JSON.stringify(result, null, flags.json ? 0 : 2))
   }
-  if(['plugin','plan','thread','fact'].includes(cmd)){
+  if(['plugin','plan','thread','fact','work'].includes(cmd)){
     const [action,id,...tail]=args
     let options={}
     if(cmd==='plugin'){
@@ -230,7 +232,13 @@ async function main() {
   }
   if (running.state !== 'ready') throw new Error('Service ' + running.state + '. Run opencot-agent start.')
   const session = flags.session || 'main'
-  const send = async prompt => print(await request(home, 'chat', { session, prompt }))
+  const send = async prompt => {
+    if(flags.execute&&!flags.json)console.error('如需审批，请在本机控制台打开对应会话，或从另一个终端执行 work status --session '+session)
+    const result=await request(home,'chat',{session,prompt,execute:flags.execute})
+    if(!flags.json&&result.execution)console.error(JSON.stringify(result.execution,null,2))
+    print(result)
+  }
+  if(flags.execute&&!args.length&&process.stdin.isTTY)throw Error('请指定这一次的执行目标。')
   if (args.length) return send(args.join(' '))
   if (!process.stdin.isTTY) return send(await input(100000))
   if (flags.json) throw new Error('Supply a prompt or pipe text for --json.')

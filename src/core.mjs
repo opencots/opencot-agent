@@ -41,6 +41,7 @@ export class Core {
     const fail = (message) => {
       if (this.#dead) return
       this.#dead = true
+      this.work?.abort(this)
       for (const entry of this.#pending.values()) entry.reject(new Error(message))
       this.#pending.clear()
       if (!this.#closing) onExit(this, message)
@@ -53,7 +54,22 @@ export class Core {
       let frame
       try { frame = JSON.parse(line) } catch { return }
       if (frame?.method) {
-        // P0 has no Electron handlers or other reverse RPC clients.
+        if(frame.method==='tool.external.cancel'){
+          this.work?.abort(this,frame.params?.invocationId)
+          return
+        }
+        if(frame.method==='tool.external.invoke' && frame.id!=null && this.work){
+          const p=frame.params
+          const respond=output=>{
+            if(this.#closing||this.#dead||!child.stdin.writable)return
+            const {invocationId,processEpoch,connectionEpoch,runId}=p
+            child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:frame.id,result:{
+              invocationId,processEpoch,connectionEpoch,runId,status:'completed',output
+            }})+'\n')
+          }
+          void this.work.invoke(this,p).then(respond,()=>respond({ok:false,reason:'Tool not authorized or unavailable.'}))
+          return
+        }
         if (frame.id != null && !this.#closing) child.stdin.write(JSON.stringify({
           jsonrpc: '2.0', id: frame.id, error: { code: -32601, message: 'Not available on this host' },
         }) + '\n')
@@ -148,7 +164,7 @@ export async function answer(core, sessionId, runId) {
   return final || last
 }
 
-export async function prepareSession(core, sessionId, remote = false, noTools = false) {
+export async function prepareSession(core, sessionId, remote = false, noTools = false, work) {
   const { workspace } = core.config
   await core.call('session.create', { sessionId, workspaceId, projectPath: workspace, runtime: 'opencot' })
   await core.call('session.settings.update', {
@@ -158,6 +174,10 @@ export async function prepareSession(core, sessionId, remote = false, noTools = 
   const catalog = await core.call('tool.catalog', { workspaceId, sessionId })
   for (const group of catalog.groups) {
     for (const tool of group.tools) {
+      if(!noTools&&!remote&&work?.allowed.has(tool.name)&&group.kind==='native'){
+        if(!tool.allowed)await core.call('tool.enablement.set',{sessionId,item:tool.name,enabled:true})
+        continue
+      }
       if (!tool.allowed) continue
       if (!noTools && remote && group.kind === 'native' && tool.name === 'create_file') continue
       if (!noTools && group.kind === 'native' && tool.capability === 'read' && workspaceTools.has(tool.name)) continue
@@ -192,16 +212,21 @@ export async function selectModel(core,override) {
 export async function chat(core, session, prompt, timeoutMs = 300_000, override, options = {}) {
   const sessionId = options.target ?? 'agent-' + session
   const { model, providerId } = await selectModel(core,override)
-  await prepareSession(core, sessionId, false, !!options.isolated)
+  const work=options.work
+  await prepareSession(core, sessionId, false, !!options.isolated, work)
   const notes = session.startsWith('probe-') || options.isolated ? undefined : await recall(core, prompt)
-  const injectedContext = [notes, options.context].filter(Boolean).join('\n') || undefined
-  const start = await core.call('run.start', { sessionId, model, prompt, metadata: { workspaceId, providerId, injectedContext } })
+  const injectedContext = [work?.context, notes, options.context].filter(Boolean).join('\n') || undefined
+  const input={sessionId,model,prompt,metadata:{workspaceId,providerId,injectedContext}}
+  work?.controller.signal.throwIfAborted()
+  const start = work ? await core.call('work.start',{input,key:work.key}) : await core.call('run.start',input)
   const runId = start.id || start.runId
+  if(work&&work.id!==runId)throw Error('Execution run mismatch.')
   if (!runId) throw new Error('Kernel did not return a run ID.')
   const deadline = Date.now() + timeoutMs
   let terminal = false
   try {
     while (Date.now() < deadline) {
+      work?.controller.signal.throwIfAborted()
       const { status } = await core.call('run.status', { runId })
       if (status === 'completed') {
         terminal = true

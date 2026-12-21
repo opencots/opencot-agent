@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+const titles={work_create:'新建文件',work_replace:'修改文件',work_plan:'执行计划',work_check:'校验文件',work_command:'运行预设命令',work_browser:'访问网页',work_search:'联网搜索',work_text:'处理文本'}
+const states={running:'处理中',completed:'已结束',planned:'已规划',verified:'已验证',denied:'已拒绝',expired:'审批已超时',cancelled:'已取消',failed:'未通过',waiting:'等待审批',executing:'执行中',issues:'部分操作未通过',interrupted:'已中断',no_action:'未收到执行结果'}
+const quote=x=>JSON.stringify(x,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16))
+const clock=n=>new Date(n).toLocaleTimeString('zh-CN',{hour12:false})
+export function workPanel({api,esc,showError}){
+  let timer, generation=0
+  function watch(node,session){
+    clearTimeout(timer)
+    const epoch=++generation
+    if(!node)return
+    let previous,updating=false
+    const alive=()=>node.isConnected&&epoch===generation
+    const refresh=async()=>{
+      if(!alive()||updating)return
+      updating=true
+      let after=3000
+      try{
+        const r=await api('work',{session,action:'status'})
+        if(!alive())return
+        after=r.state==='running'?850:3000
+        const next=JSON.stringify(r)
+        if(previous===next)return
+        previous=next
+        node.hidden=r.state==='idle'
+        if(node.hidden)return
+        const plan=r.events.findLast(e=>e.steps)
+        const p=r.pending
+        const active=r.state==='running'
+        const entries=r.events.filter(e=>!e.steps).map(e=>'<li><span>'+esc(titles[e.tool])+'</span> '+esc(e.path||e.command||'')+' <strong>'+esc(states[e.status]||e.status)+'</strong>'+
+          (e.reason?'<div class="danger">'+esc(e.reason)+'</div>':'')+
+          (e.sha256?'<div class="work-hash">SHA-256 '+esc(e.sha256)+'</div>':'')+'</li>').join('')
+        const planHtml=plan?'<ol>'+plan.steps.map((x,i)=>'<li'+(active&&i+1===plan.current?' class="work-current"':'')+'>'+esc(x)+'</li>').join('')+'</ol>':''
+        const review=p?'<div class="work-review"><strong>'+esc(titles[p.tool])+' · 仅允许本次操作</strong>'+
+          '<p>目标　'+esc(p.goal)+'</p><p>工作区　'+esc(p.workspace)+'</p>'+
+          '<p>'+esc(session)+' · 截止 '+clock(p.expires)+' · 请核对全部参数'+(['work_browser','work_search'].includes(p.tool)?'，批准后将向外部站点发送请求':'')+'</p>'+
+          (p.tool==='work_command'?'<p class="danger">以当前系统账户运行，可能执行项目代码。输出会交给当前模型，请核对程序和参数。</p>':'')+
+          '<pre dir="ltr">'+esc(quote(p.details))+'</pre><div class="row"><button type="button" class="btn primary" data-work="approve">批准本次</button>'+
+          '<button type="button" class="btn danger" data-work="deny">拒绝</button></div></div>':''
+        node.innerHTML='<div class="panel-top"><strong>'+(active?'本机执行':'最近一次执行')+' · '+esc(states[r.state]||r.state)+'</strong><small>'+esc(new Date(r.started).toLocaleString('zh-CN',{hour12:false}))+'</small>'+
+          (active?'<button type="button" class="btn text danger" data-work="cancel">停止执行</button>':'')+'</div>'+
+          (planHtml||entries?'<details '+(active?'open':'')+'><summary>计划与回执 · '+r.events.length+' 条</summary>'+planHtml+'<ul>'+entries+'</ul></details>':
+            active?'<small>正在等待模型选择工具…</small>':'<small>此轮未产生执行工具回执。</small>')+review
+        for(const button of node.querySelectorAll('[data-work]'))button.onclick=async()=>{
+          if(!alive()||!button.isConnected)return
+          const action=button.dataset.work
+          for(const b of node.querySelectorAll('button'))b.disabled=true
+          try{
+            await api('work',{session,action,id:action==='cancel'?r.id:p.id})
+          }catch(e){if(alive())showError(e)}
+          if(alive()){previous=null;clearTimeout(timer);void refresh()}
+        }
+      }catch(e){
+        if(alive()){
+          node.hidden=false
+          node.textContent='无法读取执行状态，请刷新控制台。'
+          previous=null
+        }
+      }finally{
+        updating=false
+        if(alive())timer=setTimeout(refresh,after)
+      }
+    }
+    void refresh()
+  }
+  return watch
+}

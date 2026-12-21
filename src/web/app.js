@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { extensions } from './extensions.js'
+import { workPanel } from './work.js'
 import { createPanel } from './models.js'
 const $ = selector => document.querySelector(selector)
 const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
@@ -82,6 +83,7 @@ const events = {
   'cloud.bind':'绑定账号设备','cloud.revoke':'撤销账号设备','models.list':'查看模型配置','models.add':'添加模型',
   'models.use':'切换模型','models.fallback':'更改备用模型','models.remove':'移除模型','models.discover':'读取平台模型','models.wallet':'查看用量',
   'conversation.list':'列出会话','conversation.history':'查看对话','conversation.send':'发送消息',
+  'work.run':'本机执行','work.approve':'批准一次操作','work.deny':'拒绝操作','work.cancel':'停止执行','work.status':'查看执行进度',
   'notes.list':'查看记忆','notes.add':'新增记忆',
   login:'登录',logout:'退出',grant:'签发设备',revoke:'撤销设备',devices:'查看设备',audit:'查看审计',
   'task.add':'新建任务','task.edit':'编辑任务','task.show':'查看任务','task.history':'查看执行记录',
@@ -225,7 +227,7 @@ function disconnected() {
 async function api(path, body = {}, bearer = session) {
   const response = await fetch('/api/' + path, { method: 'POST', headers: {
     ...(!remote?{Authorization:'Bearer '+bearer}:{}), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(['cloud','models'].includes(path)?90000:path==='conversation' && body.action==='send' ? 365000 : path === 'update' || path === 'backup' ? 180000 : 60000) })
+    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(['cloud','models'].includes(path)?90000:(path==='conversation' && body.action==='send')||(path==='work'&&body.action==='run') ? 365000 : path === 'update' || path === 'backup' ? 180000 : 60000) })
   if (response.status === 401 && path!=='login') disconnected()
   const result = await response.json()
   if (!response.ok) throw new Error(result.error)
@@ -520,6 +522,7 @@ const workspacePage = key=>['conversation','notes'].includes(key)
 let thread='main', noteDraft='', workspaceEpoch=0, sending=false
 const drafts=new Map()
 const modelNotices=new Map()
+const watchWork=workPanel({api,esc,showError})
 
 function workspacePageHtml() {
   const chat=page==='conversation'
@@ -533,7 +536,9 @@ function workspacePageHtml() {
       <strong id="current-name">${esc(thread)}</strong>
       ${remote?'':'<label class="thread-choice" hidden>会话模型<select id="thread-model" aria-label="会话模型" disabled></select></label>'}</form>`:''}
     <div class="stream" role="log" aria-live="polite">正在读取…</div>
+    ${chat&&!remote&&!data.instance.service?'<section id="work-log" hidden aria-live="polite"></section>':''}
     <form id="compose">
+      ${chat&&!remote&&!data.instance.service?'<label class="work-mode"><input id="work-once" type="checkbox">本次执行任务 <small>可自动选工具，写文件、运行命令和联网逐次审批</small></label>':''}
       <textarea name="text" required rows="3" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?'向智能体发送消息…':'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
       <div class="panel-top"><small>${chat?'Ctrl + Enter 发送 · 点击刷新同步其他设备的消息':'展示最近 100 条 · Telegram 私聊记忆单独存储'}</small>
       <button class="btn primary">${icon(chat?'arrow':'plus',16)}${chat?'发送':'保存记忆'}</button></div>
@@ -564,11 +569,12 @@ async function loadWorkspace() {
   const composer=$('#compose')
   const waiting=chat && sending
   composer.text.disabled=composer.querySelector('button').disabled=!!waiting
+  if($('#work-once'))$('#work-once').disabled=!!waiting
   try {
     if (chat) {
       const [list,result]=await Promise.all([api('conversation',{action:'list'}),
         api('conversation',{action:'history',session:thread})])
-      if (!stream.isConnected) return
+      if (!stream.isConnected||(!waiting&&sending)) return
       $('#threads').innerHTML=list.sessions.map(s=>`<option value="${esc(s.name)}"></option>`).join('')
       fillModelPicker($('#thread-model'),result)
       const notice=modelNotices.get(thread)
@@ -603,10 +609,13 @@ async function compose(value,fromPicker=false) {
   if ($('#thread-model')) $('#thread-model').disabled=true
   form.text.disabled=true
   form.querySelector('button').disabled=true
+  $('.stream .blank')?.remove()
   $('.stream').insertAdjacentHTML('beforeend',`<article class="mine"><small>你</small><p>${esc(value)}</p></article><small>智能体正在处理消息…</small>`)
   $('.stream').scrollTop=$('.stream').scrollHeight
   try {
-    const result=await api('conversation',{action:'send',session:name,prompt:value})
+    const execute=!fromPicker&&!remote&&Boolean($('#work-once')?.checked)
+    if($('#work-once')) { $('#work-once').checked=false; $('#work-once').disabled=true }
+    const result=await api(execute?'work':'conversation',{action:execute?'run':'send',session:name,prompt:value})
     if (epoch===workspaceEpoch) {
       if (!fromPicker) drafts.delete(name)
       if (result.control) modelNotices.set(name,{kind:result.control,text:result.reply})
@@ -641,6 +650,7 @@ document.addEventListener('keydown',e=>{
 function render() {
   if (workspacePage(page)) {
     $('#main').innerHTML=workspacePageHtml()
+    watchWork($('#work-log'),thread)
     void loadWorkspace()
     return
   }

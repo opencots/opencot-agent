@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-21 by OpenCoT Agent contributors to isolate local work calls.
 // Modified 2026-12-21 by OpenCoT Agent contributors to gate Telegram tools.
 // Modified 2026-12-21 by OpenCoT Agent contributors for read-only scheduled turns.
 
@@ -218,6 +219,16 @@ impl opencot_tool_broker::ExternalToolExecutor for ExternalToolStdioExecutor {
         cancel: CancellationToken,
     ) -> Result<BrokerToolResult, ToolError> {
         let invocation = request.invocation;
+        // Work tools can spend only a local execution turn. Even a guessed
+        // name or a leaked session override cannot grant another run access.
+        let local_work = invocation.tool_name.starts_with("work_");
+        if local_work
+            && !invocation.run_id.as_ref().is_some_and(|id| id.as_str().starts_with("work-"))
+        {
+            return Err(ToolError::PermissionDenied {
+                tool_name: invocation.tool_name.clone(), required: vec![],
+            });
+        }
         // Captured before `params` takes the definition fields it needs, so the
         // timeout/closed arms can tell a declared write tool from a read one.
         let read_only_hint = request.definition.read_only_hint;
@@ -273,7 +284,11 @@ impl opencot_tool_broker::ExternalToolExecutor for ExternalToolStdioExecutor {
             self.pending.lock().await.remove(&request_id);
             return Err(error);
         }
-        let timeout = tokio::time::sleep(self.timeout);
+        let timeout = tokio::time::sleep(if local_work {
+            Duration::from_secs(125)
+        } else {
+            self.timeout
+        });
         tokio::pin!(timeout);
         let response = tokio::select! {
             response = receiver => response.map_err(|_| connection_closed_error(read_only_hint))?,

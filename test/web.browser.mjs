@@ -15,6 +15,45 @@ const cli = process.env.TEST_AGENT_CLI || fileURLToPath(new URL('../src/cli.mjs'
 const driver = process.env.OPENCOT_TEST_PLAYWRIGHT
 const captures = process.env.OPENCOT_TEST_CAPTURES
 
+test('Chrome: explicit one-turn work mode, exact owner review and verified receipt', {skip:!driver,timeout:45000},async t=>{
+  const {run,home,init}=await sandbox(t,data=>!data.tools?.length||data.messages.some(m=>m.role==='tool')
+    ? {role:'assistant',content:'收到文件回执'}
+    : {role:'assistant',tool_calls:[{index:0,id:'browser-file',type:'function',
+      function:{name:'work_create',arguments:JSON.stringify({path:'summary.md',content:'<img src=x onerror=alert(1)> 本次工作'})}}]})
+  await run([...init,'--auth','none'])
+  await run(['start'])
+  const web=await openConsole(home,0)
+  const {chromium}=createRequire(import.meta.url)(driver)
+  const browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+  t.after(async()=>{await browser.close();await web.close()})
+  const page=await browser.newPage({viewport:{width:1240,height:900}})
+  page.setDefaultTimeout(11000)
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  try{
+    await page.goto(web.url)
+    await page.click('[data-page=conversation]')
+    await page.check('#work-once')
+    await page.fill('#compose textarea','请创建本次工作摘要')
+    await page.click('#compose button')
+    await page.waitForSelector('[data-work=approve]')
+    assert.equal(await page.locator('#work-log img').count(),0)
+    assert.match(await page.innerText('.work-review'),/summary\.md/)
+    assert.equal(await page.isChecked('#work-once'),false)
+    if(captures)await page.screenshot({path:join(captures,'review.png'),fullPage:true})
+    await page.click('[data-work=approve]')
+    await page.getByText('收到文件回执',{exact:true}).waitFor()
+    await page.waitForSelector('#work-log summary')
+    await page.click('#work-log summary')
+    await page.getByText('已验证',{exact:true}).waitFor()
+    assert.equal(await page.isChecked('#work-once'),false)
+    assert.deepEqual(errors,[])
+  }finally{
+    const status=await run(['work','status'])
+    if(status.state==='running')await run(['work','cancel',status.id]).catch(()=>{})
+  }
+})
+
 test('Chrome: initialize, launch, edit and run a reminder, monitor, back up, stop, sign out', { skip: !driver, timeout: 90000 }, async t => {
   const { home, run } = await sandbox(t)
   const { chromium } = createRequire(import.meta.url)(driver)
