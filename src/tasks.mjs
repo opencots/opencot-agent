@@ -32,7 +32,8 @@ async function fingerprint(root, name) {
 }
 
 function parse(row) {
-  return row && { ...JSON.parse(row.spec), id: row.id, state: row.state, next: row.due, lastHash: row.last_hash }
+  return row && { ...JSON.parse(row.spec), id: row.id, state: row.state, next: row.due,
+    lastHash: row.last_hash, revision: digest(JSON.stringify([row.spec, row.due])) }
 }
 
 export async function openTasks(home, config, current, channel) {
@@ -118,7 +119,8 @@ export class Tasks {
       nextLocal: next == null ? null : clock(task.zone).display(next), missed: task.missed,
       notify: task.notify, destination: task.binding ? 'telegram' : 'local',
       last: detail ? info : info?.state, delivery: info?.delivery,
-      ...(detail ? { prompt: task.prompt, message: task.message, watch: task.watch,
+      ...(detail ? { prompt: task.prompt, message: task.message, watch: task.watch, remote: task.remote,
+        revision: task.revision, every: task.interval, cron: task.cron,
         quiet: task.quiet, limit: task.limit, workspace: task.workspace } : {}) }
   }
 
@@ -128,9 +130,9 @@ export class Tasks {
     return { active, next: due, error: this.error, memory: this.memory.timer(this.memory.scopes[0]) }
   }
 
-  async add(options, text, remoteKey, now) {
+  async add(options, text, remoteKey, now, editing) {
     const remote = Boolean(remoteKey)
-    const id = remote ? digest(remoteKey).slice(0, 12) : key().slice(0, 12)
+    const id = editing?.id ?? (remote ? digest(remoteKey).slice(0, 12) : key().slice(0, 12))
     if (remote && this.get(id)) return this.view(this.get(id))
     const { cron, at, every, watch, message, quiet } = options
     const zone = clock(options.tz).zone
@@ -153,6 +155,22 @@ export class Tasks {
       profile: this.profile, workspace: this.config.workspace }
     const due = cron ? await nextCron(this.current(), cron, zone, now)
       : at ? timestamp(at, now) : now + (interval || 0)
+    if (editing) {
+      // Calendar queries yield to other local requests and the scheduler.
+      // Revalidate before replacing the plan. Keep its ID and run history.
+      this.transaction(() => {
+        const live = this.get(id)
+        if (!live || live.remote || !this.valid(live) || !['active', 'paused'].includes(live.state) ||
+            live.revision !== options.revision || live.next !== editing.next || this.busy(id)) {
+          throw new Error('Task changed or is busy. Refresh before editing.')
+        }
+        this.db.prepare('UPDATE tasks SET spec=?, due=?, last_hash=NULL WHERE id=?').run(JSON.stringify(spec), due, id)
+        // Don't deliver a result from the previous plan under the new name.
+        this.db.prepare("UPDATE occurrences SET notice='cancelled' WHERE task=? AND notice='pending'").run(id)
+        this.db.prepare('UPDATE occurrences SET fingerprint=NULL WHERE task=? AND fingerprint IS NOT NULL').run(id)
+      })
+      return this.view(this.get(id))
+    }
     this.db.prepare("INSERT INTO tasks(id,spec,state,due,created) VALUES(?,?,'active',?,?)")
       .run(id, JSON.stringify(spec), due, now)
     return this.view(this.get(id))
@@ -169,6 +187,7 @@ export class Tasks {
     if (!visible(task)) throw new Error('Unknown task.')
     const { id } = task
     if (action === 'show') return this.view(task, true)
+    if (action === 'edit' && !remoteKey) return this.add(options, options.prompt || '', null, now, task)
     if (action === 'history') {
       const rows = this.db.prepare('SELECT * FROM occurrences WHERE task=? ORDER BY seq DESC LIMIT 30').all(id)
       return { runs: rows.map(row => this.runInfo(task, row)) }
@@ -188,6 +207,7 @@ export class Tasks {
     } else if (action === 'resume' && task.state === 'paused') {
       const due = task.cron ? await nextCron(this.current(), task.cron, task.zone, now)
         : task.every ? now + task.every : task.next
+      if (this.get(id)?.revision !== task.revision) throw new Error('Task changed. Refresh before resuming.')
       this.db.prepare("UPDATE tasks SET state='active',due=? WHERE id=? AND state='paused'").run(due, id)
     } else if (action === 'run') {
       if (this.busy(id)) throw new Error('A task occurrence is already running.')
@@ -217,7 +237,7 @@ export class Tasks {
         // may have arrived while the core was computing the next occurrence.
         if (this.busy(task.id)) return
         const changed = this.db.prepare(`UPDATE tasks SET state=?,due=?
-          WHERE id=? AND state='active' AND due=?`).run(next == null ? 'finished' : 'active', next, task.id, task.next)
+          WHERE id=? AND state='active' AND due=? AND spec=?`).run(next == null ? 'finished' : 'active', next, task.id, task.next, row.spec)
         if (changed.changes) this.insert(task.id, 'scheduled:' + task.next, task.next,
           late ? 'missed' : 'scheduled', skip, now)
       })

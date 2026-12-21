@@ -1,0 +1,557 @@
+// SPDX-License-Identifier: MIT
+const $ = selector => document.querySelector(selector)
+const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const icons = {
+  overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  tasks: 'M5 4h14q2 0 2 2v13q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM7 2v4m10-4v4M3 9h18m-13 6 2.5 2.5L16 12',
+  health: 'M2 12h5l3-9 4 18 3-9h5',
+  maintenance: 'M3 4h18v5H3zM5 9v11h14V9m-9 4h4',
+  settings: 'M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10M7 4h4v4H7zM14 10h4v4h-4zM7 16h4v4H7z',
+  terminal: 'M3 4h18v16H3zM7 9l3 3-3 3m5 0h5',
+  logout: 'M10 4H4v16h6m-1-8h12m-4-4 4 4-4 4',
+  refresh: 'M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6m-5 5a8 8 0 0 0 14 4l3-3m0 6v-6h-6',
+  plus: 'M12 5v14M5 12h14', close: 'm6 6 12 12M18 6 6 18',
+  stop: 'M5 5h14v14H5z', pause: 'M8 5v14M16 5v14', play: 'M6 4l13 8-13 8z',
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
+  chip: 'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+  disk: 'M3 14l3-10h12l3 10v6H3zM3 14h18m-4 3h.1M13 17h.1',
+  arrow: 'M4 12h16m-6-6 6 6-6 6', menu: 'M3 6h18M3 12h18M3 18h18',
+  right: 'm9 5 7 7-7 7', search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6',
+  check: 'm4 12 5 5L20 6', edit: 'M4 16 16 4l4 4L8 20H4zM13 7l4 4',
+  help: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M9.5 9a2.5 2.5 0 1 1 4.4 1.6L12 13v.5m0 3h.01',
+  shield: 'M12 2 4 5v7c0 5 5 8 8 10 3-2 8-5 8-10V5zM8.5 12l2.5 2.5 5-5',
+  bell: 'M4 17h16l-2-3V9a6 6 0 1 0-12 0v5zm6 3q2 2 4 0',
+  file: 'M5 3h9l5 5v13H5zM14 3v5h5M9 12h6m-6 4h6',
+  layers: 'm12 3 10 5-10 5L2 8zm-10 9 10 5 10-5M2 16l10 5 10-5',
+  warn: 'M12 3 2 21h20L12 3zm0 6v5m0 3h.01',
+  calendar: 'M4 5h16v16H4zM4 10h16M8 3v4m8-4v4m-7 8h6',
+  logs: 'M5 4h14v16H5zm4 5h6m-6 4h6m-6 4h3',
+}
+function icon(name, size = 18) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${icons[name]}"/></svg>`
+}
+const pages = { overview: '运行概览', tasks: '任务管理', health: '健康监控', maintenance: '备份与升级', settings: '实例配置' }
+const labels = { ready: '运行中', stopped: '已停止', recovering: '恢复中', updating: '升级中', stopping: '停止中',
+  healthy: '健康', degraded: '需关注', down: '不可用', active: '已启用', paused: '已暂停', finished: '已结束',
+  queued: '排队中', running: '执行中', completed: '执行成功', failed: '失败', skipped: '已跳过', interrupted: '已中断',
+  blocked: '配置已变更', cancelled: '已取消', cancelling: '取消中', sent: '已发送', pending: '待发送',
+  uncertain: '待确认', off: '仅本地', sending: '发送中', unchanged: '无变化', superseded: '已替代', enqueued: '已入队' }
+const reasons = { 'kernel-unreachable':'内核无响应', 'kernel-slow':'心跳较慢', 'scheduler-error':'调度出错',
+  'memory-error':'记忆维护出错', 'task-overdue':'任务逾期', 'telegram-error':'消息通道异常', 'telegram-stale':'消息轮询超时',
+  'deliveries-to-review':'有消息待核对', 'queue-backlog':'消息积压', 'low-disk':'磁盘空间不足', 'disk-unavailable':'磁盘不可用',
+  'backup-failed':'备份失败', 'update-failed':'升级检查或安装失败', 'history-write-failed':'历史记录写入失败', unreachable:'无法连接实例' }
+const label = x => labels[x] ?? reasons[x] ?? x ?? '—'
+function badge(x) {
+  const color = ['healthy','ready','completed','active','sent'].includes(x) ? 'green' :
+    ['failed','interrupted','down','blocked'].includes(x) ? 'red' : ['degraded','paused','recovering'].includes(x) ? 'orange' :
+      ['queued','running','updating'].includes(x) ? 'blue' : 'gray'
+  return `<span class="badge ${color}"><i></i>${esc(label(x))}</span>`
+}
+const pad = n => String(n).padStart(2,'0')
+function stamp(value, mode = 'full') {
+  if (value == null) return '—'
+  const d = new Date(value)
+  if (!Number.isFinite(+d)) return '—'
+  const t = pad(d.getHours()) + ':' + pad(d.getMinutes())
+  if (mode === 'short') return t
+  if (mode === 'time') return t + ':' + pad(d.getSeconds())
+  return pad(d.getMonth()+1) + '-' + pad(d.getDate()) + ' ' + t
+}
+const age = n => n == null ? '—' : n < 60 ? n + ' 秒' : n < 3600 ? Math.floor(n/60) + ' 分钟'
+  : Math.floor(n/3600) + ' 小时 ' + Math.floor(n%3600/60) + ' 分'
+const size = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.ceil(n/1024) + ' KB'
+const btn = (action, title, glyph, cls = '', id = '') =>
+  `<button type="button" class="btn ${cls}" data-do="${action}" data-id="${esc(id)}">${glyph ? icon(glyph,16) : ''}${esc(title)}</button>`
+const tool = (action, title, glyph, id = '') =>
+  `<button type="button" class="tool" title="${esc(title)}" aria-label="${esc(title)}" data-do="${action}" data-id="${esc(id)}">${icon(glyph)}</button>`
+const rows = items => `<dl>${items.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd title="${esc(v)}">${esc(v ?? '—')}</dd></div>`).join('')}</dl>`
+const blank = (glyph, text, extra = '') => `<div class="blank"><span>${icon(glyph,26)}</span><b>${esc(text)}</b>${extra}</div>`
+const dialogs = $('#dialog')
+let session = sessionStorage.getItem('session')
+let data, service, policy, page = 'overview', metric = 'pingMs', windowMin = 15, filter = '', search = '', live = []
+let lastSync, pending, locked = false, timer, modal, taskDetail
+const ready = () => data.instance.state === 'ready'
+const errors = [
+  [/Task changed|Configuration changed/, '计划或配置已更改，请刷新后重新编辑。'],
+  [/profile changed|cancelled or/, '任务已取消或关联配置已变化。'],
+  [/already running|busy|in progress/i, '有操作正在进行，请稍后再试。'],
+  [/OPENCOT_AGENT_API_KEY/, '请在终端设置 OPENCOT_AGENT_API_KEY 后启动智能体。'],
+  [/TELEGRAM_TOKEN/, '请在终端设置机器人令牌后启动智能体。'],
+  [/elevated/, '管理 Windows 服务需要从管理员终端运行控制台。'],
+  [/HTTPS/, '远程服务请使用 HTTPS 地址，不可带用户名、密码、参数或片段。'],
+  [/future ISO|Invalid time/, '请选择未来的有效时间。'],
+  [/cron|schedule.next/i, '请检查 Cron 表达式，需包含分、时、日、月、星期五个字段。'],
+  [/--every/, '间隔需在 5 秒到 366 天之间，如 30m。'],
+  [/timezone/i, '请使用 IANA 时区，如 Asia/Shanghai。'],
+  [/--quiet|HH:mm/, '请检查时间格式，例如 22:00-07:00。'],
+  [/workspace file/, '监测路径必须是工作区下的相对路径，且不能包含隐藏目录。'],
+  [/expose the profile/, '工作区不能包含智能体数据目录。'],
+  [/Release request/, '获取版本或校验失败，当前版本保持不变。'],
+  [/Invalid task|Unknown task/, '无法执行此操作，请刷新任务。'],
+  [/maintenance unavailable|Unknown action/i, '请先将后台实例升级到 v0.6.0 或更高版本。'],
+  [/Bind Telegram/, '请先在终端绑定 Telegram。'],
+]
+const explain = error => errors.find(([regex]) => regex.test(error.message))?.[1] || error.message
+
+function disconnected() {
+  clearInterval(timer)
+  sessionStorage.removeItem('session')
+  session = null
+  dialogs.close()
+  dialogs.replaceChildren()
+  $('#toast').hidden = true
+  $('#bar').hidden = $('#rail').hidden = $('#notice').hidden = $('#scrim').hidden = true
+  $('#main').innerHTML = `<div class="splash"><span class="round">${icon('shield',28)}</span><h2>需要本机授权</h2><p>请在终端重新运行 <code>opencot-agent web</code>，使用新链接打开控制台。</p></div>`
+}
+async function api(path, body = {}, bearer = session) {
+  const response = await fetch('/api/' + path, { method: 'POST', headers: {
+    Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(path === 'update' || path === 'backup' ? 180000 : 60000) })
+  if (response.status === 401) disconnected()
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.error)
+  return result
+}
+let toastTimer
+function notify(text, bad = false) {
+  $('#toast').textContent = text
+  $('#toast').className = bad ? 'bad' : ''
+  $('#toast').hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { $('#toast').hidden = true }, 3600)
+}
+function navigation() {
+  $('#rail').hidden = $('#bar').hidden = false
+  $('#nav').innerHTML = Object.entries(pages).map(([key, title]) =>
+    (key === 'overview' ? '<small>工作台</small>' : key === 'maintenance' ? '<small>系统管理</small>' : '') +
+    `<button data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key,19)}${title}${key==='tasks' ? '<span id="nav-total"></span>' : ''}</button>`).join('')
+  $('#footer').innerHTML = `<div class="foot-info">${icon('shield')}<div>仅本机访问<small>控制台 v${esc(data.version)}</small></div>${tool('logout','退出控制台','logout')}</div>`
+  $('#bar').innerHTML = `<div class="row trail">${tool('menu','打开菜单','menu')}${icon('terminal',17)} 本机实例 ${icon('right',14)} <strong>${pages[page]}</strong></div>
+    <div class="row sync"><span id="updated"></span>${tool('refresh','刷新数据','refresh')}<i></i>${tool('help','使用帮助','help')}</div>`
+  document.title = pages[page] + ' · OpenCoT Agent'
+  bar()
+}
+function bar() {
+  if (!$('#updated')) return
+  $('#updated').textContent = '更新于 ' + stamp(lastSync,'time')
+  $('#nav-total').textContent = ready() ? data.tasks.filter(t=>['active','running','queued','paused'].includes(t.state)).length : ''
+}
+function heading(title, subtitle, actions = '', pill = '') {
+  return `<div class="heading"><div><h1>${title}${pill}</h1><p>${esc(subtitle)}</p></div><div class="row actions">${actions}</div></div>`
+}
+function power() {
+  if (!data.config) return btn('setup','配置实例','settings','primary')
+  if (ready() || data.instance.state === 'recovering') return btn('stop','停止实例','stop')
+  return data.instance.state === 'stopped' ? btn('start','启动实例','play','primary') : ''
+}
+function offline() {
+  return `<section>${blank('terminal', data.config ? '启动实例后即可管理此项' : '请先配置智能体', power())}</section>`
+}
+function stats() {
+  const n = data.now
+  const cards = [
+    ['内核延迟','health','green',n.pingMs,'ms', 'pingMs'],
+    ['进程内存','chip','blue',n.workerRss && Math.round(n.workerRss/1048576),'MB','workerRss'],
+    ['启用任务','tasks','purple', ready() ? data.tasks.filter(t=>t.state==='active').length : null,'个','tasks'],
+    ['可用磁盘','disk','orange',n.freeBytes && (n.freeBytes/1073741824).toFixed(1),'GB','freeBytes'],
+  ]
+  return `<div class="stats">${cards.map(([name,glyph,color,value,unit,field]) =>
+    `<section><div class="row"><span class="symbol ${color}">${icon(glyph,19)}</span>${name}</div><div class="reading"><strong>${value ?? '—'}</strong>${value == null ? '' : unit}
+      <small>${field === 'tasks' ? '执行中 ' + (n.tasks ?? 0) : spark(field,color)}</small></div></section>`).join('')}</div>`
+}
+function spark(field,color) {
+  const a = live.slice(-24).map(x=>x[field]).filter(Number.isFinite)
+  if (a.length<2) return ''
+  const top = Math.max(...a), bottom = Math.min(...a)
+  const spread = Math.max(top-bottom,top*.012,1)
+  const points = a.map((x,i)=>`${i*84/(a.length-1)},${15-((x-(top+bottom)/2)/spread)*22}`).join(' ')
+  return `<svg class="spark ${color}" viewBox="0 0 86 30" aria-hidden="true"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`
+}
+
+const metrics = { pingMs:['内核延迟','ms',1], workerRss:['进程内存','MB',1048576] }
+function chart() {
+  const [name,unit,div] = metrics[metric]
+  const end = lastSync, earliest = end-windowMin*60000
+  const points = live.filter(s=>Date.parse(s.at)>=earliest && Number.isFinite(s[metric]))
+    .map(s => ({ at:Date.parse(s.at), value:Math.round(s[metric]/div*10)/10 }))
+  const start = points.length>1 ? Math.min(points[0].at,end-10000) : earliest
+  const max = Math.max(1, ...points.map(p=>p.value))
+  const step = [1,2,5,10,20,50,100,200,500,1000,2000,5000,10000,50000].find(x=>x*4>max) || Math.ceil(max/4)
+  const width = Math.max(280, Math.round($('#plot')?.clientWidth || 600))
+  const short = end-start < 360000
+  const right = width - (short ? 27 : 18), left = step > 100 ? 48 : 34, base = 168
+  const x = n => left + (right - left) * n
+  const y = n => base - 145*n
+  const grid = Array.from({length:5},(_,i)=>`<text x="${left-10}" y="${y(i/4)+4}" text-anchor="end">${step*i}</text><path class="grid" d="M${left} ${y(i/4)}H${right}"/>`).join('')
+  const ticks = width < 400 ? 3 : 5
+  const times = Array.from({length:ticks+1},(_,i)=>`<text x="${x(i/ticks)}" y="194" text-anchor="middle">${stamp(start+(end-start)*i/ticks,short?'time':'short')}</text>`).join('')
+  let shapes = '', segment = []
+  points.forEach((p,i) => {
+    const a = x(Math.min(1,(p.at-start)/(end-start))), b = y(p.value/(step*4))
+    segment.push([a,b])
+    if (!points[i+1] || points[i+1].at - p.at > 75000) {
+      const line = 'M'+segment.map(pair=>pair.join(' ')).join(' L')
+      shapes += `<path d="${line}V${base}H${segment[0][0]}Z" fill="url(#fade)"/><path d="${line}" class="graph-line"/><circle cx="${a}" cy="${b}" r="6" fill="#12aa8e" opacity=".18"/><circle cx="${a}" cy="${b}" r="3.5" fill="#078771" stroke="white"/>`
+      segment = []
+    }
+    shapes += `<circle class="hit" cx="${a}" cy="${b}" r="5"><title>${stamp(p.at,'time')} · ${p.value} ${unit}</title></circle>`
+  })
+  return `<section class="panel graph"><div class="panel-top"><h2>性能趋势</h2>
+    <select id="range" aria-label="查看时段" class="compact">${[15,30,60,120].map(n=>`<option value="${n}" ${windowMin===n?'selected':''}>近 ${n<60?n+' 分钟':n/60+' 小时'}</option>`).join('')}</select></div>
+    <div class="graph-head"><div class="tabs">${Object.entries(metrics).map(([k,[title]])=>`<button data-do="metric" data-id="${k}" aria-pressed="${metric===k}">${title}</button>`).join('')}</div>
+    <span class="muted">单位 ${unit}</span></div>
+    <div id="plot"><svg role="img" aria-label="${name}趋势" width="100%" height="205" viewBox="0 0 ${width} 205" preserveAspectRatio="none">
+    <defs><linearGradient id="fade" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#14ad92" stop-opacity=".23"/><stop offset="100%" stop-color="#14ad92" stop-opacity=".015"/></linearGradient></defs>
+    ${grid}${times}${shapes}</svg>${points.length<2?`<span class="waiting">${ready()?'正在积累运行数据':'此时段暂无采样'}</span>`:''}</div></section>`
+}
+function taskTable(tasks, small=false) {
+  if (!tasks.length) return blank('calendar', small?'暂无任务计划':'没有匹配的任务',small && ready()?btn('new','创建第一个任务','plus','text'):'')
+  return `<div class="table-wrap"><table><thead><tr><th>任务名称</th><th>状态</th><th>执行计划</th><th>下次执行</th><th>最近结果</th><th>操作</th></tr></thead>
+    <tbody>${tasks.map(t=>{
+      const name = t.name, id=esc(t.id)
+      const schedule = t.schedule === 'once' ? '单次执行' : /^\d+[smhd]$/.test(t.schedule) ? '每 '+t.schedule : t.schedule
+      const playable = ['active','paused','finished'].includes(t.state)
+      return `<tr><td><button class="task-title" data-do="detail" data-id="${id}" title="${esc(name)}"><span class="symbol ${t.notify==='off'?'blue':'green'}">${icon(t.notify==='off'?'calendar':'bell',16)}</span><b>${esc(name)}</b></button></td>
+      <td>${badge(t.state)}</td><td class="mono">${esc(schedule)}</td><td title="${esc(t.zone)}">${t.nextLocal && t.state==='active'?esc(t.nextLocal.slice(5,16)):'—'}</td>
+      <td class="${t.last==='failed'?'danger':''}">${esc(label(t.last))}</td>
+      <td><div class="row commands">${playable?tool('run','立即执行','play',id):''}${!small && t.state==='active'?tool('pause','暂停','pause',id):''}${!small && t.state==='paused'?tool('resume','恢复','refresh',id):''}${tool('detail','查看详情','right',id)}</div></td></tr>`
+    }).join('')}</tbody></table></div>`
+}
+function overview() {
+  const { instance:n, config:c, now } = data
+  const mode = n.service || service?.installed ? 'Windows 服务' : '普通后台'
+  return heading('运行概览', ready()?'已连续运行 ' + age(now.uptimeSec) + '   ·   内核重启 ' + now.restarts + ' 次':'本机智能体的运行状态与任务计划',
+    power() + (ready()?btn('new','新建任务','plus','primary'):''), badge(n.state)) +
+    (now.status!=='healthy'&&n.state!=='stopped'?`<div class="warning">${icon('warn')}${esc(now.reasons.map(label).join(' · '))}${btn('seehealth','查看监控','right','text')}</div>`:'')+
+    stats() + `<div class="split">${chart()}<section class="panel info"><div class="panel-top"><h2>实例信息</h2>${tool('setup','查看配置','settings')}</div>
+    ${rows([['运行模式', mode],['当前模型',c?.model],['运行版本',n.version?'v'+n.version:'—'],['进程 PID',n.pid],['内核 PID',n.kernelPid],['工作区',c?.workspace]])}
+    </section></div>
+    <section><div class="panel-top inset"><h2>最近任务</h2>${btn('seeTasks','查看全部','arrow','text after')}</div>
+    ${ready()?taskTable(data.tasks.slice(0,5),true):blank('calendar','启动实例后查看任务')}</section>`
+}
+function filtered() {
+  return data.tasks.filter(t=>(!filter||t.state===filter||(filter==='done'&&['cancelled','finished'].includes(t.state))) &&
+    (t.name+' '+t.id).toLowerCase().includes(search.toLowerCase()))
+}
+function taskPage() {
+  const head = heading('任务管理','安排定时任务、文件监测和提醒，查看每次执行的结果。',ready()?btn('new','新建任务','plus','primary'):power())
+  if (!ready()) return head+offline()
+  return head+`<section><div class="filters"><label class="search">${icon('search',17)}<input id="query" placeholder="搜索任务名称或编号" value="${esc(search)}" aria-label="搜索任务"></label>
+    <select id="filter" class="compact" aria-label="筛选状态">${Object.entries({'':'全部状态',active:'已启用',paused:'已暂停',running:'执行中',queued:'排队中',done:'已结束',blocked:'配置已变更'}).map(([k,title])=>`<option value="${k}" ${filter===k?'selected':''}>${title}</option>`).join('')}</select>
+    <span class="muted" id="count">共 ${filtered().length} 项</span></div><div id="task-list">${taskTable(filtered())}</div></section>`
+}
+function monitoring() {
+  const n=data.now, t=n.telegram
+  const issues = n.reasons.map(label).join(' · ')
+  const history=data.samples.slice(-40).reverse()
+  return heading('健康监控','每 30 秒采样，保留最近 288 条记录。',power(),badge(n.status))+
+    (issues ? `<div class="warning">${icon('warn')}${esc(issues)}</div>`:'')+stats()+`<div class="split">${chart()}
+    <section class="panel info"><div class="panel-top"><h2>调度与投递</h2>${icon('layers')}</div>
+    ${rows([['当前对话',n.chats],['执行中任务',n.tasks],['下次任务',stamp(n.nextTask)],['Telegram',t?'已绑定':'未连接'],
+      ['待收 / 待发', t?t.incoming+' / '+t.outgoing:'—'],['待审批 / 待核对', t?t.approvals+' / '+t.review:'—']])}</section></div>
+    <section><div class="panel-top inset"><h2>健康记录</h2><span class="muted">最近 ${history.length} 条</span></div>
+    <div class="table-wrap"><table><thead><tr><th>采样时间</th><th>状态</th><th>内核延迟</th><th>进程内存</th><th>运行任务</th><th>诊断</th></tr></thead>
+    <tbody>${history.map(r=>`<tr><td>${stamp(r.at)}</td><td>${badge(r.status)}</td>
+      <td>${esc(r.pingMs ?? '—')} ms</td><td>${size(r.workerRss)}</td><td>${esc(r.tasks??'—')}</td><td>${esc(r.reasons.map(label).join('、')||'—')}</td></tr>`).join('')}</tbody></table></div></section>`
+}
+
+const field = (label, name, value, attrs = '', hint = '') =>
+  `<label>${label}<input name="${name}" value="${esc(value)}" ${attrs}>${hint?`<small>${esc(hint)}</small>`:''}</label>`
+const select = (label,name,value,opts) =>
+  `<label>${label}<select name="${name}">${Object.entries(opts).map(([v,k])=>`<option value="${v}" ${v===value?'selected':''}>${k}</option>`).join('')}</select></label>`
+const save = title => `<button type="submit" class="btn primary">${icon('check',16)}${title}</button>`
+function settings() {
+  const {config:c,instance:n}=data
+  const auth = { none:'无需密钥',env:'环境变量' }
+  if (data.platform==='win32') auth.stored='Windows 加密存储'
+  const stop = n.state !== 'stopped'
+  const reason = c?.bound?'请先在终端解除 Telegram 绑定。': service?.installed?'请先在终端卸载此实例的 Windows 服务，再更改模型配置。':
+    stop?'请先停止实例，再更改模型或工作区。':''
+  const memory=n.memory
+  return heading(c?'实例配置':'设置第一个实例',c?'管理模型连接、工作区与记忆维护时间。':'填写兼容 OpenAI 的模型服务信息，保存后启动智能体。',c?power():'',c?badge(n.state):'')+
+    `<div class="split forms"><section class="panel">
+    <h2>模型与工作区</h2>
+    ${reason?`<div class="note">${icon('shield')}${reason}</div>`:''}
+    <form id="config" data-revision="${esc(c?.revision)}"><fieldset ${reason?'disabled':''}>
+      ${field('模型服务地址','baseUrl',c?.baseUrl??'http://127.0.0.1:11434/v1','type="url" required maxlength="2048"','本机服务支持 HTTP，远程地址需要 HTTPS。')}
+      <div class="pair">${field('模型名称','model',c?.model??'qwen2.5:7b','required maxlength="256"')}
+      ${select('认证方式','auth',c?.auth??'none',auth)}</div>
+      <div id="key-field" ${c?.auth==='stored'?'':'hidden'}>${field('API 密钥','key','','type="password" autocomplete="new-password" maxlength="16384"','密钥交给本机内核加密保存，每次保存需重新输入。')}</div>
+      <small id="env-note" ${c?.auth==='env'?'':'hidden'}>保存后请在设有 OPENCOT_AGENT_API_KEY 的终端运行 opencot-agent start。</small>
+      ${field('工作区目录','workspace',c?.workspace,`placeholder="${esc(data.defaultWorkspace)}" maxlength="2048"`,'留空使用默认工作区，或输入已有目录的绝对路径。')}
+      ${reason?'':`<small>${c?'变更模型、认证方式或工作区后，原计划可能被阻止执行。':''}</small><div>${save('保存配置')}</div>`}
+    </fieldset></form></section><div class="stack">
+    <section class="panel"><h2>本机环境</h2>${rows([['数据目录',data.home],['系统时区',data.zone],
+      ['Windows 服务',service?.installed?(service.auto?'开机自启':'已安装'):service?'未安装':'—'],['Telegram',c?.bound?'已绑定':'未绑定']])}</section>
+    <section class="panel"><h2>长期记忆维护</h2>${ready()&&memory?`<form id="memory">
+      ${field('每日整理时间','clock',memory.clock,'type="time" required')}
+      ${field('时区','zone',memory.zone,'required')}
+      <small>下次整理　${esc(memory.next)}</small><div>${save('保存时间')}</div></form>`:'<p>启动实例后可设置每日整理时间。</p>'}</section>
+    </div></div>`
+}
+function maintenance() {
+  const head=heading('备份与升级','管理本机数据快照与后台运行时版本。',power())
+  if (!ready()) return head+offline()
+  if (!policy) return head+`<section>${blank('warn','暂时无法读取维护状态',btn('refresh','重试','refresh'))}</section>`
+  const {backup:b,backups,update:u}=policy
+  const toggle = (k,p) => btn(k,p.auto?'关闭自动'+(k==='backup'?'备份':'升级'):'开启自动'+(k==='backup'?'备份':'升级'),null,'',p.auto?'disable':'enable')
+  return head+`<div class="pair"><section class="panel"><div class="panel-top"><h2>数据备份</h2>${badge(b.auto?'active':'paused')}</div>
+    ${rows([['最近备份',stamp(backups[0]?.created)],['每日备份',b.auto?'保留最近 7 份':'已关闭']])}
+    <div class="row actions">${toggle('backup',b)}${btn('backup','立即备份','maintenance','primary','create')}</div></section>
+    <section class="panel"><div class="panel-top"><h2>运行时升级</h2>${badge(u.auto?'active':'paused')}</div>
+    ${rows([['当前版本',u.current],['最新检查',u.latest?u.latest+' · '+stamp(u.checked):'尚未检查']])}
+    <div class="row actions">${toggle('update',u)}${btn('update','检查更新','refresh','','check')}</div></section></div>
+    <section><div class="panel-top inset"><h2>备份记录</h2><span class="muted">共 ${backups.length} 份</span></div>
+    ${backups.length?`<div class="table-wrap"><table><thead><tr><th>备份编号</th><th>创建时间</th><th>类型</th><th>大小</th><th>操作</th></tr></thead>
+    <tbody>${backups.map(b=>`<tr><td class="mono">${esc(b.id)}</td><td>${stamp(b.created)}</td><td>${esc(({manual:'手动',daily:'自动','pre-update':'升级前','pre-restore':'恢复前'})[b.kind]??b.kind)}</td>
+    <td>${b.invalid?'已损坏':size(b.bytes)}</td><td>${btn('verify','校验','shield','text',b.id)}</td></tr>`).join('')}</tbody></table></div>`:blank('maintenance','暂无本机备份')}
+    </section><p>备份不包含工作区文件。恢复数据、手动切换版本或回退请使用命令行。</p>`
+}
+
+function open(title,content) {
+  dialogs.innerHTML=`<div class="panel-top"><h2 id="dialog-title">${esc(title)}</h2>${tool('close','关闭','close')}</div>
+    ${content}<div id="dialog-error" class="warning" role="alert" hidden></div>`
+  if (!dialogs.open) dialogs.showModal()
+  dialogs.scrollTop=0
+}
+function confirmAction(title,text,callback,warning=false) {
+  modal=callback
+  open(title,`<p>${esc(text)}</p><div class="dialog-actions">${btn('close','返回')}${btn('confirm','确认',null,warning?'destructive':'primary')}</div>`)
+}
+async function detail(id) {
+  const [t,h] = await Promise.all(['show','history'].map(action=>api('task',{action,id})))
+  taskDetail=t
+  const active=t.state==='active', paused=t.state==='paused', editable=(active||paused)&&!t.remote&&t.revision
+  const actions = (active||paused||t.state==='finished'?btn('run','立即执行','play','primary',id):'')+
+    (editable?btn('edit','编辑','edit','',id):'')+
+    (active?btn('pause','暂停','pause','',id):paused?btn('resume','恢复','refresh','',id):'')+
+    (t.state!=='cancelled'?btn('cancel','取消任务',null,'danger',id):'')
+  open('任务详情',`<div class="detail"><h3>${esc(t.name)} ${badge(t.state)}</h3><small>#${esc(t.id)} · ${t.remote?'Telegram':'本机'}创建</small>
+    ${rows([['执行计划',t.schedule==='once'?'单次执行':t.schedule],['下次执行',active?t.nextLocal:'—'],['时区',t.zone],
+    ['通知',({off:'仅本地',always:'每次推送',changes:'变化时推送'})[t.notify]],...(t.watch?[['监测文件',t.watch]]:[])])}
+    ${t.message||t.prompt?`<pre>${esc(t.message||t.prompt)}</pre>`:''}
+    <div class="row actions">${actions}</div>
+    <div class="panel-top"><h2>执行记录</h2>${tool('detail','刷新记录','refresh',id)}</div>
+    ${h.runs.map((r,i)=>`<details ${i===0?'open':''}><summary>${stamp(r.started??r.scheduledAt)} · ${r.trigger==='manual'?'手动':'定时'}　${badge(r.state)}</summary>
+      <small>投递　${esc(label(r.delivery))}　完成时间　${stamp(r.finished)}</small><pre>${esc(r.result ?? '暂无结果')}</pre></details>`).join('')||'<p>暂无执行记录</p>'}</div>`)
+}
+
+function taskForm(t={}) {
+  const kind = t.message?'message':t.watch?'watch':'prompt'
+  const daily = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(t.cron)
+  const mode = t.every?'every':daily?'daily':t.cron?'cron':t.id?'at':'daily'
+  const next = new Date(t.next || Date.now()+3600000)
+  const local = new Date(+next-next.getTimezoneOffset()*60000).toISOString().slice(0,16)
+  open(t.id?'编辑任务':'新建任务',`<form id="task" data-id="${esc(t.id)}" data-revision="${esc(t.revision)}">
+    ${field('任务名称','name',t.name,'placeholder="例如，每日工作摘要" required maxlength="70"')}
+    ${select('任务类型','kind',kind,{prompt:'模型任务',message:'固定提醒（无需模型）',watch:'文件监测'})}
+    <div data-kind="watch">${field('工作区相对路径','watch',t.watch,'required placeholder="reports/today.txt" maxlength="500"')}</div>
+    <label data-kind="message">提醒内容<textarea name="message" required maxlength="3500" rows="3">${esc(t.message)}</textarea></label>
+    <label data-kind="prompt watch"><span id="prompt-title">任务指令</span><textarea name="prompt" maxlength="8000" rows="3">${esc(t.prompt)}</textarea></label>
+    <div class="pair">${select('执行方式','mode',mode,{daily:'每天',every:'固定间隔',cron:'Cron 表达式',at:'指定时间',now:'立即执行一次'})}
+    <div data-mode="daily">${field('执行时间','daily',daily?pad(daily[2])+':'+pad(daily[1]):'09:00','type="time" required')}</div>
+    <div data-mode="every">${field('间隔','every',t.every||'30m','required','支持 s、m、h、d，如 30m。')}</div>
+    <div data-mode="cron">${field('分 时 日 月 星期','cron',t.cron||'0 9 * * 1-5','required')}</div>
+    <div data-mode="at">${field('执行时间（浏览器本地）','at',local,'type="datetime-local" required')}</div>
+    </div>
+    <div class="pair">${field('计划时区','tz',t.zone||data.zone,'required')}
+    ${select('通知','notify',t.notify||'off',data.config.bound?{off:'仅本地',always:'每次推送到 Telegram',changes:'仅变化时推送'}:{off:'仅本地（未绑定 Telegram）'})}</div>
+    <details><summary>更多选项</summary>
+      ${select('错过执行时间时','missed',t.missed||'once',{once:'补跑一次',skip:'跳过'})}
+      <div class="pair">${field('免打扰时段','quiet',t.quiet,'placeholder="22:00-07:00"')}
+      ${field('每日推送上限','limit',t.limit??20,'type="number" min="1" max="1000"')}</div>
+    </details>
+    ${t.id?'<small>保存后会重算下次执行时间，重置监测基准，取消尚未入队的旧通知。执行历史和暂停状态保留。</small>':''}
+    <div class="dialog-actions">${btn('close','返回') + save(t.id?'保存更改':'创建任务')}</div></form>`)
+  taskFields()
+}
+function taskFields() {
+  const {kind,mode,prompt}=$('#task').elements
+  for (const el of dialogs.querySelectorAll('[data-kind],[data-mode]')) {
+    el.hidden = el.dataset.kind ? !el.dataset.kind.split(' ').includes(kind.value) : el.dataset.mode!==mode.value
+    el.querySelector('input,textarea').disabled=el.hidden
+  }
+  prompt.required=kind.value==='prompt'
+  $('#prompt-title').textContent=prompt.required?'任务指令':'变化时的任务指令（可选）'
+}
+function taskInput(form,d) {
+  const {kind,mode,prompt,daily,at,every,cron,...rest}=d
+  const options=Object.fromEntries(Object.entries(rest).filter(([,v])=>v.trim()))
+  if (mode==='daily') options.cron = daily.split(':').reverse().map(Number).join(' ')+' * * *'
+  if (mode==='at') {
+    const local = new Date(at)
+    if (new Date(+local-local.getTimezoneOffset()*60000).toISOString().slice(0,16)!==at) throw new Error('无效的本地时间。')
+    options.at=local.toISOString()
+  }
+  if (mode==='every') options.every=every
+  if (mode==='cron') options.cron=cron
+  if (!options.name || (kind==='message' && !options.message) || (kind==='watch' && !options.watch) ||
+      (kind==='prompt'&&!prompt?.trim())) throw new Error('任务名称和内容不能为空。')
+  const {id,revision}=form.dataset
+  return {action:id?'edit':'add',id,revision,options,prompt}
+}
+
+function render() {
+  $('#main').innerHTML = ({overview, tasks:taskPage,health:monitoring,settings,maintenance})[page]()
+  fitChart()
+}
+function fitChart() {
+  if ($('#plot')) $('.graph').outerHTML=chart()
+}
+function table() {
+  if (!$('#task-list')) return
+  $('#task-list').innerHTML=taskTable(filtered())
+  $('#count').textContent='共 '+filtered().length+' 项'
+}
+function go(key) {
+  page=key
+  $('#rail').classList.remove('menu')
+  $('#scrim').hidden=true
+  navigation()
+  render()
+  window.scrollTo(0,0)
+}
+async function sync(force=false) {
+  if (pending) {
+    await pending
+    if (!force || !session) return
+  }
+  pending = (async ()=>{
+    const prev=data
+    const latest=await api('overview')
+    if (force || !prev || latest.instance.state!==prev.instance.state) {
+      service=latest.config?await api('instance').catch(()=>null):null
+    }
+    if (page==='maintenance') policy=latest.instance.state==='ready'?await api('policies').catch(()=>null):null
+    if (!session) return
+    data=latest
+    lastSync=Date.now()
+    const points = [...live,...data.samples,data.now]
+    live=[...new Map(points.map(x=>[x.at,x])).values()].filter(x=>Date.parse(x.at)>=lastSync-7200000)
+      .sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).slice(-1800)
+    $('#notice').hidden=true
+    if (!prev) return go(data.config?'overview':'settings')
+    bar()
+    if (force || prev.instance.state!==data.instance.state || !$('#main').children.length) render()
+    else if (page==='tasks') table()
+    else if (page!=='settings' && !document.activeElement?.matches('#range:focus')) render()
+  })().catch(e=>{
+    if (!session) return
+    $('#notice').hidden=false
+    $('#notice').textContent='未能更新数据，将自动重试。'+explain(e)
+  }).finally(()=>{pending=null})
+  return pending
+}
+function showError(e) {
+  if (!session) return
+  const el=$('#dialog-error')
+  if (dialogs.open && el) { el.textContent=explain(e); el.hidden=false }
+  else notify(explain(e),true)
+}
+async function run(fn) {
+  if (locked) return
+  locked=true
+  document.body.setAttribute('aria-busy','true')
+  if ($('#dialog-error')) $('#dialog-error').hidden=true
+  try { await pending; if (session) await fn() }
+  catch(e) { showError(e) }
+  finally { locked=false; document.body.removeAttribute('aria-busy') }
+}
+async function change(route,body,done,target) {
+  await api(route,body)
+  dialogs.close()
+  if (target) page=target
+  await sync(true)
+  if (target&&session) go(target)
+  notify(done)
+}
+document.addEventListener('submit', e=>{
+  e.preventDefault()
+  const form=e.target, d=Object.fromEntries(new FormData(form))
+  run(async()=>{
+    if (form.id==='task') {
+      const payload=taskInput(form,d)
+      if (payload.action==='add') { search=''; filter='' }
+      await change('task',payload,form.dataset.id?'任务已保存':'任务已创建')
+    }
+    if (form.id==='config') await change('configure',{...d,revision:form.dataset.revision||null},'配置已保存，可启动实例','overview')
+    if (form.id==='memory') await change('memory',d,'记忆整理时间已更新')
+  })
+})
+document.addEventListener('input',e=>{
+  if (e.target.id==='query') { search=e.target.value; table() }
+})
+document.addEventListener('change',e=>{
+  const el=e.target
+  if (el.id==='filter') { filter=el.value; table() }
+  if (el.id==='range') { windowMin=Number(el.value); fitChart() }
+  if (['kind','mode'].includes(el.name)) taskFields()
+  if (el.name==='auth') {
+    const key=$('[name="key"]')
+    key.required=el.value==='stored'
+    key.value=''
+    $('#key-field').hidden=!key.required
+    $('#env-note').hidden=el.value!=='env'
+  }
+})
+
+async function click(action,id,target) {
+  target ||= ({seehealth:'health',seeTasks:'tasks',setup:'settings'})[action]
+  if (target) {
+    if (target==='maintenance'||target==='settings') {
+      page=target
+      await sync(true)
+    }
+    if (session) go(target)
+    return
+  }
+  if (action==='menu') $('#scrim').hidden=!$('#rail').classList.toggle('menu')
+  if (action==='refresh') await sync(true)
+  if (action==='close') dialogs.close()
+  if (action==='confirm') await modal()
+  if (action==='help') open('使用帮助',`<p>此控制台仅在本机开放，每 5 秒刷新。任务计划使用各自时区，执行记录和监控时间按本机显示。</p>
+    <p>在终端按 Ctrl+C 可关闭控制台，后台实例继续运行。退出后，重新运行 <code>opencot-agent web</code> 获取新链接。</p>
+    <p>服务安装、主人绑定、数据恢复等操作请使用命令行。运行 <code>opencot-agent --help</code> 查看说明。</p>`)
+  if (action==='logout') confirmAction('退出控制台','当前链接将失效。后台实例继续运行。',async()=>{
+    await api('logout')
+    disconnected()
+  })
+  if (action==='start') await change('power',{action},'启动请求已完成','overview')
+  if (action==='stop') confirmAction('停止实例','定时任务和消息收发将暂停，重新启动后恢复。控制台仍可使用。',
+    ()=>change('power',{action},'停止请求已完成'),true)
+  if (action==='metric') { metric=id; fitChart() }
+  if (action==='new') taskForm()
+  if (action==='detail') await detail(id)
+  if (action==='edit') taskForm(taskDetail)
+  if (action==='run') confirmAction('立即执行','将额外执行一次此任务，可能产生模型调用和消息推送。',()=>change('task',{action,id},'已加入执行队列'))
+  if (['pause','resume'].includes(action)) await change('task',{action,id},action==='pause'?'任务已暂停':'任务已恢复')
+  if (action==='cancel') confirmAction('取消任务','取消后不能恢复该计划，执行记录会保留。已发送的消息无法撤回。',
+    ()=>change('task',{action,id},'任务已取消'),true)
+  if (action==='verify') await change('verify',{id},'备份校验通过')
+  if (action==='backup'||action==='update') {
+    const apply=()=>change(action,{action:id},id==='check'?'检查完成':id==='create'?'备份已创建':'维护策略已更新')
+    if (id==='enable' && action==='update') confirmAction('开启自动升级','允许实例从 GitHub 获取新版本并在空闲时自动切换后台运行时。控制台与命令行仍需手动更新。',apply)
+    else await apply()
+  }
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('button[data-page], button[data-do]')
+  if (button) run(()=>click(button.dataset.do,button.dataset.id,button.dataset.page))
+})
+dialogs.addEventListener('cancel',e=>{ if (locked) e.preventDefault() })
+window.addEventListener('resize',fitChart)
+async function connect() {
+  const ticket=location.hash.slice(1)
+  history.replaceState(null,'',location.pathname)
+  if (ticket) {
+    try {
+      const logged=await api('login',{},ticket)
+      session=logged.session
+      sessionStorage.setItem('session',session)
+    } catch { return disconnected() }
+  }
+  if (!session) return disconnected()
+  await sync()
+  if (session) timer=setInterval(()=>{ if (!locked&&!pending&&!document.hidden) sync() },5000)
+}
+connect()

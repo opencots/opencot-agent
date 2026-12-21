@@ -81,6 +81,23 @@ test('quiet delivery, daily quota, duplicate handoff, binding isolation and chan
   assert.equal(box.stats().outgoing, 1)
 })
 
+test('editing a local task cancels pending notices and never changes an owner-created remote plan', async t => {
+  const { tasks, box } = state(t)
+  const opts = { notify: 'always', message: 'old', tz: 'UTC', quiet: '22:00-02:00', every: '1m' }
+  const task = await tasks.command('add', '', opts, null, ms)
+  await tasks.tick(ms + 60000)
+  assert.equal(tasks.latest(task.id).notice, 'pending')
+  const edit = id => tasks.command('edit', id, { message: 'new', every: '1d',
+    revision: tasks.get(id).revision }, null, ms + 60001)
+  await edit(task.id)
+  assert.equal(tasks.latest(task.id).notice, 'cancelled')
+  tasks.notify(ms + 3600000)
+  assert.equal(box.take(), undefined)
+  const remote = await tasks.command('add', '', opts, 'original', ms)
+  await assert.rejects(edit(remote.id), /Task changed/)
+  assert.equal(tasks.get(remote.id).message, 'old')
+})
+
 test('daily maintenance catches up once per scope and never schedules a purge', async t => {
   const { tasks, core } = state(t)
   const runs = []

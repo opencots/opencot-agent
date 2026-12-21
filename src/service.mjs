@@ -192,13 +192,13 @@ export function monitorKernel(current, event, interval = 10000, timeout = 5000) 
   }, interval)
 }
 
-export async function start(home) {
+export async function start(home, env = process.env) {
   const existing = await status(home)
   if (existing.state !== 'stopped') return existing
   return new Promise((resolve, reject) => {
     const child = fork(fileURLToPath(new URL('./daemon.mjs', import.meta.url)), [home], {
       detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-      execArgv: [], env: process.env,
+      execArgv: [], env,
     })
     const timer = setTimeout(() => {
       child.kill()

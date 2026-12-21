@@ -105,7 +105,11 @@ export async function configureTelegram(home, action, flags) {
   } finally { unlock() }
 }
 
-export async function initialize(home, flags, storeKey) {
+export function revision(config) {
+  return createHash('sha256').update(JSON.stringify([config.providerId, config.workspace, config.telegram])).digest('hex')
+}
+
+export async function initialize(home, flags, storeKey, expected) {
   await mkdir(home, { recursive: true, mode: 0o700 })
   const checkHome = async () => {
     const contents = await readdir(home)
@@ -124,6 +128,9 @@ export async function initialize(home, flags, storeKey) {
   const unlock = await lockHome(home)
   try {
     const existing = await checkHome()
+    if (expected !== undefined && expected !== (existing ? revision(await load(home)) : null)) {
+      throw new Error('Configuration changed. Refresh before saving.')
+    }
     if (existing && JSON.parse(await readFile(join(home, 'config.json'), 'utf8')).telegram) {
       throw new Error('Unbind Telegram before replacing the workspace or provider.')
     }

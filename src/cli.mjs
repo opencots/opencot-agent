@@ -15,6 +15,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  init [--model NAME] [--base-url URL] [--workspace DIR] [--force]',
   '       [--auth env|none | --key-stdin (Windows)]',
   '  start [--foreground]      Start the background service',
+  '  web [--port PORT]         Local web console. Keep this terminal open',
   '  status                    Show live instance state',
   '  doctor [--probe]          Test kernel connectivity. --probe calls the model',
   '  health [history|watch]    Health, recent samples or continuous monitoring',
@@ -49,7 +50,7 @@ const help = 'opencot-agent ' + version + '\n' + [
 ].join('\n')
 
 const taskFlags = ['name', 'cron', 'at', 'every', 'tz', 'missed', 'notify', 'quiet', 'limit', 'watch', 'message']
-const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir', ...taskFlags]
+const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir', 'port', ...taskFlags]
 const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm']
 const options = Object.fromEntries([...strings, ...switches].map(k => [k, {
   type: strings.includes(k) ? 'string' : 'boolean',
@@ -60,6 +61,7 @@ const allowed = {
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
+  web: ['port'],
 }
 
 async function input(limit) {
@@ -85,6 +87,16 @@ async function main() {
   }
 
   const home = directory(flags.home)
+  if (cmd === 'web') {
+    const { openConsole } = await import('./web.mjs')
+    const app = await openConsole(home, flags.port)
+    console.log(flags.json ? JSON.stringify({ url: app.url, pid: process.pid }) :
+      'OpenCoT Agent · 本机管理控制台\n\n  ' + app.url +
+      '\n\n请在 10 分钟内打开此一次性链接。请勿转发。按 Ctrl+C 关闭控制台，智能体独立运行。')
+    process.once('SIGINT', app.close)
+    process.once('SIGTERM', app.close)
+    return
+  }
   if (['health', 'update', 'backup'].includes(cmd)) return operations(home, cmd, args, flags)
   const print = data => console.log(flags.json ? JSON.stringify(data) :
     (data.reply ?? Object.entries(data).filter(([, v]) => v != null)

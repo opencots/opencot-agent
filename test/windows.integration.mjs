@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { sandbox } from './fixture.mjs'
 import { deploymentName } from '../src/windows.mjs'
+import { openConsole } from '../src/web.mjs'
 import { candidate, fixture } from './release-fixture.mjs'
 import { artifactPath } from '../src/release.mjs'
 import { version } from '../src/profile.mjs'
@@ -34,6 +35,32 @@ test('Windows service lifecycle, credentials, session 0 recovery and cleanup', {
     assert.equal(installed.autoStart, true)
     assert.equal(installed.agent.service.name, name)
     assert.equal(installed.agent.state, 'ready')
+    const web = await openConsole(home)
+    try {
+      const { origin, hash } = new URL(web.url)
+      let token = hash.slice(1)
+      const call = async (path, body = {}, code = 200) => {
+        const response = await fetch(origin + '/api/' + path, {
+          method: 'POST', body: JSON.stringify(body),
+          headers: { Origin: origin, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        })
+        const data = await response.json()
+        assert.equal(response.status, code, data.error)
+        return data
+      }
+      token = (await call('login')).session
+      assert.equal((await call('instance')).installed, true)
+      const overview = await call('overview')
+      assert.equal(overview.instance.service, name)
+      assert.equal(JSON.stringify(overview).includes(key), false)
+      await call('power', { action: 'stop' })
+      assert.equal((await call('overview')).instance.state, 'stopped')
+      await call('configure', { revision: overview.config.revision, model: 'other',
+        auth: 'none', baseUrl: init[2] }, 409)
+      await call('power', { action: 'start' })
+      assert.equal((await call('overview')).instance.service, name)
+      t.diagnostic('Web console controlled the existing Windows service without replacing its profile')
+    } finally { web.close() }
     assert.equal((await service('disable')).autoStart, false)
     assert.equal((await service('enable')).autoStart, true)
     assert.match(await run(['start', '--foreground'], { fail: true }), /Uninstall/)

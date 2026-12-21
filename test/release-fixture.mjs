@@ -41,7 +41,11 @@ export async function fixture(broken) {
     'runtime/platform.json': Buffer.from(JSON.stringify({ platform: 'win32', arch: 'x64' })),
     'runtime/opencot-host-core.exe': broken ? Buffer.from('invalid') : await readFile(join(app, 'runtime', 'opencot-host-core.exe')),
   }
-  for (const f of await readdir(join(app, 'src'))) files['src/' + f] = await readFile(join(app, 'src', f))
+  for (const f of await readdir(join(app, 'src'), { recursive: true, withFileTypes: true })) {
+    if (!f.isFile()) continue
+    const path = join(f.parentPath, f.name)
+    files[path.slice(app.length + 1).replaceAll('\\', '/')] = await readFile(path)
+  }
   if (broken) files['src/service.mjs'] = Buffer.from(
     "import { writeFile } from 'node:fs/promises'; import { join } from 'node:path';" +
     "export async function serve(home) { await writeFile(join(home, 'config.json'), '{}'); throw new Error('failed startup') }")
