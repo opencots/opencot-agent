@@ -17,6 +17,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  start [--foreground]      Start the background service',
   '  web [--port PORT]         Local web console. Keep this terminal open',
   '  web --remote --listen IP --cert CHAIN.pem --key KEY.pem [--hostname DNS] [--port 8443]',
+  '      [--allow-workspace]   Allow owner devices to chat and access local notes',
   '  web grant --name DEVICE [--role viewer|operator|owner] [--days 30]',
   '  web devices | web revoke ID | web audit [--limit 60] [--before SEQ]',
   '  status                    Show live instance state',
@@ -55,7 +56,7 @@ const help = 'opencot-agent ' + version + '\n' + [
 const taskFlags = ['name', 'cron', 'at', 'every', 'tz', 'missed', 'notify', 'quiet', 'limit', 'watch', 'message']
 const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir',
   'port', 'listen','cert','key','hostname','role','days','before', ...taskFlags]
-const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm', 'remote']
+const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm', 'remote', 'desktop', 'allow-workspace']
 const options = Object.fromEntries([...strings, ...switches].map(k => [k, {
   type: strings.includes(k) ? 'string' : 'boolean',
 }]))
@@ -65,7 +66,7 @@ const allowed = {
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
-  web: ['port','remote','listen','cert','key','hostname','role','days','before','limit','name'],
+  web: ['port','remote','listen','cert','key','hostname','role','days','before','limit','name','desktop','allow-workspace'],
 }
 
 async function input(limit) {
@@ -100,7 +101,16 @@ async function main() {
     }
     if (['name','role','days','before','limit'].some(k=>flags[k]!=null)) throw new Error('Expected a web subcommand.')
     const { openConsole } = await import('./web.mjs')
+    if (flags['allow-workspace'] && !flags.remote) throw new Error('--allow-workspace requires --remote.')
+    if (flags.desktop && (flags.remote || flags.port || !flags.json || process.stdin.isTTY)) {
+      throw new Error('Desktop mode requires a local pipe and --json.')
+    }
     const app = await openConsole(home, flags.port, flags)
+    if (flags.desktop) {
+      // The desktop owns this loopback listener only. EOF also covers a crash.
+      process.stdin.once('end', app.close).once('error', app.close).resume()
+      process.stdout.once('error', app.close)
+    }
     console.log(flags.json ? JSON.stringify({ url: app.url, pid: process.pid }) :
       flags.remote ? 'OpenCoT Agent · 远程控制台\n\n  ' + app.url +
       '\n\n请使用在本机签发的设备凭据登录。按 Ctrl+C 关闭远程访问。' :

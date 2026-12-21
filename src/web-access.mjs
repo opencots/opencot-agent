@@ -15,6 +15,7 @@ const allowed = {
   viewer: ['overview','logout'],
   operator: ['overview','logout','task.run','task.pause','task.resume'],
   owner: ['overview','logout','instance','policies','verify','memory','audit',
+    'conversation.list','conversation.history','conversation.send','notes.list','notes.add',
     'power.start','power.stop','backup.enable','backup.disable','backup.create',
     'update.enable','update.disable','update.check','task.show','task.history',
     'task.run','task.pause','task.resume','task.add','task.edit','task.cancel'],
@@ -23,7 +24,7 @@ const operations = new Set([...allowed.owner, 'login','configure','devices','gra
 export const permitted = (role, op) => roles.includes(role) && allowed[role].includes(op)
 
 export function operation(route, body) {
-  const key = ['power','backup','task','update'].includes(route) ?
+  const key = ['power','backup','task','update','conversation','notes'].includes(route) ?
     route + '.' + (typeof body.action === 'string' ? body.action : '') : route
   return operations.has(key) ? key : 'unknown'
 }

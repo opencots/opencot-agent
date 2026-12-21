@@ -7,11 +7,11 @@ import { request } from 'node:https'
 import { sandbox } from './fixture.mjs'
 import { openConsole, certificate } from './web-tls.mjs'
 
-async function remote(t, home) {
+async function remote(t, home, allow=false) {
   const tls=certificate(t,home)
   if (!tls) return
   const ca=await readFile(tls.cert)
-  const app=await openConsole(home,'0',tls)
+  const app=await openConsole(home,'0',{...tls,'allow-workspace':allow})
   t.after(app.close)
   const {origin,hash,protocol}=new URL(app.url)
   assert.equal(protocol,'https:')
@@ -106,6 +106,8 @@ test('HTTPS: enforce device roles on the server, hide sensitive fields and inval
   await post('login',{credential:viewer.credential},403,'',{'Sec-Fetch-Site':'cross-site'})
   await post('login',{credential:viewer.credential},415,'',{'Content-Type':'text/plain'})
   const a=await login(viewer.credential), b=await login(operator.credential), c=await login(admin.credential)
+  await post('conversation',{action:'list'},403,c)
+  await post('notes',{action:'list'},403,c)
   await post('power',{action:'start'},200,c)
   const prompt='confidential-unique-message'
   const {data:{id}}=await post('task',{action:'add',options:{message:prompt,every:'1h'}},200,c)
@@ -193,4 +195,51 @@ test('HTTPS: a local profile change invalidates the running listener, even after
   await client.post('overview',{},401,cookie)
   await run([...init,'--force'])
   await client.post('login',{credential:device.credential},401)
+})
+
+test('desktop: explicit workspace access, same CLI state, owner checks and redacted audit',async t=>{
+  const {home,run,init}=await sandbox(t)
+  await run(init)
+  const client=await remote(t,home,true)
+  if (!client) return
+  const {post,login}=client
+  await run(['start'])
+  const grant=role=>run(['web','grant','--name','device','--role',role])
+  const admin=await grant('owner')
+  const session='shared', prompt='never-log-this'
+  for (const role of ['viewer','operator']) {
+    const cookie=await login((await grant(role)).credential)
+    await post('conversation',{action:'list'},403,cookie)
+    await post('conversation',{action:'history',session},403,cookie)
+    await post('conversation',{action:'send',session,prompt},403,cookie)
+    await post('notes',{action:'add',text:prompt},403,cookie)
+    await post('notes',{action:'list'},403,cookie)
+  }
+  const cookie=await login(admin.credential)
+  const use=async (action,body={},code=200)=>(await post('conversation',{action,...body},code,cookie)).data
+  assert.equal((await post('overview',{},200,cookie)).data.access.workspace,true)
+  await use('history',{session:'probe-1'},400)
+  await use('history',{session:'../task'},400)
+  await use('send',{session,prompt,method:'stop'},400)
+  await post('notes',{action:'list',telegram:true},400,cookie)
+  await post('notes',{action:'forget'},403,cookie)
+  assert.deepEqual((await use('history',{session})).messages,[])
+  await run(['chat','--session',session,'cli-prompt'])
+  assert.ok((await use('list')).sessions.some(s=>s.name===session))
+  const {reply}=await use('send',{session,prompt})
+  const {messages}=await use('history',{session})
+  assert.deepEqual(messages.map(m=>[m.role,m.text]),[['user','cli-prompt'],['assistant',reply],['user',prompt],['assistant',reply]])
+  assert.ok(messages.every(m=>Object.keys(m).sort().join()==='at,role,text'))
+  await post('notes',{action:'add',text:prompt},200,cookie)
+  const {data:{items}}=await post('notes',{action:'list'},200,cookie)
+  assert.deepEqual(items,[{content:prompt}])
+  assert.equal((await run(['memory','list'])).items.length,1)
+  await run(['stop'])
+  await run(['start'])
+  assert.deepEqual((await use('history',{session})).messages,messages)
+  await run(['web','revoke',admin.id])
+  await use('history',{session},401)
+  const {events}=await run(['web','audit'])
+  assert.ok(events.some(e=>e.operation==='conversation.send' && e.outcome==='success'))
+  assert.doesNotMatch(JSON.stringify(events),/never-log-this|cli-prompt|本地回答/)
 })

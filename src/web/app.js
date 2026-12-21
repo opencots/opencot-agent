@@ -2,6 +2,8 @@
 const $ = selector => document.querySelector(selector)
 const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 const icons = {
+  conversation:'M4 4h16v13H9l-5 4zM8 9h8m-8 4h5',
+  notes:'M5 3h14v13l-5 5H5zM14 21v-5h5M9 8h6m-6 4h4',
   overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   tasks: 'M5 4h14q2 0 2 2v13q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM7 2v4m10-4v4M3 9h18m-13 6 2.5 2.5L16 12',
   health: 'M2 12h5l3-9 4 18 3-9h5',
@@ -31,7 +33,7 @@ function icon(name, size = 18) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${icons[name]}"/></svg>`
 }
 icons.security=icons.shield
-const pages = { overview: '运行概览', tasks: '任务管理', health: '健康监控', maintenance: '备份与升级', settings: '实例配置', security:'访问与审计' }
+const pages = { overview: '运行概览', conversation:'智能对话', notes:'长期记忆', tasks: '任务管理', health: '健康监控', maintenance: '备份与升级', settings: '实例配置', security:'访问与审计' }
 const labels = { valid:'有效', revoked:'已撤销', expired:'已过期', success:'成功', denied:'已拒绝', started:'待确认', ready: '运行中', stopped: '已停止', recovering: '恢复中', updating: '升级中', stopping: '停止中',
   healthy: '健康', degraded: '需关注', down: '不可用', active: '已启用', paused: '已暂停', finished: '已结束',
   queued: '排队中', running: '执行中', completed: '执行成功', failed: '失败', skipped: '已跳过', interrupted: '已中断',
@@ -72,6 +74,8 @@ const dialogs = $('#dialog')
 const roleLabels = {viewer:'只读', operator:'任务操作', owner:'管理'}
 const sourceLabels = {cli:'命令行',local:'本机',https:'HTTPS'}
 const events = {
+  'conversation.list':'列出会话','conversation.history':'查看对话','conversation.send':'发送消息',
+  'notes.list':'查看记忆','notes.add':'新增记忆',
   login:'登录',logout:'退出',grant:'签发设备',revoke:'撤销设备',devices:'查看设备',audit:'查看审计',
   'task.add':'新建任务','task.edit':'编辑任务','task.show':'查看任务','task.history':'查看执行记录',
   'task.pause':'暂停任务','task.resume':'恢复任务','task.cancel':'取消任务','task.run':'运行任务',
@@ -85,7 +89,7 @@ const owner=()=>data.access.role==='owner'
 const viewer=()=>data.access.role==='viewer'
 let devices=[], audit=[], before, auditStack=[], selectedOutcome=''
 const dateTime=value=>value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '—'
-const visiblePage=key=>owner()||['overview','tasks','health'].includes(key)
+const visiblePage=key=>workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
 function signIn() {
   $('#main').innerHTML=`<div class="login"><section>
     <div class="login-brand"><span>${icon('shield',26)}</span> OpenCoT Agent</div>
@@ -188,6 +192,11 @@ const explain = error => errors.find(([regex]) => regex.test(error.message))?.[1
 
 function disconnected() {
   clearInterval(timer)
+  drafts.clear()
+  workspaceEpoch++
+  thread='main'
+  noteDraft=''
+  sending=false
   if (!remote) sessionStorage.removeItem('session')
   data=service=policy=taskDetail=modal=undefined
   page='overview'
@@ -207,7 +216,7 @@ function disconnected() {
 async function api(path, body = {}, bearer = session) {
   const response = await fetch('/api/' + path, { method: 'POST', headers: {
     ...(!remote?{Authorization:'Bearer '+bearer}:{}), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(path === 'update' || path === 'backup' ? 180000 : 60000) })
+    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(path==='conversation' && body.action==='send' ? 365000 : path === 'update' || path === 'backup' ? 180000 : 60000) })
   if (response.status === 401 && path!=='login') disconnected()
   const result = await response.json()
   if (!response.ok) throw new Error(result.error)
@@ -493,7 +502,99 @@ function taskInput(form,d) {
   return {action:id?'edit':'add',id,revision,options,prompt}
 }
 
+const workspacePage = key=>['conversation','notes'].includes(key)
+let thread='main', noteDraft='', workspaceEpoch=0, sending=false
+const drafts=new Map()
+
+function workspacePageHtml() {
+  const chat=page==='conversation'
+  const intro=heading(pages[page],chat?'与命令行共享会话。选择已有会话或输入新名称，首次发送时创建。':
+    '与服务端命令行共享长期记忆。请勿保存密钥或设备凭据。')
+  if (!ready()) return intro+offline()
+  return intro+`<section class="panel workspace">
+    ${chat?`<form id="pick" class="row">
+      <label for="thread">会话</label><input id="thread" name="name" list="threads" required maxlength="64" pattern="[a-zA-Z0-9_\\-]+" value="${esc(thread)}" autocomplete="off">
+      <datalist id="threads"></datalist><button class="btn">打开会话</button>
+      <strong id="current-name">${esc(thread)}</strong></form>`:''}
+    <div class="stream" role="log" aria-live="polite">正在读取…</div>
+    <form id="compose">
+      <textarea name="text" required rows="3" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?'向智能体发送消息…':'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
+      <div class="panel-top"><small>${chat?'Ctrl + Enter 发送 · 点击刷新同步其他设备的消息':'展示最近 100 条 · Telegram 私聊记忆单独存储'}</small>
+      <button class="btn primary">${icon(chat?'arrow':'plus',16)}${chat?'发送':'保存记忆'}</button></div>
+    </form></section>`
+}
+
+async function loadWorkspace() {
+  const stream=$('.stream')
+  if (!stream) return
+  const chat=page==='conversation'
+  const bottom=()=>{ if (chat) stream.scrollTop=stream.scrollHeight }
+  const composer=$('#compose')
+  const waiting=chat && sending
+  composer.text.disabled=composer.querySelector('button').disabled=!!waiting
+  try {
+    if (chat) {
+      const [list,result]=await Promise.all([api('conversation',{action:'list'}),
+        api('conversation',{action:'history',session:thread})])
+      if (!stream.isConnected) return
+      $('#threads').innerHTML=list.sessions.map(s=>`<option value="${esc(s.name)}"></option>`).join('')
+      const messages=result.messages.map(m=>`<article class="${m.role==='user'?'mine':''}"><small>${m.role==='user'?'你':'智能体'} · ${stamp(m.at)}</small><p>${esc(m.text)}</p></article>`).join('')
+      stream.innerHTML=(result.truncated?'<small>仅展示最近的消息</small>':'')+
+        (messages||blank('conversation','在这里开始对话'))+
+        (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')
+      bottom()
+    } else {
+      const {items}=await api('notes',{action:'list'})
+      stream.innerHTML=items.map(item=>`<article><p>${esc(item.content)}</p></article>`).join('') || blank('notes','还没有长期记忆')
+    }
+  } catch(e) {
+    if (stream.isConnected) stream.textContent=explain(e)
+  }
+}
+
+async function compose(value) {
+  const chat=page==='conversation', name=thread, epoch=workspaceEpoch
+  if (!value.trim() || (chat && sending)) return
+  if (!chat) {
+    await api('notes',{action:'add',text:value})
+    if (epoch!==workspaceEpoch) return
+    if (noteDraft===value) noteDraft=''
+    render()
+    notify('记忆已保存')
+    return
+  }
+  sending=true
+  const form=$('#compose')
+  form.text.disabled=true
+  form.querySelector('button').disabled=true
+  $('.stream').insertAdjacentHTML('beforeend',`<article class="mine"><small>你</small><p>${esc(value)}</p></article><small>智能体正在处理消息…</small>`)
+  $('.stream').scrollTop=$('.stream').scrollHeight
+  try {
+    await api('conversation',{action:'send',session:name,prompt:value})
+    if (epoch===workspaceEpoch) drafts.delete(name)
+  } catch(e) {
+    if (epoch===workspaceEpoch) showError(e)
+  } finally {
+    if (epoch===workspaceEpoch) {
+      sending=false
+      if (page==='conversation') render()
+    }
+  }
+}
+
+document.addEventListener('keydown',e=>{
+  if (e.target.matches('#compose textarea') && !e.isComposing && e.key==='Enter' && (e.ctrlKey||e.metaKey)) {
+    e.preventDefault()
+    e.target.form.requestSubmit()
+  }
+})
+
 function render() {
+  if (workspacePage(page)) {
+    $('#main').innerHTML=workspacePageHtml()
+    void loadWorkspace()
+    return
+  }
   $('#main').innerHTML = ({overview, tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
   fitChart()
 }
@@ -538,7 +639,7 @@ async function sync(force=false) {
     bar()
     if (force || prev.instance.state!==data.instance.state || !$('#main').children.length) render()
     else if (page==='tasks') table()
-    else if (page!=='security' && page!=='settings' && !document.activeElement?.matches('#range:focus')) render()
+    else if (!workspacePage(page) && page!=='security' && page!=='settings' && !document.activeElement?.matches('#range:focus')) render()
   })().catch(e=>{
     if (!session) return
     $('#notice').hidden=false
@@ -574,6 +675,16 @@ document.addEventListener('submit', e=>{
   const form=e.target, d=Object.fromEntries(new FormData(form))
   if (form.id==='login') return loginRemote(form,d.credential.trim())
   run(async()=>{
+    if (form.id==='pick') {
+      if (!/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.test(d.name)) throw new Error('请输入有效会话名。probe- 为保留前缀。')
+      thread=d.name
+      return render()
+    }
+    if (form.id==='compose') {
+      if (page==='conversation' && $('#thread').value!==thread) throw new Error('请先点击「打开会话」，确认消息将发送到哪个会话。')
+      if (page==='conversation') { void compose(d.text); return }
+      return compose(d.text)
+    }
     if (form.id==='grant') return issue(d)
     if (form.id==='task') {
       const payload=taskInput(form,d)
@@ -585,6 +696,10 @@ document.addEventListener('submit', e=>{
   })
 })
 document.addEventListener('input',e=>{
+  if (e.target.matches('#compose textarea')) {
+    if (page==='conversation') drafts.set(thread,e.target.value)
+    else noteDraft=e.target.value
+  }
   if (e.target.id==='query') { search=e.target.value; table() }
 })
 document.addEventListener('change',e=>{

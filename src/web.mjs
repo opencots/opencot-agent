@@ -17,6 +17,7 @@ import { manage, registration } from './windows.mjs'
 import { health, history } from './health.mjs'
 import { listBackups, verifyBackup } from './backup.mjs'
 import { localZone } from './time.mjs'
+import { checkSession } from './workspace.mjs'
 
 const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
   ['/theme.css', ['theme.css', 'text/css']]])
@@ -24,6 +25,7 @@ const token = () => randomBytes(32).toString('hex')
 const valid = (expected, supplied) => expected && /^Bearer [a-f0-9]{64}$/.test(supplied) &&
   timingSafeEqual(Buffer.from('Bearer ' + expected), Buffer.from(supplied))
 const headers = {
+  'X-OpenCoT-Console': '1',
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'",
   'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY', 'Cross-Origin-Resource-Policy': 'same-origin',
@@ -114,6 +116,28 @@ async function overview(home) {
 }
 
 async function action(home, route, body, initial) {
+  if (route==='conversation') {
+    const {action,session}=body
+    if (action==='list') {
+      allow(body,['action'])
+      return request(home,'conversation',{action})
+    }
+    checkSession(session)
+    if (action==='history') {
+      allow(body,['action','session'])
+      return request(home,'conversation',{action,session})
+    }
+    requireInput(action==='send')
+    allow(body,['action','session','prompt'])
+    return request(home,'chat',{session,prompt:text(body.prompt,12000,true)})
+  }
+  if (route==='notes') {
+    requireInput(['list','add'].includes(body.action))
+    allow(body,body.action==='list'?['action']:['action','text'])
+    const result=await request(home,'memory',{action:body.action,options:{},
+      text:body.action==='add'?text(body.text,4000,true):''})
+    return body.action==='list'?{items:result.items.map(item=>({content:item.content}))}:{saved:true}
+  }
   if (route === 'configure') return configure(home, body)
   if (route === 'task') return request(home, 'task', taskPayload(body))
   if (route === 'memory') {
@@ -291,15 +315,21 @@ export async function openConsole(home, port, flags = {}) {
       const {source,role,actor}=ctx
       target=['task','verify','revoke'].includes(route) ? body.id : null
       if (remote) requireInput(permitted(role,op),'当前设备无权执行此操作。',403)
-      const read=['overview','instance','policies','verify','devices','audit','task.show','task.history'].includes(op)
-      requireInput(read || !writing,'正在处理其他操作，请稍后再试。',409)
+      const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
+      if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
+      const read=['overview','instance','policies','verify','devices','audit','task.show','task.history',
+        'conversation.list','conversation.history','notes.list'].includes(op)
+      // The worker serializes turns per session. Don't block logout, revocation
+      // or an unrelated task while waiting for a model response.
+      const exclusive=!read && op!=='conversation.send'
+      requireInput(!exclusive || !writing,'正在处理其他操作，请稍后再试。',409)
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
       const skipped=['overview','instance','policies'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
-        writing=true
+        if (exclusive) writing=true
       }
       let result
       try {
@@ -310,9 +340,12 @@ export async function openConsole(home, port, flags = {}) {
           } else session=null
           result={ok:true}
         } else {
-          result=await dispatch(home,route,body,initial,store,{source,role,actor,expires:ctx.expires})
+          result=await dispatch(home,route,body,initial,store,{source,role,actor,expires:ctx.expires,...(workspace?{workspace:true}:{})})
+          if (remote && workspace && ['conversation','notes'].includes(route)) {
+            requireInput(sessions.lookup(req),'设备登录已失效。',401)
+          }
         }
-      } finally { if (!read) writing=false }
+      } finally { if (exclusive) writing=false }
       if (seq) store.finish(seq,200,result?.id)
       else if (!skipped) store.record(ctx,op,target,200)
       json(200,result)

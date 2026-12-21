@@ -2,24 +2,70 @@
 
 用 Web 控制台或命令行管理个人智能体。默认仅在本机访问，可选用 HTTPS 为自己的其他设备授权。它在后台运行 OpenCoT Rust 内核，支持本地多会话与 Telegram 主人私聊。你可以定时检查工作区、在手机上跟踪任务、审批新建文件，让智能体只在结果变化时主动通知你。Windows x64 可选安装系统服务，开机自动启动，注销后继续运行。无需 Electron 或 OpenCoT 桌面端。
 
-[下载 v0.7.0](https://github.com/opencots/opencot-agent/releases/tag/v0.7.0) · [Web 管理控制台](#web-管理控制台) · [远程访问与操作审计](#远程访问与操作审计) · [自动升级](#自动升级) · [备份与恢复](#备份与恢复) · [健康监控](#健康监控) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
+[下载 v0.8.0](https://github.com/opencots/opencot-agent/releases/tag/v0.8.0) · [桌面端三种模式](#桌面端三种模式) · [Web 管理控制台](#web-管理控制台) · [远程访问与操作审计](#远程访问与操作审计) · [自动升级](#自动升级) · [备份与恢复](#备份与恢复) · [健康监控](#健康监控) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
 
 ## Windows x64 快速开始
 
 安装 **64 位 Node.js 22.16 或更高版本**，确认 `node -v` 和 `npm -v` 可用。在 PowerShell 中执行以下命令。安装包包含已编译的 Rust 内核，无需安装 Rust。
 
 ```powershell
-npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.7.0/opencot-agent-0.7.0-win32-x64.tgz
+npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.8.0/opencot-agent-0.8.0-win32-x64.tgz
 opencot-agent --version
 ```
 
-如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.7.0-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.7.0-win32-x64.tgz`。
+如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.8.0-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.8.0-win32-x64.tgz`。
 
-**升级到 v0.7.0** 时，普通实例先运行 `opencot-agent stop`。若旧版本已注册 Windows 服务，请在原用户的管理员终端先运行 `opencot-agent service uninstall`，再执行上面的 npm 安装命令，最后[重新安装服务](#安装和检查)。这会重建服务运行副本和凭据，原有配置、会话、任务和记忆保留，无需重新初始化。使用自定义数据目录时每一步都指定相同的 `--home`。
+**升级到 v0.8.0** 时，普通实例先运行 `opencot-agent stop`。若旧版本已注册 Windows 服务，请在原用户的管理员终端先运行 `opencot-agent service uninstall`，再执行上面的 npm 安装命令，最后[重新安装服务](#安装和检查)。这会重建服务运行副本和凭据，原有配置、会话、任务和记忆保留，无需重新初始化。使用自定义数据目录时每一步都指定相同的 `--home`。
+
+## 桌面端三种模式
+
+OpenCoT 桌面端接入 P7 后，在「设置 → 外观 → 运行模式」或使用 `Ctrl+Alt+M` 切换。请先保存正在编辑的内容，保存模式将重启桌面端。桌面端首次启动默认使用独立模式。
+
+| 模式 | 使用的内核与数据 | 关闭桌面窗口 |
+| --- | --- | --- |
+| 独立模式 | 原有桌面内核、项目、扩展和桌面会话 | 沿用桌面的后台设置 |
+| 本机服务模式 | 本机 `opencot-agent` 实例的会话、任务、记忆和配置 | 关闭临时控制台，服务继续运行 |
+| 远程服务模式 | 指定 HTTPS 主机上的智能体，按设备角色授权 | 断开桌面连接，远程服务继续运行 |
+
+两种服务模式使用智能体控制台界面。桌面端跳过自身内核、扩展、托盘和消息通道的启动。需要桌面编辑器或扩展时切回独立模式。切换不会迁移、合并或删除历史记录。独立模式可以和服务同时运行，请分开数据目录，避免重复配置同一 Bot 或重复定时任务。
+
+### 接入 OpenCoT 桌面源码
+
+安装包带有 [桌面连接模块和接入脚本](desktop/)，已有桌面二进制需要更新到包含这些模块的版本。在有完整 OpenCoT 桌面源码和开发依赖的机器上，可在桌面仓库根目录运行以下 PowerShell 命令。已集成的桌面源码可直接构建。独立服务和浏览器控制台无需 Electron。
+
+```powershell
+$adapter = Join-Path (npm root -g) 'opencot-agent/desktop/install.mjs'
+node $adapter . --check
+node $adapter .
+pnpm --dir apps/desktop typecheck
+pnpm --dir apps/desktop build
+```
+
+脚本先检查版本对应的主进程入口、预加载脚本和外观设置，再写入两个新模块和三处接入点。`--check` 仅预览，重复执行会跳过相同内容。若桌面版本不同或已修改过连接模块，请先核对差异。
+
+### 连接本机服务
+
+1. 在本机安装完整的 v0.8.0 包。已有实例可运行 `opencot-agent start`。首次使用也可在桌面上直接连接空目录，按下方「Web 管理控制台」步骤配置并启动实例。
+2. 选择「本机服务模式」，填写与 CLI 的 `--home` 一致的绝对路径。默认使用 `OPENCOT_AGENT_HOME` 或 `~/.opencot-agent`。这里填写智能体数据目录，工作区路径另在实例配置中指定。
+3. 桌面端从 PATH 查找 Node.js 和全局安装的 CLI。自定义 npm 前缀可在启动桌面前设置 `OPENCOT_AGENT_CLI` 为受信任的 `opencot-agent/src/cli.mjs` 绝对路径。桌面端启动仅监听回环地址的临时控制台，以一次性链接登录，通过现有本机管道连接后台。窗口关闭或桌面进程退出后，管道断开，临时控制台随之退出。
+
+### 连接远程服务
+
+在服务所在机器按[远程访问与操作审计](#远程访问与操作审计)准备证书并授权设备。以下命令中的 IP 和证书文件请换成实际值。
+
+```powershell
+opencot-agent web grant --name laptop --role owner --days 30
+opencot-agent web --remote --listen 192.168.1.10 --port 8443 --cert chain.pem --key key.pem --allow-workspace
+```
+
+- 在桌面端选择「远程服务模式」，仅填受信任的 HTTPS 根地址，例如 `https://192.168.1.10:8443`。设备凭据在登录页输入。远程控制台进程需要保持运行。使用域名时配置对应的 `--hostname` 和证书。
+- **只有主动加上 `--allow-workspace` 时，该监听端口的所有 `owner` 设备才能访问服务的命名会话和长期记忆、发送模型请求并使用已有的只读工作区工具。** 这可能涉及私有文件和模型费用，请先核对现有授权。省略开关保留原有远程管理范围。`viewer` 和 `operator` 始终无法使用这些功能。
+- 连接窗口不加载桌面预加载脚本，使用隔离的临时浏览器会话。配置文件 `agent-connection.json` 仅保存当前模式及其目录或地址。重开远程窗口需重新登录。连接失败时，通过「运行模式」菜单重新连接或切换，桌面不会自行改用独立内核。
+- 同一服务的桌面、本机 Web 与 CLI 共用 `main` 或指定名称的会话。界面列出最近 100 个内核会话中的个人会话，更早的可按名称打开。每次读取最多 100 条、约 2 MiB 的用户及助手文本。点击刷新同步其他设备的消息。任务、Telegram 私聊及 `probe-` 探测会话不进入列表。长期记忆支持查看和新增，Telegram 私聊记忆单独保存。审计记录操作类型和结果，不记录提示词、回复或笔记正文。
 
 ## Web 管理控制台
 
-在本机终端执行以下命令。可从空目录开始，也可直接打开现有实例。**从 v0.6.0 或更早版本升级时要安装上面的完整包**，后台自动升级仅更新运行时与内核，不会添加全局命令或替换控制台。
+在本机终端执行以下命令。可从空目录开始，也可直接打开现有实例。**从 v0.7.0 或更早版本升级时要安装上面的完整包**，后台自动升级仅更新运行时与内核，不会添加全局命令或替换控制台。
 
 ```powershell
 opencot-agent web
@@ -33,6 +79,8 @@ opencot-agent web
 | 页面 | 能做什么 |
 | --- | --- |
 | 运行概览 | 查看实例状态、运行时版本、内核与进程、工作区和最近 5 个任务。启动或停止普通后台和已注册的 Windows 服务 |
+| 智能对话 | 新建或续接命名会话，查看最近的消息，通过 Ctrl+Enter 发送 |
+| 长期记忆 | 查看最近 100 条工作区记忆，手动保存新笔记 |
 | 任务管理 | 搜索和筛选模型任务、文件监测及固定提醒。选择单次、每天、固定间隔或 Cron。设置时区、错过策略、免打扰、推送上限。手动执行、暂停、恢复、取消或查看最近 30 次执行记录 |
 | 健康监控 | 查看内核延迟、后台进程内存、磁盘余量、调度、消息积压与告警。可见页面约每 5 秒更新，趋势图整合当前页面采样和后台约每 30 秒保存的记录，最多显示近 2 小时 |
 | 备份与升级 | 运行中可创建和校验本机快照、切换每日备份、检查新版本，或启停自动升级。备份不包含工作区文件 |
@@ -402,7 +450,7 @@ opencot-agent stop
 
 默认工作区为数据目录下的 `workspace`。用 `--workspace` 指定可供模型阅读的文件夹，请只放愿意提交给当前模型服务的数据。工作区不能等于或包含数据目录。`init --force` 会替换设置并保留历史记录。如果不同项目或模型服务之间需要隔离历史，请分别使用不同的 `--home`。
 
-### P6 范围
+### P7 范围
 
 - CLI 和 Web 控制台通过 Windows 命名管道或 Unix 套接字连接后台进程。后台通过标准输入输出调用内核。Web 页面由单独运行的 `web` 命令提供。
 - 本地对话只提供只读文件工具。Telegram 私聊额外允许经主人逐次审批的新建文件。需要交互补充输入的轮次会取消。请在受信任的本机账户下运行，工具过滤不能替代操作系统隔离。
@@ -419,7 +467,7 @@ cd opencot-agent
 npm run build
 npm test
 npm pack
-npm install -g ./opencot-agent-0.7.0.tgz
+npm install -g ./opencot-agent-0.8.0.tgz
 ```
 
 测试使用临时数据目录、独立内核、本地模拟模型服务和模拟 Telegram Bot API，无需真实密钥。`npm test` 不注册 Windows 服务。HTTPS 测试使用 OpenSSL 在临时目录生成测试证书。缺少 OpenSSL 时对应测试会跳过，也可用 `OPENCOT_TEST_OPENSSL` 指定可执行文件。另可在管理员 PowerShell 中显式运行以下集成测试。它会在独立目录中创建、启动、故意终止并卸载临时测试服务，不会重启计算机或注销账户。
@@ -429,10 +477,10 @@ $env:OPENCOT_TEST_SCM = '1'
 try { node --test test/windows.integration.mjs } finally { Remove-Item Env:OPENCOT_TEST_SCM }
 ```
 
-可选的浏览器测试需要在环境变量 `OPENCOT_TEST_PLAYWRIGHT` 中指定 `playwright-core` 的绝对路径，`OPENCOT_TEST_CHROME` 指向 Chrome 可执行文件，再运行 `node --test test/web.browser.mjs`。该测试会在临时目录创建实例，通过浏览器验证完整操作流程。
+可选的浏览器测试需要在环境变量 `OPENCOT_TEST_PLAYWRIGHT` 中指定 `playwright-core` 的绝对路径，`OPENCOT_TEST_CHROME` 指向 Chrome 可执行文件，再运行 `node --test test/web.browser.mjs`。该测试会在临时目录创建实例，通过浏览器验证完整操作流程。另可将 `OPENCOT_TEST_ELECTRON`、`OPENCOT_TEST_DESKTOP`、`OPENCOT_HOST_CORE_BIN` 分别指向 Electron 可执行文件、接入后的桌面主进程入口和桌面内核，然后执行 `node --test test/desktop.electron.mjs`。
 
 卸载应用前，服务模式先运行 `opencot-agent service uninstall`，普通模式先运行 `opencot-agent stop`，然后执行 `npm uninstall -g opencot-agent`。卸载程序会保留数据目录。
 
 ## 许可
 
-Web 控制台、命令行、后台管理程序和构建脚本采用 [MIT](LICENSE)。随包的 OpenCoT Rust 内核保留 [LGPL-3.0-or-later](kernel/LICENSE)、[GPL v3 全文](kernel/LICENSE-GPL-3.0)、[原项目署名](kernel/NOTICE)及 [pi 上游署名](kernel/native/opencot-llm-rs/NOTICE)。每个发布包都带有内核源码和锁文件。重新构建和替换内核的方法见[内核说明](kernel/README.md)。
+桌面连接模块、Web 控制台、命令行、后台管理程序和构建脚本采用 [MIT](LICENSE)。随包的 OpenCoT Rust 内核保留 [LGPL-3.0-or-later](kernel/LICENSE)、[GPL v3 全文](kernel/LICENSE-GPL-3.0)、[原项目署名](kernel/NOTICE)及 [pi 上游署名](kernel/native/opencot-llm-rs/NOTICE)。每个发布包都带有内核源码和锁文件。重新构建和替换内核的方法见[内核说明](kernel/README.md)。

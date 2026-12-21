@@ -6,6 +6,8 @@ const metadata = JSON.parse(await readFile('runtime/platform.json', 'utf8').catc
 }))
 if (metadata.platform !== process.platform || metadata.arch !== process.arch) throw new Error('Rebuild on the target platform.')
 await access(binary, constants.X_OK)
+for (const file of ['install.mjs','agent-profile.ts','agent-connection.ts']) await access('desktop/' + file)
+await access('src/workspace.mjs')
 for (const asset of ['web.mjs', 'web-access.mjs', 'web-remote.mjs', 'web/index.html', 'web/app.js', 'web/theme.css']) await access('src/' + asset)
 if (JSON.parse(await readFile('package.json', 'utf8')).opencotRuntime !== 1) throw new Error('Missing runtime marker.')
 for (const name of ['maintenance', 'backup', 'release', 'health', 'operations']) await access('src/' + name + '.mjs')

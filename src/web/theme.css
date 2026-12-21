@@ -262,3 +262,15 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
   .security .inset { gap:7px; flex-wrap:wrap }
   .device-help { padding:12px 14px }
 }
+.workspace { display:grid; gap:16px }
+.workspace form { min-width:0 }
+.workspace #pick { flex-wrap:wrap }
+#thread { max-width:230px; flex:1 }
+#current-name { overflow-wrap:anywhere; margin-left:auto; color:var(--brand) }
+.workspace .stream { display:flex; flex-direction:column; gap:15px; overflow:auto; min-width:0; height:clamp(225px,calc(100dvh - 470px),780px); padding:18px 6px; border-block:1px solid var(--line) }
+.stream article { align-self:flex-start; max-width:86%; color:var(--muted); min-width:0 }
+.stream article.mine { align-self:flex-end; text-align:right }
+.stream p { color:var(--ink); text-align:left; border-radius:9px; margin-top:4px; padding:12px 16px; line-height:1.75; background:var(--pale); white-space:pre-wrap; overflow-wrap:anywhere }
+.stream .mine p { background:#ddf6ee }
+.stream .blank { margin:auto }
+#compose .panel-top { margin-top:10px }
