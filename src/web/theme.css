@@ -322,10 +322,13 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 .studio-run small { margin-top:5px }
 .studio-run .row { justify-content:flex-end; flex-wrap:wrap; gap:8px }
 .studio-run progress { display:block; width:100%; height:8px; margin-top:5px; accent-color:#087b6d }
-.studio-run[data-state=interrupted] span { color:#9b5000 }
+.studio-run[data-state=needs_review] span,.studio-run[data-state=interrupted] span { color:#9b5000 }
 .studio-run[data-state=completed] span { color:#087b6d }
 .studio-part { padding:10px 0; border-top:1px solid var(--line); overflow-wrap:anywhere }
 .studio-part summary { cursor:pointer }
+.studio-part p { margin:8px 0; font-size:13px; white-space:pre-wrap }
+.studio-part ~ .dialog-actions { flex-wrap:wrap }
+#dialog-title { overflow-wrap:anywhere }
 @media(max-width:940px){
   .studio-run { grid-template-columns:minmax(0,1fr); gap:12px }
   .studio-run .row { justify-content:flex-start }

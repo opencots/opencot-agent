@@ -148,7 +148,7 @@ export async function serve(home, report, transport, host, system) {
     if(method==='studio'){
       if(remote||host)throw Error('仅限本机普通实例。')
       mutations++
-      try{return await plugins.studio.command(core,action,id,options)}finally{mutations--}
+      try{return await plugins.studio.command(core,action,id,options,session)}finally{mutations--}
     }
     if(method==='work'){
       if(remote||host)throw Error('执行模式仅限本机普通实例。')
@@ -201,6 +201,10 @@ export async function serve(home, report, transport, host, system) {
       const instance=core
       if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
       if (!remote && !session.startsWith('probe-')) {
+        if(!host&&!execute){
+          const reply=await plugins.studio.goalPrompt(prompt,session)
+          if(reply)return {session,reply,control:'goal'}
+        }
         const catalog=plugins?.query(prompt)
         if(catalog)return {session,reply:catalog,control:'plugin'}
         if(/^\/(compact|rotate)$/.test(prompt.trim())){

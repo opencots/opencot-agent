@@ -540,7 +540,7 @@ function workspacePageHtml() {
     <form id="compose">
       ${chat&&!remote&&!data.instance.service?'<label class="work-mode"><input id="work-once" type="checkbox">本次执行任务 <small>可自动选工具，写文件、运行命令和联网逐次审批</small></label>':''}
       <textarea name="text" required rows="3" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?'向智能体发送消息…':'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
-      <div class="panel-top"><small>${chat?'Ctrl + Enter 发送 · 点击刷新同步其他设备的消息':'展示最近 100 条 · Telegram 私聊记忆单独存储'}</small>
+      <div class="panel-top"><small>${chat?(!remote&&!data.instance.service?'Ctrl + Enter 发送 · /goal 加目标可后台处理文本，最多调用模型 7 次':'Ctrl + Enter 发送 · 点击刷新同步其他设备的消息'):'展示最近 100 条 · Telegram 私聊记忆单独存储'}</small>
       <button class="btn primary">${icon(chat?'arrow':'plus',16)}${chat?'发送':'保存记忆'}</button></div>
     </form></section>`
 }
@@ -581,7 +581,7 @@ async function loadWorkspace() {
       const messages=result.messages.map(m=>`<article class="${m.role==='user'?'mine':''}"><small>${m.role==='user'?'你':'智能体'} · ${stamp(m.at)}</small><p>${esc(m.text)}</p></article>`).join('')
       stream.innerHTML=(result.truncated?'<small>仅展示最近的消息</small>':'')+
         (messages||(notice?'':blank('conversation','在这里开始对话')))+
-        (notice?'<article class="model-notice"><small>'+esc(({model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p></article>':'')+
+        (notice?'<article class="model-notice"><small>'+esc(({goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'): '')+'</article>':'')+
         (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')
       bottom()
     } else {
@@ -802,6 +802,11 @@ async function click(action,id,target) {
       await sync(true)
     }
     if (session) go(target)
+    return
+  }
+  if(action==='see-goals'&&!remote&&visiblePage('plugins')){
+    await ext.openStudio()
+    if(session)go('plugins')
     return
   }
   if (action?.startsWith('x-') && !remote && page==='plugins') return ext.click(action,id)

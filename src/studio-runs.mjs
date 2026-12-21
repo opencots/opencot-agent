@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {draftGoal,goalRequest,executeGoal,goalDetail,extendBudget,isGoalError} from './goals.mjs'
 import {randomUUID} from 'node:crypto'
 import {expand,skill} from './skill.mjs'
 import {ensure} from './work-files.mjs'
@@ -40,7 +41,9 @@ export class StudioRuns{
     return {...row,request:JSON.parse(row.request),outputs:JSON.parse(row.outputs)}
   }
   show(id){
-    const {request,outputs,profile,...row}=this.read(id)
+    const record=this.read(id)
+    if(record.kind==='goal')return goalDetail(record,this.current?.id===id?this.current.pending:null)
+    const {request,outputs,profile,...row}=record
     const names=row.kind==='team'?[...request.tasks.map(t=>t.role),'汇总']:request.spec.steps.map((_,i)=>'第 '+(i+1)+' 步')
     const parts=names.map((name,i)=>({
       name,goal:row.kind==='team'?request.tasks[i]?.goal??'综合各角色结果':request.spec.steps[i],
@@ -50,6 +53,13 @@ export class StudioRuns{
   }
   check(kind,request){
     if(kind==='team')return
+    if(kind==='goal'){
+      if(request.reference){
+        const row=this.studio.row(request.reference.id)
+        ensure(row?.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.reference),changed)
+      }
+      return
+    }
     const row=this.studio.row(request.spec.id)
     if(kind==='run')ensure(row?.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.spec),changed)
     else{
@@ -60,6 +70,17 @@ export class StudioRuns{
   capacity(){
     const {n}=this.db.prepare("SELECT count(*) n FROM studio_runs WHERE profile=? AND state='queued'").get(this.profile)
     ensure(n<16,'已有 16 个任务排队，请稍后提交。')
+  }
+  async goal(options,session){
+    const request=await goalRequest(this.studio.plugins.models,options,session)
+    if(options.reference){
+      const row=this.studio.row(options.reference)
+      ensure(row?.enabled,changed)
+      request.reference=skill(JSON.parse(row.manifest))
+      if(options.referenceReview!=null)ensure(JSON.stringify(request.reference)===options.referenceReview,changed)
+    }
+    this.capacity()
+    return this.insert('goal',request.input.replace(/\s+/g,' ').slice(0,70),request,1)
   }
   enqueue(id,options){
     this.capacity()
@@ -83,6 +104,9 @@ export class StudioRuns{
       count=spec.steps.length
     }
     this.check(kind,request)
+    return this.insert(kind,title,request,count)
+  }
+  insert(kind,title,request,count){
     const key=randomUUID(),now=Date.now()
     this.db.prepare("INSERT INTO studio_runs VALUES(?,?,?,?,?,?,'queued',?,?,NULL)")
       .run(key,this.profile,kind,title,JSON.stringify(request),JSON.stringify(Array(count).fill(null)),now,now)
@@ -91,18 +115,20 @@ export class StudioRuns{
   command(action,id,options){
     if(action==='enqueue')return this.enqueue(id,options)
     if(action==='show')return this.show(id)
+    if(action==='draft')return draftGoal(this.read(id))
     const row=this.read(id)
     let state
     if(action==='resume'){
       ensure(row.state==='interrupted','仅可继续已中断的运行。')
       this.check(row.kind,row.request)
+      if(row.kind==='goal'&&row.outputs.includes(null))extendBudget(row.request,options?.extra)
       this.capacity()
       state='queued'
     }else{
       ensure(action==='cancel'&&['queued','running','interrupted'].includes(row.state),'任务状态已变化，请刷新。')
       state=row.state==='running'?'cancelling':'cancelled'
     }
-    this.db.prepare('UPDATE studio_runs SET state=?,reason=NULL,updated=? WHERE id=?').run(state,Date.now(),id)
+    this.db.prepare('UPDATE studio_runs SET state=?,reason=NULL,updated=?,request=? WHERE id=?').run(state,Date.now(),JSON.stringify(row.request),id)
     if(state==='cancelling'&&this.current?.id===id){
       this.current.cancelled=true
       this.current.controller.abort()
@@ -147,6 +173,15 @@ export class StudioRuns{
     }
     try{
       this.check(kind,request)
+      if(kind==='goal'){
+        const save=()=>this.db.prepare("UPDATE studio_runs SET request=?,outputs=?,updated=? WHERE id=? AND state='running'")
+          .run(JSON.stringify(request),JSON.stringify(outputs),Date.now(),id)
+        const ok=await executeGoal(this.studio,core,row,job,save,()=>this.check(kind,request))
+        signal.throwIfAborted()
+        if(ok)finish('completed')
+        else finish('needs_review','修订后仍有未通过项，请查看复核意见。')
+        return
+      }
       if(kind==='team'){
         const tasks=request.tasks
         const attempts=await Promise.allSettled(tasks.map(({role,goal},i)=>step(i,role,goal)))
@@ -170,7 +205,7 @@ export class StudioRuns{
       }else finish('completed')
     }catch(e){
       if(job.cancelled)finish('cancelled')
-      else finish('interrupted',this.closed?restart:e.message===changed?changed:failed)
+      else finish('interrupted',this.closed?restart:e.message===changed||isGoalError(e)?e.message:failed)
     }
   }
   async close(){

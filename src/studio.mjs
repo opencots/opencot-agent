@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {randomUUID} from 'node:crypto'
+import {goalModels} from './goals.mjs'
 import {StudioRuns,roles,synthesis} from './studio-runs.mjs'
 import {chat} from './core.mjs'
 import {recipes} from './plugin-index.mjs'
@@ -144,8 +145,31 @@ export class Studio{
     }
     return this.plugins.prepareExtension(action,args)
   }
-  async command(core,action,id,options={}){
-    if(['enqueue','resume','cancel','show'].includes(action))return this.runs.command(action,id,options)
+  async goalPrompt(prompt,session){
+    const match=/^(?:\/goal(?:\s+|$)|自主完成[：:]\s*)([\s\S]*)$/iu.exec(prompt.trim())
+    if(!match)return
+    const input=match[1].trim()
+    const record=/^show\s+([a-f0-9-]{36})$/i.exec(input)
+    if(record){
+      const row=this.runs.show(record[1])
+      ensure(row.kind==='goal')
+      return row.answer?(row.state==='completed'?'已通过模型复核':'需要人工复核')+'\n'+row.answer:
+        '已完成 '+row.done+' / '+row.total+' 步。'+(row.reason||'请在「技能与协作」查看进度。')
+    }
+    if(/^show(?:\s|$)/i.test(input))return '请输入 /goal show 和完整运行编号。'
+    if(!input||input==='list'){
+      const rows=this.runs.list().filter(r=>r.kind==='goal').slice(0,6)
+      const labels={running:'执行中',queued:'排队中',completed:'复核通过',needs_review:'需人工复核',cancelled:'已取消',cancelling:'正在取消',interrupted:'已中断'}
+      return rows.map(r=>r.title+' · '+r.done+'/'+r.total+' · '+(labels[r.state]||r.state)+'\n/goal show '+r.id).join('\n')||
+        '发送 /goal 加上目标和材料，即可后台处理文本。每项目标最多调用当前会话模型 7 次。'
+    }
+    const result=await this.runs.goal({input},session)
+    return '已提交后台文本任务，最多调用当前会话模型 7 次。在「插件与渠道 → 技能与协作」查看或取消。\n/goal show '+result.id
+  }
+  async command(core,action,id,options={},session){
+    if(action==='models')return goalModels(this.plugins.models,session)
+    if(action==='goal')return this.runs.goal(options,session)
+    if(['enqueue','resume','cancel','show','draft'].includes(action))return this.runs.command(action,id,options)
     if(action==='list')return {skills:this.list(),runs:this.runs.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}
     if(['auto','pause','reflect'].includes(action))return this.reflect(core,action)
     if(action==='team'){

@@ -15,6 +15,71 @@ const cli = process.env.TEST_AGENT_CLI || fileURLToPath(new URL('../src/cli.mjs'
 const driver = process.env.OPENCOT_TEST_PLAYWRIGHT
 const captures = process.env.OPENCOT_TEST_CAPTURES
 
+test('Chrome: create a routed goal, download its answer and review a derived skill before trial', {skip:!driver,timeout:60000},async t=>{
+  const {run,init,home,calls}=await sandbox(t,(_,prompt)=>{
+    const content=prompt.includes('【规划】')?JSON.stringify({skillName:'校对进度',steps:[{
+      title:'撰写摘要',task:'提取成果',level:'simple',method:'整理事项并明确成果'
+    }],checks:['包含成果']}):prompt.includes('【复核】')?
+      JSON.stringify({results:[{pass:true,note:'已包含成果'}],lesson:'核对每项成果'}):'进度材料 <img src=x onerror=alert(1)>'
+    return {role:'assistant',content}
+  })
+  await run([...init,'--auth','none'])
+  await run(['models','add','expert','--model','quality-model','--base-url',init[2],'--auth','none'])
+  await run(['start'])
+  const web=await openConsole(home,0)
+  const {chromium}=createRequire(import.meta.url)(driver)
+  const browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+  t.after(async()=>{await browser.close();await web.close()})
+  const page=await browser.newPage({viewport:{width:1320,height:900}})
+  page.setDefaultTimeout(14000)
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  const click=action=>page.click('[data-do=x-'+action+']')
+  await page.goto(web.url)
+  await page.click('[data-page=plugins]')
+  await page.click('[data-do=x-tab][data-id=studio]')
+  await click('goal')
+  await page.fill('dialog [name=input]','整理项目成果，写成汇报。已完成方案验证和交接。')
+  await page.selectOption('dialog [name=expert]','expert')
+  await page.fill('dialog [name=limit]','5')
+  if(captures)await page.screenshot({path:join(captures,'goal-form.png')})
+  await page.click('#ext-form button')
+  await page.waitForSelector('.studio-run[data-state=completed]')
+  await click('detail')
+  await page.getByText('成果 · 已通过模型复核',{exact:true}).waitFor()
+  assert.equal(await page.locator('dialog img').count(),0)
+  assert.deepEqual(calls.map(c=>c.model),['quality-model','test-model','quality-model'])
+  await page.locator('.studio-part summary').first().click()
+  assert.match(await page.innerText('dialog'),/3 \/ 5 次/)
+  if(captures)await page.screenshot({path:join(captures,'goal-output.png')})
+  const [file]=await Promise.all([page.waitForEvent('download'),click('exportGoal')])
+  assert.match(file.suggestedFilename(),/^opencot-result-.*\.txt$/)
+  const bytes=[]
+  for await (const b of await file.createReadStream())bytes.push(b)
+  assert.match(Buffer.concat(bytes).toString(),/进度材料/)
+  await click('learn')
+  assert.match(await page.inputValue('[name=step1]'),/核对每项成果/)
+  assert.equal(await page.inputValue('[name=example]'),'')
+  await page.fill('[name=example]','本周完成文案审查')
+  await page.click('#ext-form button')
+  await page.waitForSelector('[data-do=x-enable][data-id^="learned-"]')
+  assert.equal(calls.length,5)
+  await page.click('[data-do=x-enable][data-id^="learned-"]')
+  await page.click('[data-do=confirm]')
+  await page.waitForSelector('[data-do=x-run][data-id^="learned-"]')
+  await click('goal')
+  assert.equal(await page.locator('[name=reference] option').count(),2)
+  await page.click('dialog [data-do=close]')
+  await page.click('[data-page=conversation]')
+  await page.fill('#compose textarea','/goal list')
+  await page.click('#compose button')
+  await page.click('[data-do=see-goals]')
+  await page.waitForSelector('.studio-run[data-state=completed]')
+  assert.equal(calls.length,5)
+  assert.ok(calls.every(c=>!c.tools.length))
+  assert.deepEqual(errors,[])
+})
+
 test('Chrome: studio releases the page, shows checkpoints and preserves results after navigation', {skip:!driver,timeout:45000},async t=>{
   const {run,home,init,blocked,release}=await sandbox(t)
   await run([...init,'--auth','none'])
