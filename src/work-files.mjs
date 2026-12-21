@@ -7,11 +7,12 @@ import { spawn } from 'node:child_process'
 
 export const ensure=(condition,message='无效的执行请求。')=>{if(!condition)throw Error(message)}
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex')
-const limit=512*1024
+const textLimit=512*1024
 const denied='只能操作工作区已有目录内的普通文本文件，请避开隐藏路径、链接和敏感文件。'
 const invalid=/[<>:"|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]|^[. ]|[. ]$|^(?:con|aux|prn|nul|com\d|lpt\d)(?:\.|$)/iu
 
-function snapshot(root,name,create){
+export function snapshot(root,name,create,binary=false){
+  const limit=binary?5*1024*1024:textLimit
   ensure(typeof name==='string'&&name.length<=240,denied)
   const parts=name.split(/[\\/]/)
   ensure(parts.every(p=>p&&!invalid.test(p)&&!p.includes('~')&&!/^(?:node_modules|credentials|secrets?|id_rsa|id_ed25519|desktop.ini|autorun.inf)$/i.test(p)),denied)
@@ -34,6 +35,7 @@ function snapshot(root,name,create){
     const opened=fstatSync(fd)
     ensure(opened.dev===stat.dev&&opened.ino===stat.ino&&opened.nlink===1&&opened.size<=limit,denied)
     const bytes=readFileSync(fd)
+    if(binary){ensure(bytes.length>0&&bytes.length<=limit);return {bytes,digest:hash(bytes)}}
     const text=bytes.toString('utf8')
     ensure(bytes.length<=limit&&!text.includes('\0')&&bytes.equals(Buffer.from(text)),denied)
     return {path,text,digest:hash(bytes),mode:stat.mode&0o777,ino:stat.ino,dev:stat.dev}
@@ -59,7 +61,7 @@ export function prepareFile(root,tool,args){
     output=old.text.slice(0,index)+args.after+old.text.slice(index+args.before.length)
     review.line=old.text.slice(0,index).split('\n').length
   }
-  if(!check)ensure(!output.includes('\0')&&Buffer.byteLength(output)<=limit&&Buffer.from(output).toString()===output)
+  if(!check)ensure(!output.includes('\0')&&Buffer.byteLength(output)<=textLimit&&Buffer.from(output).toString()===output)
   if(!create)review.originalSha256=old.digest
   const verifyOriginal=()=>{
     const now=snapshot(root,args.path,create)

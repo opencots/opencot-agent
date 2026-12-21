@@ -227,7 +227,7 @@ function disconnected() {
 async function api(path, body = {}, bearer = session) {
   const response = await fetch('/api/' + path, { method: 'POST', headers: {
     ...(!remote?{Authorization:'Bearer '+bearer}:{}), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(['cloud','models'].includes(path)?90000:(path==='conversation' && body.action==='send')||(path==='work'&&body.action==='run') ? 365000 : path === 'update' || path === 'backup' ? 180000 : 60000) })
+    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(['cloud','models'].includes(path)?90000:path==='studio'||(path==='conversation' && body.action==='send')||(path==='work'&&body.action==='run') ? 365000 : path === 'update' || path === 'backup' ? 180000 : 60000) })
   if (response.status === 401 && path!=='login') disconnected()
   const result = await response.json()
   if (!response.ok) throw new Error(result.error)

@@ -43,6 +43,7 @@ export async function discover(){
     const meta=validate(item)
     if(newer(meta.version,catalog.get(item.id).version))catalog.set(item.id,meta)
   }
+  catalog.skills=data.skills??[]
   return catalog
 }
 
@@ -68,9 +69,11 @@ export async function stage(home,meta){
   const dir=location(home,meta)
   const local=official.get(meta.id).version===meta.version
   for(const [file,name,hash] of [['worker','worker',meta.worker],['plugin',meta.id,meta.sha256]]){
+    const path=join(dir,file+'.mjs')
+    // An earlier release may no longer be available under main. Recheck the pinned cached bytes.
+    if(lstatSync(path,{throwIfNoEntry:false})){verify(path,hash);continue}
     const data=local?embedded[name]:await download('plugins/'+name+'.mjs')
     requireValue(digest(data)===hash&&(file!=='plugin'||Buffer.byteLength(data)===meta.size),'插件内容与官方索引不匹配。')
-    const path=join(dir,file+'.mjs')
     try{writeFileSync(path,data,{flag:'wx',mode:0o600})}catch(e){if(e.code!=='EEXIST')throw e}
     verify(path,hash)
   }

@@ -217,6 +217,7 @@ export async function chat(core, session, prompt, timeoutMs = 300_000, override,
   const notes = session.startsWith('probe-') || options.isolated ? undefined : await recall(core, prompt)
   const injectedContext = [work?.context, notes, options.context].filter(Boolean).join('\n') || undefined
   const input={sessionId,model,prompt,metadata:{workspaceId,providerId,injectedContext}}
+  options.signal?.throwIfAborted()
   work?.controller.signal.throwIfAborted()
   const start = work ? await core.call('work.start',{input,key:work.key}) : await core.call('run.start',input)
   const runId = start.id || start.runId
@@ -226,6 +227,7 @@ export async function chat(core, session, prompt, timeoutMs = 300_000, override,
   let terminal = false
   try {
     while (Date.now() < deadline) {
+      options.signal?.throwIfAborted()
       work?.controller.signal.throwIfAborted()
       const { status } = await core.call('run.status', { runId })
       if (status === 'completed') {

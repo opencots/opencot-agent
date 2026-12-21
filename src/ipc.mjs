@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { createServer, createConnection } from 'node:net'
 import { join } from 'node:path'
 import { readFile, unlink } from 'node:fs/promises'
+import { setTimeout as wait } from 'node:timers/promises'
 import { once } from 'node:events'
 import { save } from './profile.mjs'
 
@@ -70,13 +71,21 @@ export async function listen(home, handle, onListening) {
 }
 
 export async function request(home, method, values = {}) {
-  const { token } = JSON.parse(await readFile(address(home), 'utf8'))
+  // Windows can briefly lock the control file while an instance is stopping.
+  let token
+  for(let attempt=0;;attempt++){
+    try{token=JSON.parse(await readFile(address(home),'utf8')).token;break}
+    catch(e){
+      if(process.platform!=='win32'||attempt>=4||!['EPERM','EBUSY'].includes(e.code))throw e
+      await wait(30*(attempt+1))
+    }
+  }
   if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid control file.')
   return new Promise((resolve, reject) => {
     const socket = createConnection(endpoint(home, token))
     socket.once('error', reject)
     socket.once('close', () => reject(new Error('Service disconnected.')))
-    socket.setTimeout(['chat','plugin','thread', 'update', 'backup','account','wallet'].includes(method) ? 390_000 :
+    socket.setTimeout(['studio','chat','plugin','thread', 'update', 'backup','account','wallet'].includes(method) ? 390_000 :
       method==='conversation' && values.action==='history'?75000:10000,
       () => socket.destroy(new Error('Local request timed out.')))
     socket.once('connect', () => socket.write(JSON.stringify({ ...values, method, token }) + '\n'))

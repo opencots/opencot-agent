@@ -15,6 +15,7 @@ export class Continuity {
     this.profile=tasks.profile
     this.db.exec('CREATE TABLE IF NOT EXISTS threads(root TEXT, scope TEXT, target TEXT, turns INTEGER DEFAULT 0, chars INTEGER DEFAULT 0, rotate INTEGER DEFAULT 0, compact INTEGER DEFAULT 0, PRIMARY KEY(scope,root));'+
       'CREATE TABLE IF NOT EXISTS facts(id TEXT PRIMARY KEY, scope TEXT, origin TEXT, note TEXT, state TEXT, at INTEGER, UNIQUE(scope,origin,note));'+
+      'CREATE TABLE IF NOT EXISTS reflection_meta(id TEXT PRIMARY KEY,kind TEXT,subject TEXT,source TEXT,quote TEXT,scope TEXT);'+
       'CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,profile TEXT,steps TEXT,results TEXT,state TEXT,dispatch TEXT,at INTEGER,started INTEGER);')
   }
   capture(origin,text) {
@@ -28,11 +29,17 @@ export class Continuity {
     }
   }
   facts(action,id) {
-    if(action==='list')return this.db.prepare("SELECT id,origin,note,state,at FROM facts WHERE scope=? ORDER BY at DESC LIMIT 100").all(this.scope)
+    if(action==='list')return this.db.prepare("SELECT f.id,origin,note,state,at,kind,subject,source,quote FROM facts f LEFT JOIN reflection_meta m ON m.id=f.id WHERE f.scope=? ORDER BY at DESC LIMIT 100").all(this.scope)
     if(action==='forget'){
       if(!this.db.prepare('DELETE FROM facts WHERE scope=? AND id=?').run(this.scope,id).changes)throw Error('未找到候选记忆。')
+      this.db.prepare('DELETE FROM reflection_meta WHERE scope=? AND id=?').run(this.scope,id)
     }else if(['private','shared'].includes(action)){
-      if(!this.db.prepare('UPDATE facts SET state=? WHERE scope=? AND id=?').run(action,this.scope,id).changes)throw Error('未找到候选记忆。')
+      this.db.exec('BEGIN IMMEDIATE')
+      try{
+        if(!this.db.prepare('UPDATE facts SET state=?,at=? WHERE scope=? AND id=?').run(action,Date.now(),this.scope,id).changes)throw Error('未找到候选记忆。')
+        this.db.prepare("UPDATE facts SET state='superseded' WHERE scope=? AND id!=? AND state IN ('private','shared') AND id IN (SELECT id FROM reflection_meta WHERE subject=(SELECT subject FROM reflection_meta WHERE id=?))").run(this.scope,id,id)
+        this.db.exec('COMMIT')
+      }catch(e){this.db.exec('ROLLBACK');throw e}
     }else throw Error('无效记忆操作。')
     return {ok:true}
   }

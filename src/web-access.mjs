@@ -21,8 +21,9 @@ const allowed = {
     'task.run','task.pause','task.resume','task.add','task.edit','task.cancel'],
 }
 const operations = new Set([
-  ...['status','approve','deny','cancel','run'].map(x=>'work.'+x),
-  ...['refresh','attachment','inject','search','list','install','update','configure','enable','disable','uninstall','probe','tool','rollback','queue','retry'].map(x=>'plugin.'+x),
+  ...['list','save','run','team','reflect','auto','pause','install','enable','disable','rollback','remove'].map(x=>'studio.'+x),
+  ...['status','approve','deny','forward','cancel','run'].map(x=>'work.'+x),
+  ...['pair','poll','bind','refresh','attachment','inject','search','list','install','update','configure','enable','disable','uninstall','probe','tool','rollback','queue','retry'].map(x=>'plugin.'+x),
   ...['list','private','shared','forget'].map(x=>'fact.'+x),
   ...['list','add','show','cancel','resume'].map(x=>'plan.'+x),
   ...['status','policy','compact','rotate'].map(x=>'thread.'+x),...allowed.owner, 'login','configure','devices','grant','revoke',
@@ -31,7 +32,7 @@ const operations = new Set([
 export const permitted = (role, op) => roles.includes(role) && allowed[role].includes(op)
 
 export function operation(route, body) {
-  const key = ['work','plugin','fact','plan','thread','power','backup','task','update','conversation','notes','cloud','models'].includes(route) ?
+  const key = ['studio','work','plugin','fact','plan','thread','power','backup','task','update','conversation','notes','cloud','models'].includes(route) ?
     route + '.' + (typeof body.action === 'string' ? body.action : '') : route
   return operations.has(key) ? key : 'unknown'
 }

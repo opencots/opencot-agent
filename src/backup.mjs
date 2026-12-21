@@ -171,6 +171,8 @@ async function quarantine(home, draft, m) {
     const exists=name=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
     if(exists('plans')) db.exec("UPDATE plans SET state='interrupted' WHERE state IN ('running','queued','cancelling')")
     if(exists('facts')) db.exec("UPDATE facts SET state='review' WHERE state='shared'")
+    if(exists('reflection_policy')) db.exec("UPDATE reflection_policy SET active=0; DELETE FROM reflection_turns")
+    if(exists('skills')) db.exec("UPDATE skills SET enabled=0")
   })
   if (m.files['telegram.sqlite']) await database(join(draft, 'telegram.sqlite'), false, db => {
     db.exec("UPDATE inbox SET state='done',code=NULL,expires=NULL WHERE state!='done';" +

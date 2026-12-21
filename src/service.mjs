@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process'
+import { Studio } from './studio.mjs'
 import { Work } from './work.mjs'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -45,7 +46,7 @@ export async function serve(home, report, transport, host, system) {
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
-    restarts, since, lastError, active: busy.size + Number(!!continuity?.active) + Number(!!plugins?.active),
+    restarts, since, lastError, active: busy.size + (plugins?.studio?.jobs||0) + Number(!!continuity?.active) + Number(!!plugins?.active),
     plugins:plugins?.summary(), destinations:plugins?.destinations(),
     workspace: config.workspace, model: config.model, auth: config.auth,
     source:config.name, fallback:config.fallback, lastSelection:core?.lastSelection,
@@ -135,7 +136,7 @@ export async function serve(home, report, transport, host, system) {
     }
     if (method === 'stop') {
       if (host) throw new Error('Use opencot-agent service stop for a Windows service.')
-      if (busy.size) throw new Error('A turn is running. Wait for it to finish before stopping.')
+      if (busy.size||plugins?.studio?.jobs) throw new Error('A turn is running. Wait for it to finish before stopping.')
       state = 'stopping'
       setTimeout(shutdown, 50)
       return { state }
@@ -143,9 +144,14 @@ export async function serve(home, report, transport, host, system) {
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
     if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
+    if(method==='studio'){
+      if(remote||host)throw Error('仅限本机普通实例。')
+      mutations++
+      try{return await plugins.studio.command(core,action,id,options)}finally{mutations--}
+    }
     if(method==='work'){
       if(remote||host)throw Error('执行模式仅限本机普通实例。')
-      return work.command(action,session,id)
+      return work.command(action,session,id,options?.channel)
     }
     if (['plugin','plan','fact','thread'].includes(method)) {
       if(remote)throw Error('此操作仅限本机。')
@@ -208,11 +214,14 @@ export async function serve(home, report, transport, host, system) {
       const selection=await chatModels.route(instance,thread)
       if(session.startsWith('probe-'))return await chat(instance,session,prompt,300_000,selection)
       const cursor=remote?continuity.thread(thread):await continuity.manage(instance,thread,'auto')
-      const turn=execute?work.start(instance,session,cursor.target,prompt):null
+      const turn=execute?work.start(instance,session,cursor.target,prompt,selection):null
       let state='interrupted'
       try{
         const result=await chat(instance,session,prompt,300_000,selection,{target:cursor.target,context:continuity.context('local'),work:turn})
-        if(!remote)continuity.record(thread,prompt,result.reply)
+        if(!remote){
+          continuity.record(thread,prompt,result.reply)
+          if(!host&&!execute)plugins.studio.observe(session,prompt,result.reply)
+        }
         state=turn?.events.some(e=>e.status==='failed')?'issues':
           turn?.events.some(e=>['completed','verified'].includes(e.status))?'completed':'no_action'
         if(turn)result.execution={state:turn.stop||state,events:turn.events}
@@ -235,7 +244,9 @@ export async function serve(home, report, transport, host, system) {
       telegram = await openTelegram(home, config.telegram, token, current, transport, tasks, chatModels)
     }
     plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)
-    work=core.work=new Work(tasks,plugins)
+    plugins.studio=new Studio(tasks,plugins)
+    if(!host)tasks.reflectWhenIdle=()=>{if(!busy.size&&current())plugins.studio.idle(current())}
+    work=core.work=plugins.work=new Work(tasks,plugins)
     closeIpc = await listen(home, handle, host?.listening)
     if (host?.signal.aborted) return
     await report(snapshot())

@@ -41,9 +41,10 @@ const help = 'opencot-agent ' + version + '\n' + [
   '    install starts at boot. disable switches to manual startup.',
   '    On install/refresh supply required model and bot credentials via environment.',
   '  plugin refresh|search|list|install|configure|enable|disable|update|rollback|uninstall|probe|queue|retry|tool|inject|attachment ID [TEXT]',
+  '  studio list|auto|pause|reflect|install|enable|disable|rollback|remove|run|save|team [ID] [INPUT]',
   '  plan add "step one" "step two" | plan list|show|resume|cancel [ID]',
   '  chat --execute "goal"     One local execution turn with owner review',
-  '  work status|approve|deny|cancel [ID] [--session NAME]',
+  '  work status|approve|deny|cancel|forward [ID] [CHANNEL] [--session NAME]',
   '  fact list|private|shared|forget [ID]',
   '  thread status|compact|rotate [--session NAME] | thread policy COMPACT_CHARS ROTATE_TURNS',
   '  telegram bind --owner ID [--bot ID] [--approval-ttl SECONDS]',
@@ -77,7 +78,7 @@ const allowed = {
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
-  plugin: [], plan: [], fact: [], thread: ['session'], work:['session'],
+  plugin: [], plan: [], fact: [], thread: ['session'], work:['session'], studio:[],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
@@ -100,7 +101,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -161,6 +162,21 @@ async function main() {
     const result = await request(home, cmd, { action, text: rest.join(' '), options: values })
     return console.log(JSON.stringify(result, null, flags.json ? 0 : 2))
   }
+  if(cmd==='studio'){
+    const [action,id,...tail]=args
+    let options={input:tail.join(' ')}
+    if(['team','save'].includes(action)){
+      if(process.stdin.isTTY)throw Error('请通过标准输入传入 JSON。')
+      options=JSON.parse(await input(32000))
+    }
+    if(action==='install'){
+      const row=(await request(home,cmd,{action:'list'})).skills.find(x=>x.id===id)
+      if(!row)throw Error('未知技能。')
+      const {name,description,version,steps,example}=row
+      options={version,review:JSON.stringify({id,name,description,version,steps,example})}
+    }
+    return console.log(JSON.stringify(await request(home,cmd,{action,id,options}),null,flags.json?0:2))
+  }
   if(['plugin','plan','thread','fact','work'].includes(cmd)){
     const [action,id,...tail]=args
     let options={}
@@ -170,6 +186,7 @@ async function main() {
         try{options=JSON.parse(await input(32768))}catch{throw Error('请输入有效配置 JSON。')}
       }else options={text:tail.join(' ')}
     }
+    if(cmd==='work'&&action==='forward')options.channel=tail[0]
     if(cmd==='plan'&&action==='add')options.steps=args.slice(1)
     if(cmd==='thread'&&action==='policy')options={compact:Number(id),rotate:Number(tail[0])}
     const result=await request(home,cmd,{action,id,session:flags.session||'main',options})

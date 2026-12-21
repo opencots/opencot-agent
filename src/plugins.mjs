@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+import { Pairing,server } from './wechat.mjs'
+import { prepareExtension } from './connections.mjs'
 import { fork } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
@@ -82,6 +84,7 @@ export class Plugins {
     this.locks=new Set()
     this.jobs=new Set()
     this.vault=vault(home)
+    this.pairing=new Pairing()
     const db=this.db=new DatabaseSync(join(home,'channels.sqlite'))
     db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;"+
       "CREATE TABLE IF NOT EXISTS installed(id TEXT PRIMARY KEY,meta TEXT,prior TEXT,enabled INTEGER DEFAULT 0,binding TEXT,config TEXT,cursor TEXT,profile TEXT);"+
@@ -140,18 +143,23 @@ export class Plugins {
     if(!/^(?:\/plugins|(?:你|现在|目前|你现在)?(?:支持|能接入|有哪些|有什么|可以接入|能用)(?:哪些|什么|的)?(?:消息|聊天|通信)?(?:渠道|平台|插件|软件|通道|工具))(?:[？?！!。吗呢 ]*)$/i.test(text.trim()))return
     const label={disabled:'停用',blocked:'配置变化',offline:'离线',starting:'连接中',ready:'可用',available:'可安装'}
     return ['Telegram · '+(this.telegram()?'已绑定':'内置，待绑定'),...this.list().map(p=>p.name+' · '+label[p.state]),
+      ...(this.studio?.list().map(s=>s.name+' · '+(s.enabled?'已启用技能':s.installed?'已停用技能':'可安装技能'))||[]),
       '可在本机控制台的「插件与渠道」中安装或配置。'].join('\n')
   }
   async toolPrompt(text){
     const found=/^\/(search|browser|tools)\s+(.+)$/s.exec(text.trim())
     if(found)return (await this.command('tool',found[1],{text:found[2]})).result
   }
+  prepareExtension(action,args){return prepareExtension(this,action,args)}
   async command(action,id,options={}){
     if(action==='list'||action==='search')return {plugins:this.list().filter(p=>!id||p.id.includes(id)||p.name.includes(id))}
     if(action==='refresh'){
-      this.catalog=await discover()
+      const next=await discover()
+      this.studio.sync(next.skills)
+      this.catalog=next
       return {plugins:this.list()}
     }
+    if(id==='wechat'&&['pair','poll','bind'].includes(action))return this.pairing.command(this,action,options)
     required(official.has(id),'未知插件，请先查看官方目录。')
     const row=this.row(id)
     const meta=this.catalog.get(id)
@@ -217,6 +225,7 @@ export class Plugins {
           const groups=options.groups??[]
           required(valid(owner)&&Array.isArray(groups)&&groups.length<=64&&groups.every(valid),'请填写本人平台 ID 和群白名单。')
           const config={owner,groups}
+          if(id==='wechat'&&options.baseurl)config.baseurl=server(options.baseurl)
           for(const name of credentials[id]||[]){
             required(valid(options[name]),'缺少 '+name)
             config[name]=options[name].trim()
@@ -307,7 +316,9 @@ export class Plugins {
     }
     if(row.state==='reply'){
       if(this.workers.get(binding.channel)!==worker)return
-      if(row.dispatch){
+      if(row.dispatch?.startsWith('approval-')){
+        if(!this.work?.mayForward(binding.id,row.dispatch))return this.db.prepare("UPDATE mail SET state='revoked' WHERE seq=?").run(row.seq)
+      }else if(row.dispatch&&!/^owner-[0-9a-f-]{36}$/.test(row.dispatch)){
         const policy=this.tasks.pushPolicy(row.dispatch)
         if(policy==='hold')return
         if(policy!=='send')return this.db.prepare("UPDATE mail SET state='revoked' WHERE seq=?").run(row.seq)
@@ -326,7 +337,7 @@ export class Plugins {
     if(row.state==='queued'){
       try{
         if(!group){
-          const response=this.query(message.text)||await this.models.handle(core,row.session,message.text,row.run)
+          const response=this.work?.answer(binding.id,row.session,message.text)||this.query(message.text)||await this.models.handle(core,row.session,message.text,row.run)
           if(response)return finish(response)
         }
         await prepareSession(core,row.session,false,true)
