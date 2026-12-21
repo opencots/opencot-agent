@@ -11,10 +11,52 @@ import { join } from 'node:path'
 import { mkdir,writeFile,readFile } from 'node:fs/promises'
 import { certificate, openConsole } from './web-tls.mjs'
 import { sandbox } from './fixture.mjs'
+import { desktopFixture } from './computer-fixture.mjs'
 
 const cli = process.env.TEST_AGENT_CLI || fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
 const driver = process.env.OPENCOT_TEST_PLAYWRIGHT
 const captures = process.env.OPENCOT_TEST_CAPTURES
+
+test('Chrome: approve a single desktop action, inspect a fresh observation and verify the result',{skip:!driver,timeout:65000},async t=>{
+  const f=await desktopFixture(t)
+  if(!f)return
+  const {home,actions}=f
+  const web=await openConsole(home,0)
+  const {chromium}=createRequire(import.meta.url)(driver)
+  const browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+  t.after(async()=>{await browser.close();await web.close()})
+  const page=await browser.newPage({viewport:{width:1320,height:940}})
+  page.setDefaultTimeout(11000)
+  const errors=[]
+  page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)})
+  const btn=a=>page.locator('[data-do=x-pc-'+a+']').last()
+  await page.goto(web.url)
+  await page.click('[data-page=plugins]')
+  await page.click('[data-page=conversation]')
+  await page.fill('#compose textarea','电脑任务：更新验收清单')
+  await page.click('#compose button')
+  await page.click('[data-do=see-computer]')
+  await btn('windows').click()
+  await btn('semantic').click()
+  assert.equal(await page.inputValue('dialog [name=goal]'),'更新验收清单')
+  await page.fill('dialog [name=goal]','更新项目验收清单，并核对填写结果。')
+  if(captures)await page.screenshot({path:join(captures,'computer-window.png')})
+  assert.doesNotMatch(await page.locator('dialog').textContent(),/DO_NOT_EXPOSE/)
+  await page.click('#ext-form button')
+  await btn('approve').waitFor()
+  assert.equal(actions.length,0)
+  if(captures)await page.screenshot({path:join(captures,'computer-action.png')})
+  await btn('approve').click()
+  await btn('share').click()
+  await btn('accept').waitFor()
+  assert.equal(actions.length,1)
+  if(captures)await page.screenshot({path:join(captures,'computer-evidence.png')})
+  await page.setViewportSize({width:390,height:844})
+  assert.equal(await page.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+1),true)
+  await btn('accept').click()
+  await page.getByText('电脑任务 · 已完成',{exact:true}).waitFor()
+  assert.deepEqual(errors,[])
+})
 
 test('Chrome: create a routed goal, download its answer and review a derived skill before trial', {skip:!driver,timeout:60000},async t=>{
   const {run,init,home,calls}=await sandbox(t,(_,prompt)=>{
@@ -102,6 +144,7 @@ test('Chrome: create a routed goal, download its answer and review a derived ski
   await page.click('[data-do=confirm]')
   await page.waitForSelector('[data-do=x-run][data-id^="learned-"]')
   await click('goal')
+  await page.waitForSelector('dialog [name=reference]')
   assert.equal(await page.locator('[name=reference] option').count(),2)
   await page.click('dialog [data-do=close]')
   await page.click('[data-page=conversation]')
@@ -181,6 +224,7 @@ test('Chrome: turn a local reminder into a goal, approve a named tool, release i
   await page.click('#ext-form .dialog-actions button')
   await page.waitForSelector('dialog',{state:'hidden'})
   await page.click('[data-do=x-tab][data-id=fact]')
+  await page.locator('#main').getByText('版本核对需要原始回执',{exact:true}).waitFor()
   assert.match(await page.innerText('#main'),/版本核对需要原始回执/)
   assert.deepEqual(errors,[])
 })

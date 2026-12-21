@@ -118,7 +118,7 @@ export function unpack(bytes, ref) {
     const length = parseInt(size, 8)
     offset += 512
     if (offset + length > tar.length) throw new Error('Truncated release.')
-    if (!h[345] && /^package\/(package\.json|src\/[a-z][a-z0-9-]*\.mjs|runtime\/(platform\.json|opencot-host-core\.exe))$/.test(name)) {
+    if (!h[345] && /^package\/(package\.json|windows\/Computer\.ps1|src\/[a-z][a-z0-9-]*\.mjs|runtime\/(platform\.json|opencot-host-core\.exe))$/.test(name)) {
       const key = name.slice(8)
       if (entries.has(key)) throw new Error('Duplicate runtime file.')
       entries.set(key, tar.subarray(offset, offset + length))
@@ -140,6 +140,7 @@ export async function extract(root, ref) {
   const dir = await mkdtemp(join(root, 'run-'))
   try {
     await mkdir(join(dir, 'src'))
+    if(entries.has('windows/Computer.ps1'))await mkdir(join(dir,'windows'))
     await mkdir(join(dir, 'runtime'))
     for (const [name, bytes] of entries) await writeFile(join(dir, name), bytes, { flag: 'wx', mode: 0o700 })
     return dir

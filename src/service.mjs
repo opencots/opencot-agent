@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process'
+import { Computer } from './computer.mjs'
 import { Studio } from './studio.mjs'
 import { Work } from './work.mjs'
 import { fileURLToPath } from 'node:url'
@@ -46,7 +47,7 @@ export async function serve(home, report, transport, host, system) {
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
-    restarts, since, lastError, active: busy.size + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active),
+    restarts, since, lastError, active: busy.size + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active) + Number(!!plugins?.computer?.active),
     plugins:plugins?.summary(), destinations:plugins?.destinations(),
     workspace: config.workspace, model: config.model, auth: config.auth,
     source:config.name, fallback:config.fallback, lastSelection:core?.lastSelection,
@@ -56,6 +57,7 @@ export async function serve(home, report, transport, host, system) {
 
   function crashed(instance, reason) {
     if (shuttingDown || core !== instance) return
+    plugins?.computer?.stop()
     if (since && Date.now() - Date.parse(since) > 60_000) failures = 0
     since = undefined
     core = undefined
@@ -105,6 +107,7 @@ export async function serve(home, report, transport, host, system) {
       const closing=plugins
       plugins=undefined
       continuity=undefined
+      await closing?.computer?.close()
       await closing?.studio?.runs.close()
       await closing?.close()
       await telegram?.close()
@@ -137,7 +140,7 @@ export async function serve(home, report, transport, host, system) {
     }
     if (method === 'stop') {
       if (host) throw new Error('Use opencot-agent service stop for a Windows service.')
-      if (busy.size||plugins?.studio?.jobs||plugins?.studio?.runs.active) throw new Error('A turn is running. Wait for it to finish before stopping.')
+      if (busy.size||plugins?.studio?.jobs||plugins?.studio?.runs.active||plugins?.computer?.active) throw new Error('A turn is running. Wait for it to finish before stopping.')
       state = 'stopping'
       setTimeout(shutdown, 50)
       return { state }
@@ -145,6 +148,10 @@ export async function serve(home, report, transport, host, system) {
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
     if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
+    if(method==='computer'){
+      if(remote||!plugins.computer)throw Error('电脑操作仅限本机主人。')
+      return plugins.computer.command(core,action,id,options)
+    }
     if(method==='studio'){
       if(remote||host)throw Error('仅限本机普通实例。')
       mutations++
@@ -201,6 +208,10 @@ export async function serve(home, report, transport, host, system) {
       const instance=core
       if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
       if (!remote && !session.startsWith('probe-')) {
+        if(!execute){
+          const local=await plugins.computer.localPrompt(prompt)
+          if(local)return {session,...local,control:'computer'}
+        }
         if(!host&&!execute){
           const reply=await plugins.studio.goalPrompt(prompt,session)
           if(reply)return {session,reply,control:'goal'}
@@ -250,6 +261,7 @@ export async function serve(home, report, transport, host, system) {
     }
     plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)
     plugins.studio=new Studio(tasks,plugins)
+    plugins.computer=new Computer(plugins.studio,undefined,!!host)
     if(!host)tasks.goalNotices=plugins.studio.notices
     if(!host)tasks.tickStudio=()=>{
       const liveCore=current()

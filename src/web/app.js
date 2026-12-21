@@ -227,7 +227,7 @@ function disconnected() {
 async function api(path, body = {}, bearer = session) {
   const response = await fetch('/api/' + path, { method: 'POST', headers: {
     ...(!remote?{Authorization:'Bearer '+bearer}:{}), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(['cloud','models'].includes(path)?90000:path==='studio'||(path==='conversation' && body.action==='send')||(path==='work'&&body.action==='run') ? 365000 : path === 'update' || path === 'backup' ? 180000 : 60000) })
+    cache: 'no-store', credentials: remote?'same-origin':'omit', signal: AbortSignal.timeout(['cloud','models'].includes(path)?90000:path==='studio'||path==='computer'||(path==='conversation' && body.action==='send')||(path==='work'&&body.action==='run') ? 365000 : path === 'update' || path === 'backup' ? 180000 : 60000) })
   if (response.status === 401 && path!=='login') disconnected()
   const result = await response.json()
   if (!response.ok) throw new Error(result.error)
@@ -587,7 +587,7 @@ async function loadWorkspace() {
       const messages=result.messages.map(m=>`<article class="${m.role==='user'?'mine':''}"><small>${m.role==='user'?'你':'智能体'} · ${stamp(m.at)}</small><p>${esc(m.text)}</p></article>`).join('')
       stream.innerHTML=(result.truncated?'<small>仅展示最近的消息</small>':'')+
         (messages||(notice?'':blank('conversation','在这里开始对话')))+
-        (notice?'<article class="model-notice"><small>'+esc(({goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'): '')+'</article>':'')+
+        (notice?'<article class="model-notice"><small>'+esc(({computer:'电脑操作',goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'):!remote&&notice.kind==='computer'?btn('see-computer','打开电脑操作'): '')+'</article>':'')+
         (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')
       bottom()
     } else {
@@ -624,7 +624,7 @@ async function compose(value,fromPicker=false) {
     const result=await api(execute?'work':'conversation',{action:execute?'run':'send',session:name,prompt:value})
     if (epoch===workspaceEpoch) {
       if (!fromPicker) drafts.delete(name)
-      if (result.control) modelNotices.set(name,{kind:result.control,text:result.reply})
+      if (result.control) modelNotices.set(name,{kind:result.control,text:result.reply,draft:result.draft})
       else modelNotices.delete(name)
     }
   } catch(e) {
@@ -816,6 +816,10 @@ async function click(action,id,target) {
     if (session) go(target)
     return
   }
+  if(action==='see-computer'&&!remote&&visiblePage('plugins')){
+    await ext.openComputer(modelNotices.get(thread)?.draft)
+    return go('plugins')
+  }
   if(action==='see-goals'&&!remote&&visiblePage('plugins')){
     await ext.openStudio()
     if(session)go('plugins')
@@ -869,6 +873,10 @@ async function click(action,id,target) {
 }
 document.addEventListener('click',e=>{
   const button=e.target.closest('button[data-page], button[data-do]')
+  if(button?.dataset.do==='x-pc-stop'&&!remote&&page==='plugins'){
+    void ext.click('x-pc-stop','').catch(showError)
+    return
+  }
   if (button) run(()=>click(button.dataset.do,button.dataset.id,button.dataset.page))
 })
 dialogs.addEventListener('cancel',e=>{ if (locked) e.preventDefault() })

@@ -11,14 +11,14 @@ await access('src/workspace.mjs')
 await access('src/web/models.js')
 for (const file of ['work.mjs','work-commands.mjs','work-files.mjs','web/work.js']) await access('src/'+file)
 await access('kernel/native/opencot-host-core/src/runtime/work.rs')
-for (const asset of ['goal-tools.mjs','goal-notices.mjs','goal-follow.mjs','studio-control.mjs','skill-evolution.mjs','goal-coordination.mjs','studio-focus.mjs','goal-files.mjs','goals.mjs','studio-runs.mjs','studio.mjs','skill.mjs','reflection.mjs','connections.mjs','wechat.mjs','qr.mjs','web/extensions.js','plugins.mjs','plugin-store.mjs','plugin-index.mjs','continuity.mjs']) await access('src/'+asset)
+for (const asset of ['computer.mjs','computer-runtime.mjs','computer-bridge.mjs','computer-actions.mjs','web/computer.js','goal-tools.mjs','goal-notices.mjs','goal-follow.mjs','studio-control.mjs','skill-evolution.mjs','goal-coordination.mjs','studio-focus.mjs','goal-files.mjs','goals.mjs','studio-runs.mjs','studio.mjs','skill.mjs','reflection.mjs','connections.mjs','wechat.mjs','qr.mjs','web/extensions.js','plugins.mjs','plugin-store.mjs','plugin-index.mjs','continuity.mjs']) await access('src/'+asset)
 for (const file of ['models.mjs','cloud.mjs','chat-models.mjs']) await access('src/' + file)
 for (const asset of ['web.mjs', 'web-access.mjs', 'web-remote.mjs', 'web/index.html', 'web/app.js', 'web/theme.css']) await access('src/' + asset)
 if (JSON.parse(await readFile('package.json', 'utf8')).opencotRuntime !== 1) throw new Error('Missing runtime marker.')
 for (const name of ['maintenance', 'backup', 'release', 'health', 'operations']) await access('src/' + name + '.mjs')
 if (metadata.platform === 'win32') {
   await access('runtime/opencot-service.exe', constants.X_OK)
-  for (const file of ['Host.cs','Manager.cs','Tray.cs','Artwork.cs','Installer.nsi','shell.mjs']) await access('windows/' + file)
+  for (const file of ['Host.cs','Manager.cs','Tray.cs','Artwork.cs','Installer.nsi','shell.mjs','Computer.ps1']) await access('windows/' + file)
   await access('scripts/build-installer.mjs')
 }
 for (const path of ['LICENSE', 'LICENSE-GPL-3.0', 'NOTICE', 'native/opencot-llm-rs/NOTICE',

@@ -67,7 +67,7 @@ export function inspectMaterials(files){
   })
 }
 
-function prepare(studio,tool){
+export function prepare(studio,tool){
   if(tool.name==='command'){
     const approved=policy(studio)
     ensure(approved.has(tool.command)&&hash(approved.get(tool.command))===tool.pin,changed)

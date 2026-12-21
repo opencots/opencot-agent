@@ -284,6 +284,13 @@ impl ProviderRuntime {
         if let Some(port) = AccountPort::select(model, metadata)? {
             return Ok(Arc::new(port));
         }
+        // Never route a desktop observation through a model alias or env fallback.
+        if let Some(id) = metadata.and_then(|v| v.get("computerProvider")).and_then(Value::as_str) {
+            let record = self.registry.as_ref().and_then(|r| r.lookup(id))
+                .filter(|r| r.id == id && r.models.iter().any(|m| Some(m.as_str()) == model))
+                .ok_or_else(|| AgentError::Message("Computer model unavailable".into()))?;
+            return registry_port(&record, true);
+        }
         // Registry lookup runs BEFORE the env-only defaults so user-configured
         // providers always win. The env path is the fallback for headless
         // deployments that haven't pushed a registry yet.
@@ -471,6 +478,10 @@ fn canonical_api_style(raw: &str) -> Option<&'static str> {
 /// Build a port from a registry record. Mirrors the env-default branch but
 /// pulls the api / model / api_key / headers straight from the record.
 fn build_port_from_registry(record: &ProviderRecord) -> AgentResult<Arc<dyn LlmPort>> {
+    registry_port(record, false)
+}
+
+fn registry_port(record: &ProviderRecord, vision: bool) -> AgentResult<Arc<dyn LlmPort>> {
     let api = match record.api_style.as_deref().map(str::trim) {
         // An absent or blank style means "whatever the provider speaks by
         // default", which is the OpenAI completions dialect.
@@ -541,8 +552,11 @@ fn build_port_from_registry(record: &ProviderRecord) -> AgentResult<Arc<dyn LlmP
         tool_use: true,
         resume: true,
         model_discovery: false,
-        vision: false,
+        vision,
     };
+    if vision {
+        model.input.push(opencot_llm_rs::types::InputCapability::Image);
+    }
     let port = LlmRsPort::new(model)
         .with_credential_requirement(requires_credential)
         .with_capabilities(capabilities)
@@ -566,6 +580,7 @@ const ACCOUNT_PREFIX: &str = "opencot-account-";
 // registry entries nor model metadata can choose its target, headers or API.
 #[derive(Debug)]
 struct AccountPort {
+    vision: bool,
     account: String,
     raw: String,
 }
@@ -610,6 +625,7 @@ impl AccountPort {
             return Err(invalid());
         }
         Ok(Some(Self {
+            vision: metadata.is_some_and(|v| v.get("computerProvider").is_some()),
             account: account.to_owned(),
             raw: raw.to_owned(),
         }))
@@ -646,6 +662,9 @@ impl LlmPort for AccountPort {
         }
         let mut model = Model::test("opencot-account", &self.raw, "openai-completions");
         model.base_url = "https://dev.opencot.ai/v1".into();
+        if self.vision {
+            model.input.push(opencot_llm_rs::types::InputCapability::Image);
+        }
         request.model = Some(self.raw.clone());
         LlmRsPort::new(model)
             .with_api_key(bearer)

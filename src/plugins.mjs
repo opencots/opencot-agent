@@ -193,12 +193,17 @@ export class Plugins {
           senderId:options.senderId||'demo-user',text:options.text})
         return {ok:true}
       }
+      required(id!=='computer','请使用电脑操作面板，逐次核对授权。')
       required(meta.kind==='tool'&&typeof options.text==='string'&&options.text.length<=8000)
       return {result:await worker.request('tool',options.text)}
     }
     required(!this.locks.has(id)&&!this.jobs.has(id),'正在处理插件操作。')
     this.locks.add(id)
     try{
+      if(id==='computer'&&['disable','uninstall','update','rollback'].includes(action)){
+        required(!this.computer?.lock,'正在配置控制器。')
+        await this.computer?.close()
+      }
       if(action==='install'||action==='update'||action==='rollback'){
         required(action==='install'?!row?.meta:!!row?.meta,'请核对插件安装状态。')
         const target=action==='rollback'?JSON.parse(row.prior||'null'):meta

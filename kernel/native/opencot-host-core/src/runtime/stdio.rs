@@ -1036,6 +1036,10 @@ async fn process_request(
         "telegram.inspect" | "telegram.start" | "telegram.pending" | "telegram.decide" => {
             super::telegram::route(&runtime, method, params).await
         }
+        "computer.infer" => tokio::time::timeout(
+            std::time::Duration::from_secs(65),
+            runtime.computer_infer(params),
+        ).await.map_err(|_| anyhow!("Computer inference timed out"))?,
         "work.start" => super::work::start(&runtime, params).await,
         "run.start" => {
             let input: RunStart = serde_json::from_value(params)

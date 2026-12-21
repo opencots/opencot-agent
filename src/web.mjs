@@ -21,6 +21,7 @@ import { checkSession } from './workspace.mjs'
 import { Models } from './models.mjs'
 
 const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
+  ['/computer.js', ['computer.js', 'text/javascript']],
   ['/extensions.js', ['extensions.js', 'text/javascript']],
   ['/work.js', ['work.js', 'text/javascript']],
   ['/models.js', ['models.js', 'text/javascript']],
@@ -131,7 +132,8 @@ async function action(home, route, body, initial, remote) {
     allow(body,['action','session','id','channel'])
     return request(home,'work',{action,session,id,options:{channel:body.channel}})
   }
-  if(['studio','plugin','plan','fact','thread'].includes(route)){
+  if(['computer','studio','plugin','plan','fact','thread'].includes(route)){
+    if(route==='computer')requireInput(body.action!=='connect','请通过本机命令行传入凭据。',403)
     requireInput(!remote,'仅本机主人可使用。',403)
     allow(body,['action','id','options','session'])
     const {action,id,options,session}=body
@@ -340,17 +342,17 @@ export async function openConsole(home, port, flags = {}) {
       if (remote) requireInput(permitted(role,op),'当前设备无权执行此操作。',403)
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
-      const read=['studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
+      const read=['computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
       // or an unrelated task while waiting for a model response.
-      const exclusive=!read && op!=='conversation.send' && op!=='work.run'
+      const exclusive=!read && op!=='computer.stop' && op!=='conversation.send' && op!=='work.run'
       requireInput(!exclusive || !writing,'正在处理其他操作，请稍后再试。',409)
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
-      const skipped=['studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
+      const skipped=['computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
         if (exclusive) writing=true

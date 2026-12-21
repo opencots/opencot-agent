@@ -386,3 +386,19 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 #ext-form { display:grid; gap:14px; margin-top:16px }
 #ext-form label { display:grid }
 #ext-form textarea { width:100%; resize:vertical }
+#pc-home { margin-top:16px; border-top:3px solid #087b6d }
+#pc-home p,.pc-list small,.pc-nodes small,.pc-log small { color:var(--muted); overflow-wrap:anywhere }
+#pc-home .row,#pc-detail .row,.pc-list .row { flex-wrap:wrap; margin:12px 0 }
+.pc-list,.pc-nodes { max-height:42vh; overflow:auto; margin:12px 0 }
+.pc-list .focus-entry { flex-wrap:wrap; gap:4px }
+.pc-nodes { border:1px solid var(--line); border-radius:10px }
+.pc-nodes>div { display:grid; grid-template-columns:25% 33% 1fr; padding:10px; gap:6px; font-size:13px; overflow-wrap:anywhere }
+.pc-nodes>div:nth-child(odd) { background:var(--pale) }
+.pc-window { width:100%; max-height:48vh; object-fit:contain; display:block; border:1px solid var(--line) }
+#ext-form label.pc-check { display:flex; align-items:center; gap:8px; font-weight:400 }
+.pc-check input { width:17px; height:17px; flex-shrink:0 }
+#pc-detail { overflow-wrap:anywhere }
+#pc-detail>.btn { margin:6px 8px 6px 0 }
+.pc-log { list-style:none; padding:0 }
+.pc-log li { display:grid; grid-template-columns:80px 1fr; border-top:1px solid var(--line); padding:10px 0; font-size:13px }
+.pc-log p { margin:3px 0 }

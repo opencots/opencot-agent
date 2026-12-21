@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
+import {computerPanel} from './computer.js'
 export function extensions({api,esc,btn,heading,open,confirmAction,notify,render,updateCount,thread,ready,offline,bound,close}){
-  const tabs={plugin:'渠道和工具',studio:'技能与协作',plan:'分步计划',fact:'记忆审核',thread:'会话管理'}
+  const tabs={plugin:'渠道和工具',computer:'电脑操作',studio:'技能与协作',plan:'分步计划',fact:'记忆审核',thread:'会话管理'}
   const titles={available:'可安装',disabled:'已停用',offline:'离线重连中',ready:'运行中',starting:'连接中',blocked:'需要重新配置',
     approval:'等待工具审批',receipt:'待核对工具回执',tool_running:'工具运行中',failed:'执行失败',needs_review:'需人工复核',pending:'未完成',queued:'等待运行',running:'正在执行',completed:'已完成',cancelled:'已取消',cancelling:'取消中',interrupted:'已中断',
     superseded:'已被更新',review:'待审核',shared:'跨私聊共享',private:'仅当前来源',sent:'已送达',uncertain:'待复核',reply:'等待发送',sending:'发送中'}
   const fieldNames={appId:'App ID',appSecret:'App Secret',clientId:'Client ID',clientSecret:'Client Secret',secret:'Secret',botId:'Bot ID',token:'iLink Bot Token'}
   const users={loopback:'demo-user',feishu:'Open ID',wecom:'User ID',wechat:'iLink User ID',dingtalk:'Staff ID 或 senderId'}
-  const info={loopback:'无需平台账号，发送模拟消息，验证完整的队列和回复流程。',feishu:'在飞书开放平台启用机器人和长连接，订阅 im.message.receive_v1。',wecom:'使用企业微信智能机器人的长连接凭据。',dingtalk:'开启企业内部应用机器人的 Stream 模式。',wechat:'使用已绑定微信账号的 iLink 凭据。',tools:'输入 count、json 或 sha256 和空格，再输入待处理的文本。',browser:'读取公开 HTTPS 网页。执行模式支持同站点交互、表单、文件和截图。',search:'输入关键词，查询 Wikipedia 和 GitHub。'}
+  const info={computer:'通过 NVIDIA NOCA 连接本机桌面，由主人逐步审批。',loopback:'无需平台账号，发送模拟消息，验证完整的队列和回复流程。',feishu:'在飞书开放平台启用机器人和长连接，订阅 im.message.receive_v1。',wecom:'使用企业微信智能机器人的长连接凭据。',dingtalk:'开启企业内部应用机器人的 Stream 模式。',wechat:'使用已绑定微信账号的 iLink 凭据。',tools:'输入 count、json 或 sha256 和空格，再输入待处理的文本。',browser:'读取公开 HTTPS 网页。执行模式支持同站点交互、表单、文件和截图。',search:'输入关键词，查询 Wikipedia 和 GitHub。'}
   let tab='plugin',items=[],inspected,expanded=false,allNotices=false,sourceTodo
   const action=(a,label,id='',primary=false)=>btn('x-'+a,label,null,primary?'primary':'',id)
   const label=s=>esc(titles[s]||s)
@@ -67,9 +68,13 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     form.after(panel)
     panel.closest('dialog').scrollTop=0
   }
+  const pc=computerPanel({api,esc,action,open,close,confirmAction,notify,form,code,refresh:async()=>{await load();render()}})
   async function load(){
     if(!ready())return
-    items=await api(tab,{action:tab==='thread'?'status':'list',session:thread()})
+    const target=tab
+    const result=await api(tab,{action:tab==='thread'?'status':'list',session:thread()})
+    if(target!==tab)return
+    items=result
     if(items.inbox)updateCount(items.inbox.length)
     return !!items.inbox
   }
@@ -84,7 +89,8 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       if(!channel||p.configured)buttons.push(active?action('disable','停用',p.id):action('enable','启用',p.id,true))
       if(active)buttons.push(action('probe','检测',p.id))
       if(channel)buttons.push(action('queue','收发队列',p.id))
-      if(active&&(!channel||p.id==='loopback'))buttons.push(action('tool',channel?'模拟消息':'运行',p.id,true))
+      if(active&&p.id==='computer')buttons.push(action('tab','打开电脑操作','computer',true))
+      else if(active&&(!channel||p.id==='loopback'))buttons.push(action('tool',channel?'模拟消息':'运行',p.id,true))
       if(p.installed!==p.version)buttons.push(action('update','更新到 '+p.version,p.id))
       if(p.rollback)buttons.push(action('rollback','回退',p.id))
       buttons.push(action('uninstall','卸载',p.id))
@@ -225,6 +231,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     const head=heading('插件与渠道','仅本机主人可操作。新平台适配器为预览版，启用后请用真实私聊验证收发。',tab==='plugin'?action('refresh','同步 GitHub 目录'):'')
     if(!ready())return head+offline()
     const nav='<div class="row ext-tabs">'+Object.entries(tabs).map(([k,v])=>action('tab',v,k,k===tab)).join('')+'</div>'
+    if(tab==='computer')return head+nav+pc.page(items)
     let cards='',extra=''
     if(tab==='plugin')cards=(items.plugins||[]).map(pluginCard).join('')+
       panel('Telegram',bound()?'内置 · 已绑定':'内置 · 待绑定','保留已有主人私聊、远程审批和任务推送。请用本机命令行管理绑定。','<code>telegram queue</code>')
@@ -277,7 +284,12 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   async function click(name,id){
     const a=name.slice(2)
     const p=items.plugins?.find(x=>x.id===id)
-    if(a==='tab'){tab=id;await load();return render()}
+    if(a==='tab'||a==='pc-plugins'){
+      const old=tab
+      tab=a==='tab'?id:'plugin'
+      try{await load();return render()}catch(e){tab=old;throw e}
+    }
+    if(a.startsWith('pc-'))return pc.click(a.slice(3),id)
     if(tab==='studio'){
       if(a==='expand'){expanded=!expanded;return render()}
       if(a==='follow'){
@@ -512,6 +524,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   }
   async function submit(form,d){
     const {action,id}=form.dataset
+    if(action.startsWith('pc-'))return pc.submit(action,id,d)
     if(['follow','compare','write'].includes(action))d.confirm=true
     if(action==='follow')for(const key of ['hours','rounds','limit'])d[key]=Number(d[key])
     if(action==='goal'){
@@ -555,5 +568,5 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     if(action==='add')d={steps:d.text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)}
     return change(action,id,d)
   }
-  return {load,page,click,submit,async openStudio(){tab='studio';await load()}}
+  return {load,page,click,submit,async openComputer(goal){tab='computer';pc.draft(goal);await load()},async openStudio(){tab='studio';await load()}}
 }

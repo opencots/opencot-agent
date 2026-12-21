@@ -4,6 +4,46 @@
 
 [下载 v0.9.9](https://github.com/opencots/opencot-agent/releases/tag/v0.9.9) · [本机执行任务](#本机执行任务) · [插件与渠道](#插件与渠道) · [OpenCoT ID 与模型管理](#opencot-id-与模型管理) · [桌面端三种模式](#桌面端三种模式) · [Web 管理控制台](#web-管理控制台) · [远程访问与操作审计](#远程访问与操作审计) · [自动升级](#自动升级) · [备份与恢复](#备份与恢复) · [健康监控](#健康监控) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
 
+## 电脑操作（v0.9.12 开发版）
+
+此分支包含 v0.9.9 之后的后台队列、分步模型选择、工作区材料审核、目标跟进、角色协作、技能试用与版本比较。电脑操作默认关闭，需从本分支构建。下方 v0.9.9 下载链接指向已发布的旧版。
+
+### 第一次使用
+
+1. 在已登录、已解锁的 Windows x64 桌面启动 Agent。在**本机** Web 控制台打开「插件与渠道 → 渠道和工具」，安装并启用「电脑操作」。这里仅安装适配器。
+2. 切到「电脑操作」，单独确认下载 [NVIDIA NOCA v0.0.1 Windows 控制器](https://github.com/NVIDIA/NOCA/releases/tag/v0.0.1)。宿主核对固定 SHA-256，启动时只运行电脑控制器，使用本机 HTTPS、临时证书和访问令牌。Windows 需允许运行本地 PowerShell 脚本。
+3. 在记事本打开一份无敏感内容的测试清单。在本机聊天输入「电脑任务：检查清单，补上验收日期」，或直接在面板选择窗口。优先预览控件。缺少必要控件时，可选择截图。视觉候选依据模型名称推荐，实际图片能力取决于提供方。
+4. 核对目标、预览内容、接收模型和调用上限，每行一项要求，最多 8 项。确认后才向模型分享。截图可能带有隐私信息，控件过滤也无法识别所有敏感内容。请勿选择密码、支付、管理终端等窗口。
+5. 每个动作单独批准。截图模式下，批准鼠标键盘操作后请在 3 秒内切回目标窗口。窗口、焦点或内容变化可能使动作失效。默认需再次确认新观察，勾选自动分享后仅限同一窗口且标题不变。工具回执仍需逐次确认。
+6. 对照实际状态和每项证据后手动验收。需要纠正时，在动作审批或验收页要求重新规划。随时点击「立即接管」或在本机聊天输入「立即接管」。接管会阻止后续派发，无法撤销已发出的输入或模型请求。
+
+控件模式使用窗口公开的操作。截图模式支持点击、拖动、滚动、输入和有限快捷键。普通 Windows 实例可单独审批「改写剪贴板并输入相同文本」。[NOCA v0.0.1 的动作限制](https://github.com/NVIDIA/NOCA/blob/v0.0.1/controllers/docs/computer.md)包括拒绝组合粘贴操作，因此宿主先写入获批文本，再复核焦点和画面，通过控制器输入同一文本。中途接管或输入失败时，剪贴板可能已被改写。普通实例可手动打开记事本、画图、计算器或标准路径的 Excel，也可切换窗口。每次任务只授权一个窗口，遇到新窗口或弹窗请先接管。普通实例还可按任务允许申请工作区文本读取、新建文件、公开网页阅读、搜索和已配置的预设命令。请核对操作参数及其可能对其他应用造成的影响。
+
+### 运行边界和恢复
+
+- 独立用户实例可直接启动控制器。桌面端使用本机服务时，可通过同一服务的本机 Web 控制台操作。远程控制台和渠道无法发起电脑任务。
+- Windows 系统服务无法直接操作交互桌面。请在已登录的用户终端中用同一实例的 `--home` 运行 `opencot-agent computer bridge --confirm`，首次会在当前用户目录下载并校验控制器。保持该终端打开，按 Ctrl+C 断开。桥接时仅允许已授权窗口操作，请手动打开和切换应用。注销后桌面任务需要重新连接和确认。
+- 每个任务可设 2 至 24 次模型调用，默认 8 次，包含重规划和验收。单次设置最多 1600 个输出 token。实际费用由模型提供方计算。任务固定接收模型，失效时暂停。审批两分钟后失效。服务重启后需重新预览并确认恢复，派发途中中断会标记「结果不明」，请先人工核对，避免重复执行。恢复时需再次勾选工作区和工具权限。已确认分享的最近三条工具回执可在本次任务中继续用于规划，接管后清除。
+- 过程回放展示事件时间线、动作类型和证据摘要。原始截图不写入任务记录或普通对话。任务目标、窗口标题、模型计划、反馈及验收结论会保存到本机，可能包含页面内容。请按敏感数据保管备份。
+- 停用前先断开控制器。可单独移除已校验的下载包，然后在「渠道和工具」停用或卸载插件。卸载适配器会保留任务记录。
+
+### 本机命令行
+
+以下示例用于普通实例。将占位内容替换成上一步得到的值。安装、启动和每次授权都需要人在场。
+
+```powershell
+opencot-agent plugin install computer
+opencot-agent plugin enable computer
+opencot-agent computer install --confirm
+opencot-agent computer launch --confirm
+opencot-agent computer windows
+'{"root":"WINDOW_ID","lane":"semantic"}' | opencot-agent computer preview
+'{"ticket":"PREVIEW_ID","goal":"Check the list","providerId":"PROVIDER_ID","model":"MODEL_ID","limit":8}' | opencot-agent computer start --confirm
+opencot-agent computer show RUN_ID
+```
+
+每次用 `show` 核对当前任务和 `pending.review`，从标准输入传入 `{"ticket":"PENDING_TICKET"}`。按实际状态分别执行 `computer approve RUN_ID --confirm`、`computer share RUN_ID --confirm` 或 `computer accept RUN_ID --confirm`。票据仅限当次操作。使用 `computer stop` 接管，`computer disconnect --confirm` 断开，`computer remove --confirm` 移除托管下载包。自管控制器使用 `computer connect --confirm`，从标准输入读取包含 `ca`、`port` 和 `token` 的 JSON，仅连接 127.0.0.1。
+
 ## Windows x64 快速开始
 
 ### 双击安装

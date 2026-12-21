@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT
+export function computerPanel({api,esc,action,open,close,confirmAction,notify,form,code,refresh}){
+  const call=(action,id,options)=>api('computer',{action,id,options})
+  const button=(a,label,id='',primary=false)=>action('pc-'+a,label,id,primary)
+  const status={thinking:'正在规划与验收',approval:'等待动作审批',observe:'核对窗口',dispatch:'正在派发',receipt:'请核对新观察',
+    review:'等待主人验收',completed:'已完成',cancelled:'已取消',paused:'已接管',exhausted:'预算用尽',uncertain:'结果不明'}
+  const stop=()=>'<button type="button" class="btn destructive" data-do="x-pc-stop">立即接管</button>'
+  let windows=[],resume,preview,poll,revision=0,draft='',service=false
+  const row=(text,buttons)=>'<div class="focus-entry"><div>'+text+'</div><div class="row">'+buttons+'</div></div>'
+  const title=w=>esc((w.app||'应用')+' · '+(w.title||'无标题'))
+  const observation=f=>f.receipt?code(JSON.stringify(f.receipt,null,2)):f.png?'<img class="pc-window" alt="已选择窗口的截图" src="data:image/png;base64,'+esc(f.png)+'"><small>'+
+      f.width+' × '+f.height+' 像素</small>':
+    '<div class="pc-nodes">'+(f.controls||[]).map(n=>'<div><small>'+esc(n.role)+'</small><strong>'+esc(n.name||'未命名控件')+
+      '</strong><span>'+esc(n.value)+'</span></div>').join('')+'</div>'
+  function page(s){
+    service=s.service
+    const state=s.connected?'已连接':s.enabled?s.installed?'控制器已下载':'等待连接':'插件未启用'
+    const connect=!s.enabled?button('plugins','前往安装与启用','',true):s.connected?
+      (s.current?stop():button('windows','选择窗口','',true)+(service?'':button('open','打开应用')))+button('disconnect','断开连接'):
+      service?'<p>请在已登录的 Windows 桌面运行 <code>opencot-agent computer bridge --confirm</code>，首次会下载 NVIDIA 控制器。</p>':
+      !s.supported?'<small>可通过本机命令行连接独立控制器。</small>':s.installed?
+        button('launch','启动控制器','',true)+button('remove','移除控制器包'):button('install','下载 Windows 控制器','',true)
+    return '<section id="pc-home" class="panel focus-list"><div class="panel-top"><h2>电脑操作</h2><small>'+state+'</small></div>'+
+      '<p>选择一个已登录的应用窗口。先在本机预览，确认后才会把内容发给选定的模型。</p>'+
+      '<div class="row">'+connect+button('refresh','刷新状态')+'</div></section>'+
+      '<section class="panel focus-list"><div class="panel-top"><h2>电脑任务</h2><small>仅本机主人</small></div>'+
+      (s.runs.map(r=>row('<small>'+esc(status[r.state])+' · '+esc(new Date(r.updated).toLocaleString('zh-CN'))+'</small><strong>'+
+        esc(r.title)+'</strong><small>模型调用 '+r.calls+' / '+r.limit+' 次</small>',button('show','查看进度',r.id,s.current===r.id))).join('')||
+        '<p>暂无电脑任务。可以先尝试让智能体核对记事本中的一份清单。</p>')+'</section>'
+  }
+  async function choose(id){
+    resume=id?await call('show',id):null
+    const result=await call('windows')
+    windows=result.windows
+    open(resume?'重新授权窗口':'选择应用窗口','<p>已识别 '+result.displays.length+' 台显示器。优先使用控件模式，可减少截图中的隐私信息。</p>'+
+      '<small>'+result.displays.map((d,i)=>'显示器 '+(i+1)+(d.primary?'（主）':'')+' · '+esc(d.bounds.width)+' × '+esc(d.bounds.height)).join('　')+'</small>'+
+      '<div class="pc-list">'+(windows.map((w,i)=>row('<strong>'+title(w)+'</strong><small>PID '+esc(w.pid??'—')+(w.focused?' · 前台':'')+'</small>',
+        (w.lanes.includes('semantic')?button('semantic','控件预览',String(i),true):'')+
+        (w.lanes.includes('visual')?button('visual','截图预览',String(i)):'')+
+        (!service&&w.pid?button('focus','切换窗口',String(i)):''))).join('')||'<p>没有可操作窗口，请检查交互会话。</p>')+'</div>')
+  }
+  async function pick(lane,i){
+    if(resume&&resume.lane!==lane)throw Error('请使用原来的观察模式。')
+    const f=await call('preview',null,{root:windows[i].id,lane})
+    const choices=resume?f.models.filter(m=>m.providerId===resume.model.providerId&&m.model===resume.model.model):f.models
+    preview={ticket:f.id,choices}
+    const fields=(resume?code(resume.requirements.join('\n')):'<label>任务要求<textarea name="goal" required rows="3" maxlength="2600" placeholder="每行一条，例如核对清单并补上验收日期">'+esc(draft)+'</textarea></label>')+
+      '<label>接收模型<select required name="model">'+choices.map((m,i)=>'<option value="'+i+'">'+esc(m.name+' · '+m.model)+
+        (m.vision&&lane==='visual'?' · 视觉候选':'')+'</option>').join('')+'</select></label>'+
+      (lane==='visual'?'<small>按模型名称推荐视觉候选。请确认模型支持图片，无法识图时可改用控件模式。</small>':'')+
+      (resume?'<p>沿用原模型与预算，剩余 '+(resume.limit-resume.calls)+' 次。已完成的动作不会自动重放。</p>':
+        '<label>最多调用次数<input type="number" name="limit" min="2" max="24" value="8" required></label>')+
+      (!service&&(!resume||resume.files)?'<label class="pc-check"><input type="checkbox" name="files">允许申请读取和新建工作区文本</label>':'')+
+      (!service&&(!resume||resume.hasTools)?'<label class="pc-check"><input type="checkbox" name="tools">允许申请浏览器阅读、搜索和预设命令</label>':'')+
+      '<label class="pc-check"><input type="checkbox" name="auto">同窗口标题未变时自动分享下一次观察</label>'+
+      (resume?.state==='uncertain'?'<label class="pc-check"><input type="checkbox" required name="checked">已人工核对上次操作是否生效</label>':'')+
+      '<p class="warning">选中窗口的内容将发送给模型，可能产生费用。请避开隐私信息。每个动作单独审批，可随时接管。</p>'
+    open('核对窗口 · '+(lane==='visual'?'截图':'控件'),'<p>'+title(f.target)+'</p>'+observation(f)+
+      (choices.length?form('pc-start',resume?.id||'',fields,resume?'确认恢复':'确认并开始'):'<p>没有可用模型。</p>'))
+  }
+  function proposal(review,frame){
+    const {kind,params}=review
+    const names={click:'点击',type:'键盘输入',drag:'拖动',scroll:'滚动',key:'按键',paste:'改写剪贴板并输入相同文本',hotkey:'组合键',
+      set_text:'填写控件',invoke:'触发控件',press:'按下',focus:'聚焦控件',select:'选中',expand:'展开',collapse:'收起',
+      command:'预设命令',read:'读取工作区文件',create:'新建工作区文件',browser:'读取公开页面',search:'联网搜索'}
+    const name=frame?.controls?.find(n=>n.ref===params.target?.ref)?.name
+    const value=params.text||params.content?.data||params.keys?.join(' + ')||params.key||params.path||params.input
+    return '<div class="goal-summary"><strong>'+esc(names[kind]||kind)+(name?' · '+esc(name):'')+'</strong>'+
+      (value?code(value):'')+'<details '+(!value||kind==='create'?'open':'')+'><summary>核对全部操作参数</summary>'+code(JSON.stringify(params,null,2))+'</details></div>'
+  }
+  async function show(id,watch=false){
+    clearTimeout(poll)
+    const rev=++revision
+    const r=await call('show',id)
+    if(rev!==revision||watch&&!document.getElementById('pc-detail'))return
+    const p=r.pending
+    const history=r.events.map(e=>'<li><small>'+esc(new Date(e.at).toLocaleTimeString('zh-CN'))+'</small><div>'+esc(e.what)+
+      (e.kind?' · '+esc(e.kind):'')+(e.plan?'<p>'+esc(e.plan)+'</p>':'')+(e.why?'<p>'+esc(e.why)+'</p>':'')+
+      (e.id?'<small>证据 '+esc(e.id)+'</small>':'')+(e.key?'<small>操作 '+esc(e.key)+'</small>':'')+
+      (e.sha256?'<small>SHA-256 '+esc(e.sha256.slice(0,16))+'…</small>':'')+'</div></li>').join('')
+    const running=['thinking','observe','dispatch'].includes(r.state)
+    const review=p&&r.state==='approval',receipt=p&&r.state==='receipt'
+    const key=p?id+':'+p.ticket:id
+    const target=p&&(review||p.review.kind==='observation'||r.state==='review')?await call('view',id):null
+    if(rev!==revision||watch&&!document.getElementById('pc-detail'))return
+    open('电脑任务 · '+status[r.state],'<section id="pc-detail"><p>'+title(r.target)+'</p><small>'+esc(r.model.name)+' · 已调用 '+r.calls+' / '+r.limit+' 次</small>'+
+      '<div class="row">'+(p||running?stop():'')+button('show','刷新',id)+'</div>'+code(r.requirements.join('\n'))+
+      (r.plan.length?'<h3>当前计划</h3><ol>'+r.plan.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ol>':'')+
+      (target?'<details class="studio-part" open><summary>'+(target.receipt?'核对工具回执':'核对窗口内容')+'</summary>'+observation(target)+'</details>':'')+
+      (r.answer?'<h3>候选成果</h3>'+code(r.answer)+(r.checks||[]).map(c=>'<div class="goal-summary"><strong>'+esc(c.requirement)+'</strong><p>'+esc(c.note)+
+        '</p><small>证据 '+esc(c.id)+'</small></div>').join(''):'')+
+      (review?'<h3>下一步操作</h3>'+proposal(p.review,target)+
+        '<p class="warning">仅批准以上参数。请核对是否会覆盖文件、发送内容或更改剪贴板。'+
+        (r.lane==='visual'?'鼠标键盘操作请在批准后 3 秒内切回目标窗口。':'')+'</p>'+button('approve','批准这一步',key,true):'')+
+      (receipt?'<h3>新观察或回执</h3>'+code(JSON.stringify(p.review,null,2))+button('share','确认分享并继续',key,true):'')+
+      (p&&r.state==='review'?button('accept','确认验收',key,true):'')+
+      (p&&!receipt&&r.calls+1<r.limit?button('replan','要求重新规划',key):'')+
+      (['paused','uncertain'].includes(r.state)&&r.calls+1<r.limit?button('resume','重新选择窗口并恢复',id,true):'')+
+      (r.state==='paused'?button('cancel','取消任务',id):'')+
+      '<h3>过程回放</h3><ol class="pc-log">'+history+'</ol></section>')
+    if(running)poll=setTimeout(()=>show(id,true).catch(()=>{}),1200)
+  }
+  async function change(action,id,options){
+    revision++
+    clearTimeout(poll)
+    const result=await call(action,id,{...options,confirm:true})
+    if(action==='start')draft=''
+    close()
+    await refresh()
+    if(['approve','share','replan','start','resume','accept'].includes(action))return show(result.id)
+    notify(action==='stop'?'已接管，待审批动作已作废。':'已完成')
+  }
+  async function click(a,id){
+    const [key,ticket]=id.split(':')
+    if(a==='refresh')return refresh()
+    if(a==='windows'||a==='resume')return choose(id)
+    if(a==='show')return show(id)
+    if(a==='visual'||a==='semantic')return pick(a,id)
+    if(a==='focus')return change('focus',null,{root:windows[id].id})
+    if(a==='replan')return open('要求重新规划',form('pc-replan',id,'<label>补充说明<textarea name="feedback" required maxlength="600"></textarea></label>','重新规划'))
+    if(a==='open')return open('打开应用',form('pc-app','','<label>本机应用<select name="app"><option value="notepad">记事本</option><option value="calculator">计算器</option><option value="paint">画图</option><option value="excel">Excel</option></select></label>','确认打开'))
+    const tips={install:'从 NVIDIA 官方下载 Windows x64 控制器包（约 79 MB），校验后保存在本机。第三方组件遵循各自许可。',
+      launch:'仅在当前交互会话启动本机电脑控制器。它有当前桌面的观察和操作权限。',remove:'删除已校验的 NVIDIA 控制器压缩包，保留任务记录。',
+      disconnect:'接管当前任务，停止本实例启动的控制器并清理临时凭据。',cancel:'取消后无法继续。'}
+    if(tips[a])return confirmAction('电脑操作',tips[a],()=>change(a,id),a==='cancel'||a==='remove')
+    return change(a,key,{ticket})
+  }
+  async function submit(a,id,d){
+    if(a==='pc-app')return change('open',null,{app:d.app})
+    if(a==='pc-replan')return change('replan',id.split(':')[0],{ticket:id.split(':')[1],feedback:d.feedback})
+    const m=preview.choices[Number(d.model)]
+    return change(id?'resume':'start',id,{ticket:preview.ticket,goal:d.goal,limit:Number(d.limit),model:m.model,providerId:m.providerId,
+      checked:d.checked==='on',auto:d.auto==='on',tools:d.tools==='on',files:d.files==='on'})
+  }
+  return {page,click,submit,draft:value=>{draft=value||''}}
+}
