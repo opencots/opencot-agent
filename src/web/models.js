@@ -46,11 +46,13 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
     const disabled=scm?.installed?'Windows 服务已安装。切换模型前需先卸载该服务，切换后再安装。':
       !stopped?'当前会话可在「智能对话」直接切换模型。添加模型或更改实例主模型前，请先停止实例。':data.config?.bound?'切换模型前需解除 Telegram 绑定。':''
     const choice=current?.kind==='account'&&user.signedIn&&user.accountId!==current.accountId
-    return heading('账号与模型','管理模型来源、登录设备和用量。密钥只在本机配置。',data.config?power():'')+
+    return heading('账号与模型','登录后自动获取账户模型，在「智能对话」中直接选择。',data.config?power():'')+
       `<div class="pair model-pair"><section class="panel">
         <div class="panel-top"><h2>OpenCoT ID</h2><small>${service?'Windows 服务身份':'当前系统用户'}</small></div>
         <div class="model-number">${user.signedIn?esc(user.displayName||user.accountId):user.unavailable?'暂时无法连接':'尚未登录'}</div>
         <p>${user.signedIn?'账户余额　'+money(user.balance?.balance)+'　·　'+(user.models?.length??'—')+' 个模型':'登录后可使用平台模型并查看账户余额。'}</p>
+        ${user.signedIn?'<small class="account-model-ids">'+(user.models?.length?user.models.map(esc).join(' · '):
+          user.models?'当前账号暂无可用模型':'暂时无法读取账户模型，请刷新重试')+'</small>':''}
         <div class="row">${user.signedIn?btn('m-wallet','账户用量','logs')+btn('m-devices','管理设备','shield')+btn('m-logout','退出账号',null,'text'):
           data.platform==='win32'?btn('m-login','登录 OpenCoT ID','arrow','primary after'):'账号登录需要 Windows 加密存储'}
           ${tool('refresh','更新账号状态','refresh')}</div>
@@ -63,7 +65,7 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
         ${enabled?btn('m-new','添加模型','plus',current?'':'primary'):''}</div></section></div>
         ${choice?'<div class="warning">当前登录账号与主模型绑定的账号不一致，请切回原账号或重新配置。</div>':''}
         ${disabled?`<div class="note">${icon('shield')}${esc(disabled)}</div>`:''}
-        <section class="model-list"><div class="panel-top inset"><h2>模型配置</h2><small>${catalog.profiles.length} / 24</small></div>
+        <section class="model-list"><div class="panel-top inset"><h2>本机配置</h2><small>${catalog.profiles.length} / 24</small></div>
         ${catalog.profiles.map(s=>{
           const primary=s.name===catalog.active, backup=s.name===catalog.fallback
           const canSwitch=enabled&&!data.config?.bound
@@ -169,7 +171,8 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
         flow=null
         dialog.close()
         await refresh()
-        notify(result.cancelled?'已取消授权':result.signedIn?'登录成功':'登录已失效',!result.signedIn&&!result.cancelled)
+        notify(result.cancelled?'已取消授权':result.initialModel?'已登录，主模型为 '+result.initialModel+'，可启动智能体。':
+          result.signedIn?'登录成功':'登录已失效',!result.signedIn&&!result.cancelled)
       } catch(e) {
         if (flow===state) {
           sessionStorage.removeItem(pendingKey)

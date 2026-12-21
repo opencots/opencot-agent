@@ -137,7 +137,10 @@ export async function serve(home, report, transport, host, system) {
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
     if (method === 'conversation') {
       const result=await conversations(core, action, session, busy)
-      if (!remote && action==='history') result.chatModel=chatModels.view('agent-'+session)
+      if (!remote && action==='history') {
+        await chatModels.refresh()
+        result.chatModel=chatModels.view('agent-'+session)
+      }
       return result
     }
     if (method === 'wallet') return core.balance(id)
@@ -256,7 +259,13 @@ export async function start(home, env = process.env) {
 export async function waitForStop(home) {
   for (let n = 0; n < 100; n++) {
     await wait(100)
-    if ((await status(home)).state === 'stopped') return { state: 'stopped', home }
+    try {
+      if ((await status(home)).state === 'stopped') return { state: 'stopped', home }
+    } catch (error) {
+      // Closing the daemon can race a final read-only status poll. Recheck
+      // the control file on the next poll, never repeat the stop action.
+      if (!['EPIPE','ECONNRESET'].includes(error.code)) throw error
+    }
   }
   throw new Error('Service did not stop in time.')
 }

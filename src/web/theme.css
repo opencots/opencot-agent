@@ -285,6 +285,7 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 }
 .model-pair .panel { display:flex; flex-direction:column; align-items:stretch; gap:10px; min-width:0 }
 .model-pair .row { margin-top:auto; padding-top:6px; flex-wrap:wrap }
+.account-model-ids { overflow-wrap:anywhere; line-height:1.6 }
 .model-number { color:var(--ink); font-size:clamp(18px,2vw,24px); font-weight:600; overflow-wrap:anywhere }
 .model-pair .panel:first-child { background:linear-gradient(115deg,#f6fffc,#e1f6f0); border-color:#c2e3d9 }
 .model-pair .panel:first-child .model-number { color:#086655 }

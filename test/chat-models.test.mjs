@@ -121,3 +121,85 @@ test('account model selection checks the actual identity and rejects unlisted mo
   assert.equal(core.lastSelection.fallback,false)
   assert.ok(!JSON.stringify(models.view('main')).includes('acct'))
 })
+
+test('model availability questions stay local and separate from current model and quoted content',()=>{
+  for (const q of ['你有什么模型？','你有几个模型','你都有啥模型啊','还有哪些模型可以切换？','你能用哪些模型',
+    '你现在支持哪些模型','给我列一下你能使用的模型','我的账号里有哪些可用模型','有哪些大模型可选','查看模型','/models'])
+    assert.equal(parse(q)?.action,'list',q)
+  for (const q of ['你是什么模型','你用什么模型','当前模型']) assert.equal(parse(q)?.action,'current',q)
+  for (const q of ['翻译“你有什么模型？”','你有什么模型可以做图？','你有什么模型？帮我写诗','你有什么模型\n切换到其他模型'])
+    assert.equal(parse(q),undefined,q)
+})
+
+test('first login, automatic discovery, routing, restart, revocation and account isolation',
+  {skip:process.platform!=='win32'},async t=>{
+  let picker
+  t.after(()=>picker?.close())
+  const {home,calls}=await sandbox(t)
+  const {Models}=await import(new URL('models.mjs',cli))
+  const {openChatModels}=await import(new URL('chat-models.mjs',cli))
+  const user={signedIn:true,accountId:'test123',models:['gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra']}
+  const identity={command:async()=>({...user})}
+  const manager=new Models(home,identity)
+  await manager.account({action:'status'})
+  assert.equal(await manager.profile(),null)
+  assert.equal((await manager.account({action:'poll',id:'login'})).initialModel,'gpt-6-luna')
+  const config=await manager.profile()
+  assert.deepEqual(config.catalog,[])
+  const saved=await readFile(join(home,'config.json'),'utf8')
+  const core={config}
+  const open=()=>openChatModels(home,config,false,identity)
+  picker=await open()
+  const ask=msg=>picker.handle(core,'first',msg)
+  assert.match(await ask('你有什么模型？'),/3 个[\s\S]+✓ 当前/)
+  assert.equal(picker.view('first').choices.length,3)
+  user.models.push('org/new-model:v2','org/new-model:v2','bad id','opencot-account-private/x')
+  const answer=await ask('你能用哪些模型')
+  assert.match(answer,/4 个[\s\S]+org\/new-model:v2/)
+  assert.doesNotMatch(answer,/test123|bad id|private/)
+  assert.match(await ask('切到 org/new-model:v2'),/已切换/)
+  picker.close()
+  picker=await open()
+  assert.deepEqual(await selectModel(core,await picker.route(core,'first')),
+    {providerId:'opencot-account-test123',model:'org/new-model:v2'})
+  assert.equal(await picker.route(core,'second'),undefined)
+  user.models=['gpt-6-luna']
+  assert.doesNotMatch(await ask('你有什么模型？'),/org\/new-model|gpt-6.2-sol/)
+  await assert.rejects(picker.route(core,'first'),/请重新指定/)
+  user.signedIn=false
+  assert.match(await ask('你有什么模型'),/重新登录/)
+  assert.deepEqual(picker.view('first').choices,[])
+  user.signedIn=true
+  user.accountId='other'
+  user.models=['org/new-model:v2']
+  await manager.account({action:'poll',id:'other-login'})
+  assert.match(await ask('切换到 org/new-model:v2'),/确认切换/)
+  await assert.rejects(picker.route(core,'first'))
+  assert.equal(await readFile(join(home,'config.json'),'utf8'),saved)
+  assert.equal(calls.length,0)
+})
+
+test('cloud aliases preserve saved names, isolate service identity and keep local routes offline',
+  {skip:process.platform!=='win32'},async t=>{
+  const src={name:'cloud',model:'gpt-6-luna',auth:'account',accountId:'same',baseUrl:platformURL}
+  const config=validate({...src,product:'opencot-agent',version:1,workspace:process.cwd(),catalog:[
+    {...src,name:'work',model:'gpt-6.2-sol'}, {name:'astra',model:'local',auth:'none',baseUrl:'http://localhost/v1'}]})
+  const info={signedIn:true,accountId:'same',models:['gpt-6-luna','gpt-6.2-sol','gpt-6.3-astra']}
+  const identity={command:async()=>info}
+  const picker=new ChatModels(new DatabaseSync(':memory:'),config,true,identity)
+  t.after(()=>picker.close())
+  const send=msg=>picker.handle({config},'main',msg)
+  await send('有什么模型')
+  const choices=picker.view('main').choices
+  assert.equal(choices.length,4)
+  assert.equal(new Set(choices.map(s=>s.name)).size,4)
+  assert.match(await send('切到 Sol'),/已切换到 work/)
+  assert.match(await send('/model use '+choices.at(-1).name),/已切换到 .*gpt-6.3-astra/)
+  info.accountId='different'
+  assert.doesNotMatch(await send('有什么模型'),/gpt-/)
+  identity.command=async()=>{throw Error('offline')}
+  const text=await send('你有什么模型')
+  assert.match(text,/暂时无法/)
+  assert.match(text,/astra · local/)
+  assert.doesNotMatch(text,/gpt-|offline/)
+})

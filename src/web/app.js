@@ -536,6 +536,22 @@ function workspacePageHtml() {
     </form></section>`
 }
 
+let nextModelRefresh=0
+function fillModelPicker(picker,result) {
+  const model=result.chatModel
+  if (!picker || !model || !picker.isConnected || sending) return
+  const primary=model.primary??model.choices[0]?.model
+  const kinds={account:'账户',token:'独立 Token',byok:'BYOK'}
+  picker.innerHTML=(model.unavailable?'<option selected disabled>原模型不可用，请重新选择</option>':'')+
+    '<option value="" '+(!model.custom&&!model.unavailable?'selected':'')+'>跟随主模型 · '+esc(primary)+'</option>'+
+    model.choices.map(s=>'<option value="'+esc(s.name)+'" '+(model.custom&&s.name===model.name?'selected':'')+'>'+
+      esc(s.name+' · '+s.model+' · '+kinds[s.kind])+'</option>').join('')
+  picker.title=model.problem||'也可以直接问“你有什么模型？”'
+  picker.parentElement.hidden=false
+  picker.disabled=!!result.busy
+  nextModelRefresh=Date.now()+60000
+}
+
 async function loadWorkspace() {
   const stream=$('.stream')
   if (!stream) return
@@ -550,15 +566,7 @@ async function loadWorkspace() {
         api('conversation',{action:'history',session:thread})])
       if (!stream.isConnected) return
       $('#threads').innerHTML=list.sessions.map(s=>`<option value="${esc(s.name)}"></option>`).join('')
-      const picker=$('#thread-model'), model=result.chatModel
-      if (picker && model) {
-        picker.innerHTML=(model.unavailable?'<option selected disabled>原模型不可用，请重新选择</option>':'')+
-          '<option value="" '+(!model.custom?'selected':'')+'>跟随主模型 · '+esc(model.choices[0].model)+'</option>'+
-          model.choices.map(s=>'<option value="'+esc(s.name)+'" '+(model.custom&&s.name===model.name?'selected':'')+'>'+
-            esc(s.name+' · '+s.model+(s.kind==='byok'?' · BYOK':''))+'</option>').join('')
-        picker.parentElement.hidden=false
-        picker.disabled=!!(waiting||result.busy)
-      }
+      fillModelPicker($('#thread-model'),result)
       const notice=modelNotices.get(thread)
       const messages=result.messages.map(m=>`<article class="${m.role==='user'?'mine':''}"><small>${m.role==='user'?'你':'智能体'} · ${stamp(m.at)}</small><p>${esc(m.text)}</p></article>`).join('')
       stream.innerHTML=(result.truncated?'<small>仅展示最近的消息</small>':'')+
@@ -677,6 +685,15 @@ async function sync(force=false) {
     bar()
     if (force || prev.instance.state!==data.instance.state || !$('#main').children.length) render()
     else if (page==='tasks') table()
+      else if (page==='conversation' && !remote && !sending && Date.now()>=nextModelRefresh) {
+        const picker=$('#thread-model')
+        if (picker && !picker.parentElement.hidden && document.activeElement!==picker) {
+          nextModelRefresh=Date.now()+60000
+          void api('conversation',{action:'history',session:thread}).then(result=>{
+            if (document.activeElement!==picker) fillModelPicker(picker,result)
+          }).catch(()=>{})
+        }
+      }
     else if (!workspacePage(page) && page!=='models' && page!=='security' && page!=='settings' && !document.activeElement?.matches('#range:focus')) render()
   })().catch(e=>{
     if (!session) return

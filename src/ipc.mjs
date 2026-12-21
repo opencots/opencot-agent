@@ -76,7 +76,8 @@ export async function request(home, method, values = {}) {
     const socket = createConnection(endpoint(home, token))
     socket.once('error', reject)
     socket.once('close', () => reject(new Error('Service disconnected.')))
-    socket.setTimeout(['chat', 'update', 'backup','account','wallet'].includes(method) ? 390_000 : 10_000,
+    socket.setTimeout(['chat', 'update', 'backup','account','wallet'].includes(method) ? 390_000 :
+      method==='conversation' && values.action==='history'?75000:10000,
       () => socket.destroy(new Error('Local request timed out.')))
     socket.once('connect', () => socket.write(JSON.stringify({ ...values, method, token }) + '\n'))
     receive(socket, 8 * 1024 * 1024, packet => {

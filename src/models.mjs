@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { lstat, mkdir, readdir } from 'node:fs/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Identity, wallet } from './cloud.mjs'
+import { accountSources } from './chat-models.mjs'
 import { Core } from './core.mjs'
 import { status, request } from './ipc.mjs'
 import { registration } from './windows.mjs'
@@ -75,7 +76,8 @@ export class Models {
       guard(live.service && live.auth==='account','请先使用账号模型启动 Windows 系统服务。')
       return request(this.home,'account',{action,id,loginOptions})
     }
-    if (!await this.profile()) {
+    const existing=await this.profile()
+    if (!existing) {
       await mkdir(this.home,{recursive:true,mode:0o700})
       const allowed=['workspace','instance.lock.sqlite','instance.lock.sqlite-journal','.initializing.json',
         'web-access.sqlite','web-access.sqlite-journal','runtime.agent-id.sqlite','runtime.agent-id.sqlite-journal']
@@ -86,7 +88,19 @@ export class Models {
       guard(user.signedIn,'请先登录 OpenCoT ID。')
       return wallet(this.home,{auth:'account',accountId:user.accountId},{before:id})
     }
-    return this.identity.command(action,id,loginOptions)
+    const result=await this.identity.command(action,id,loginOptions)
+    // Only a completed interactive login may create the first profile. A
+    // passive status check must never change the workspace or the default.
+    if (!existing && action==='poll' && result.signedIn) {
+      const sources=accountSources(result)
+      const first=sources.find(s=>s.model==='gpt-6-luna')??sources[0]
+      if (first) {
+        const source={...first,name:'cloud'}
+        await initialize(this.home,{source},undefined,null)
+        result.initialModel=source.model
+      }
+    }
+    return result
   }
 
   async command(body) {
