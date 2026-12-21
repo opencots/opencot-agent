@@ -3,6 +3,7 @@ node_modules/
 /kernel/native/target/
 /dist/
 /.artifacts/
+/.opencot-agent/
 /runtime/
 .env
 .env.*

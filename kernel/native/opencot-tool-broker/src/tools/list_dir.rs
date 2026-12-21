@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-21 by OpenCoT Agent contributors to avoid traversing links.
 
 //! `list_dir` — recursive directory listing with a depth cap. The
 //! default depth is 1 (immediate children plus their children),
@@ -121,7 +122,17 @@ fn list_recursive(
             |_| file_name.clone(),
             |p| p.to_string_lossy().replace('\\', "/"),
         );
-        let metadata = entry.metadata()?;
+        let metadata = entry.symlink_metadata()?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                continue; // FILE_ATTRIBUTE_REPARSE_POINT, including junctions.
+            }
+        }
         if metadata.is_dir() {
             let children = if max_depth > 0 {
                 list_recursive(&entry, root, ignore, max_depth - 1)?

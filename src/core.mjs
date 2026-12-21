@@ -9,7 +9,7 @@ const workspaceId = 'agent'
 const timeout = 20_000
 const workspaceTools = new Set(['read', 'read_file', 'list_dir', 'file_search', 'grep_search'])
 
-function environment(home, project) {
+function environment(home, project, binding) {
   const env = {}
   // Do not forward the desktop profile, plugin locations, or model secrets
   // to tools executed by the child.
@@ -18,6 +18,7 @@ function environment(home, project) {
     'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'SHELL', 'ProgramFiles', 'ProgramData']) {
     if (process.env[name]) env[name] = process.env[name]
   }
+  if (binding) env.OPENCOT_TELEGRAM_BINDING = JSON.stringify(binding)
   return { ...env, OPENCOT_HOME: home, OPENCOT_PROJECT_ROOT: project,
     OPENCOT_RUNTIME_DB: join(home, 'runtime.sqlite'), OPENCOT_MEMORY_DB: join(home, 'memory.sqlite') }
 }
@@ -31,7 +32,7 @@ export class Core {
   constructor(home, config, onExit = () => {}) {
     this.config = config
     const child = this.child = spawn(binary, [], {
-      cwd: home, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: environment(home, config.workspace),
+      cwd: home, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: environment(home, config.workspace, config.telegram),
     })
     const fail = (message) => {
       if (this.#dead) return
@@ -129,13 +130,12 @@ export async function answer(core, sessionId, runId) {
     if (!(page.next_cursor > afterSeq)) throw new Error('Invalid event cursor.')
     afterSeq = page.next_cursor
   } while (true)
-  if (!final && !last) throw new Error('No final text for ' + runId + '.')
+  if (!final && !last) throw Object.assign(new Error('No final text for ' + runId + '.'), { code: 'NO_TEXT' })
   return final || last
 }
 
-export async function chat(core, session, prompt, timeoutMs = 300_000) {
-  const sessionId = 'agent-' + session
-  const { workspace, model, providerId } = core.config
+export async function prepareSession(core, sessionId, remote = false) {
+  const { workspace } = core.config
   await core.call('session.create', { sessionId, workspaceId, projectPath: workspace, runtime: 'opencot' })
   await core.call('session.settings.update', {
     sessionId, workspaceId, settings: { permissionMode: 'ask', allowedTools: [] },
@@ -145,10 +145,17 @@ export async function chat(core, session, prompt, timeoutMs = 300_000) {
   for (const group of catalog.groups) {
     for (const tool of group.tools) {
       if (!tool.allowed) continue
+      if (remote && group.kind === 'native' && tool.name === 'create_file') continue
       if (group.kind === 'native' && tool.capability === 'read' && workspaceTools.has(tool.name)) continue
       await core.call('tool.enablement.set', { sessionId, item: tool.name, enabled: false })
     }
   }
+}
+
+export async function chat(core, session, prompt, timeoutMs = 300_000) {
+  const sessionId = 'agent-' + session
+  const { model, providerId } = core.config
+  await prepareSession(core, sessionId)
   const start = await core.call('run.start', { sessionId, model, prompt, metadata: { workspaceId, providerId } })
   const runId = start.id || start.runId
   if (!runId) throw new Error('Kernel did not return a run ID.')

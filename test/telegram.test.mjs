@@ -1,0 +1,201 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { setTimeout as wait } from 'node:timers/promises'
+import { sandbox } from './fixture.mjs'
+
+const entry = process.env.TEST_AGENT_CLI ? pathToFileURL(process.env.TEST_AGENT_CLI) : new URL('../src/cli.mjs', import.meta.url)
+const { serve } = await import(new URL('service.mjs', entry))
+const token = '77:fixture-telegram-only'
+const owner = { id: 42, is_bot: false }
+
+function respond(data, prompt) {
+  const current = data.messages.slice(data.messages.findLastIndex(m => m.role === 'user'))
+  const file = prompt.match(/make-(\w+)/)?.[1]
+  if (file && !current.some(m => m.role === 'tool')) {
+    return { role: 'assistant', tool_calls: [{ index: 0, id: 'provider-reuses-this-id', type: 'function',
+      function: { name: 'create_file', arguments: JSON.stringify({ filePath: file + '.txt', content: 'approved ' + file }) } }] }
+  }
+  return { role: 'assistant', content: file ? 'finished ' + file : prompt.includes('alpha') ? 'reply A' : 'reply B' }
+}
+
+async function setup(t, ttl = 30) {
+  const { home, run, calls, init } = await sandbox(t, respond)
+  await run(init)
+  const bind = ['telegram', 'bind', '--owner', '42', '--bot', '77', '--approval-ttl', String(ttl)]
+  const result = await run(bind)
+  assert.equal(result.owner, 42)
+  assert.match(await run(bind, { fail: true }), /Already bound/)
+  const updates = [], sent = [], attempts = [], offsets = []
+  const bot = { id: 77, is_bot: true, fail: null }
+  function add(mid, text, extra = {}) {
+    updates.push({ update_id: 100 + updates.length, message: { message_id: mid, text, from: owner,
+      chat: { type: 'private', id: 42 }, date: Math.floor(Date.now() / 1000), ...extra } })
+  }
+  async function transport(url, init) {
+    assert.equal(init.redirect, 'error')
+    assert.ok(url.startsWith('https://api.telegram.org/bot' + token + '/'))
+    const body = JSON.parse(init.body)
+    const ok = result => Response.json({ ok: true, result })
+    switch (url.split('/').at(-1)) {
+      case 'getMe': return ok(bot)
+      case 'getUpdates':
+        offsets.push(body.offset)
+        return ok(updates.filter(x => x.update_id >= (body.offset ?? 0)))
+      case 'sendMessage':
+        attempts.push(body)
+        assert.equal(body.chat_id, 42)
+        if (bot.fail) throw Object.assign(new Error('simulated failure'), { cause: { code: bot.fail } })
+        sent.push(body)
+        return ok({ message_id: 700 + sent.length, chat: { id: 42 } })
+      default: throw new Error('unexpected request')
+    }
+  }
+  let service
+  async function start() {
+    const ready = Promise.withResolvers()
+    process.env.OPENCOT_AGENT_TELEGRAM_TOKEN = token
+    service = serve(home, ready.resolve, transport)
+    await Promise.race([ready.promise, service])
+  }
+  async function stop() {
+    await run(['stop'])
+    await service
+  }
+  async function until(check, seconds = 12) {
+    for (let i = 0; i < 20 * seconds; i++) {
+      const result = check()
+      if (result) return result
+      await wait(50)
+    }
+    assert.fail(JSON.stringify({ status: await run(['status']), tools: calls[0]?.tools, prompts: calls.length,
+      sent: sent.map(m => m.text), tries: attempts.length, offset: offsets.at(-1) }))
+  }
+  const delivered = text => until(() => sent.find(m => m.text.includes(text)))
+  return { add, calls, bot, start, stop, until, home, sent, delivered, attempts, run, offsets }
+}
+
+test('authenticated private intake, deduplication, ordered replies and durable send retry', async t => {
+  const { add, calls, bot, start, stop, home, until, attempts, sent, run, offsets } = await setup(t)
+  bot.id = 999
+  add(1, 'I am the owner', { from: { id: 33, is_bot: false } })
+  add(2, 'group', { chat: { id: 42, type: 'group' } })
+  add(3, 'forward', { forward_origin: {} })
+  add(4, 'bot', { from: { id: 42, is_bot: true } })
+  add(5, 'old', { date: 1 })
+  await start()
+  await wait(250)
+  assert.equal(offsets.length, 0)
+  bot.id = 77
+  await until(() => offsets.includes(105))
+  assert.equal(calls.length, 0)
+  assert.equal(sent.length, 0)
+  assert.match(await run(['telegram', 'unbind'], { fail: true }), /busy/)
+  bot.fail = 'ENOTFOUND'
+  add(6, 'alpha')
+  add(6, 'alpha')
+  add(7, 'beta')
+  await until(() => attempts.length && calls.length >= 2)
+  await stop()
+  bot.fail = null
+  await start()
+  await until(() => sent.length === 2)
+  assert.deepEqual(sent.map(m => [m.reply_parameters.message_id, m.text]), [[6, 'reply A'], [7, 'reply B']])
+  assert.equal(calls.length, 2)
+  assert.ok(!calls.some(c => JSON.stringify(c).includes('I am the owner')))
+  assert.equal((await run(['telegram', 'queue'])).outgoing, 0)
+  await stop()
+  for (const name of ['config.json', 'telegram.sqlite', 'runtime.sqlite']) {
+    assert.ok(!(await readFile(join(home, name))).includes(Buffer.from(token)))
+  }
+})
+
+test('remote creation needs an exact single-use approval from the owner', async t => {
+  const { add, start, home, sent, delivered, until, calls } = await setup(t)
+  await start()
+  add(1, 'make-proof')
+  const first = await delivered('/approve ')
+  assert.ok(calls[0].tools.includes('create_file'))
+  assert.match(first.text, /proof\.txt/)
+  assert.match(first.text, /approved proof/)
+  const code = first.text.match(/\/approve (\w+)/)[1]
+  const path = join(home, 'workspace', 'proof.txt')
+  await assert.rejects(readFile(path), { code: 'ENOENT' })
+  add(2, '/approve ' + code, { from: { id: 11, is_bot: false } })
+  add(3, '/approve invalid')
+  await delivered('编号不匹配')
+  add(30, '/pending')
+  await until(() => sent.filter(m => m.text.includes('/approve ' + code)).length === 2)
+  await assert.rejects(readFile(path), { code: 'ENOENT' })
+  add(4, '/approve ' + code)
+  await delivered('finished proof')
+  assert.equal(await readFile(path, 'utf8'), 'approved proof')
+  add(5, '/approve ' + code)
+  await until(() => sent.filter(m => m.text.includes('编号不匹配')).length === 2)
+  add(6, 'make-refused')
+  const refuse = await until(() => sent.find(m => m.text.includes('refused.txt')))
+  assert.ok(!refuse.text.includes(code))
+  add(7, '/deny ' + refuse.text.match(/\/deny (\w+)/)[1])
+  await delivered('已拒绝')
+  await assert.rejects(readFile(join(home, 'workspace', 'refused.txt')), { code: 'ENOENT' })
+})
+
+test('restarting with a pending approval never grants it and resumes the next queued turn', async t => {
+  const { add, start, stop, home, delivered, calls, run } = await setup(t)
+  await start()
+  add(1, 'make-restart')
+  add(2, 'beta')
+  const pending = await delivered('/approve ')
+  assert.equal((await run(['telegram', 'queue'])).incoming, 2)
+  await stop()
+  await start()
+  add(3, pending.text.match(/\/approve \w+/)[0])
+  await delivered('编号不匹配')
+  await delivered('interrupted')
+  await delivered('reply B')
+  assert.equal(calls.length, 2)
+  await assert.rejects(readFile(join(home, 'workspace', 'restart.txt')), { code: 'ENOENT' })
+})
+
+test('a file that appears while awaiting approval is never overwritten', async t => {
+  const { add, start, home, delivered } = await setup(t)
+  await start()
+  add(1, 'make-protected')
+  const prompt = await delivered('/approve ')
+  const file = join(home, 'workspace', 'protected.txt')
+  await writeFile(file, 'local change')
+  add(2, prompt.text.match(/\/approve \w+/)[0])
+  await delivered('操作失败')
+  assert.equal(await readFile(file, 'utf8'), 'local change')
+})
+
+test('expiry cancels the run, releases the FIFO and rejects a late approval', async t => {
+  const { add, start, home, delivered } = await setup(t, 5)
+  await start()
+  add(1, 'make-expired')
+  add(2, 'beta')
+  const first = await delivered('/approve ')
+  await delivered('审批超时')
+  await delivered('reply B')
+  add(3, first.text.match(/\/approve \w+/)[0])
+  await delivered('编号不匹配')
+  await assert.rejects(readFile(join(home, 'workspace', 'expired.txt')), { code: 'ENOENT' })
+})
+
+test('lost delivery ACK needs explicit local retry without replaying the model', async t => {
+  const { add, bot, start, attempts, calls, sent, run, until } = await setup(t)
+  bot.fail = 'ECONNRESET'
+  await start()
+  add(1, 'alpha')
+  await until(() => attempts.length)
+  const queue = await run(['telegram', 'queue'])
+  assert.equal(queue.review[0].state, 'uncertain')
+  bot.fail = null
+  await wait(1300)
+  assert.equal(attempts.length, 1)
+  await run(['telegram', 'retry', String(queue.review[0].id)])
+  await until(() => sent.length === 1)
+  assert.equal(calls.length, 1)
+})

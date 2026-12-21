@@ -8,6 +8,7 @@ if (metadata.platform !== process.platform || metadata.arch !== process.arch) th
 await access(binary, constants.X_OK)
 for (const path of ['LICENSE', 'LICENSE-GPL-3.0', 'NOTICE', 'native/opencot-llm-rs/NOTICE',
   'native/Cargo.lock', 'native/opencot-host-core/src/main.rs', 'native/opencot-host-core/src/runtime/stdio.rs',
-  'native/opencot-agent-core/src/runtime', 'README.md', 'THIRD-PARTY-RUST.html']) {
+  'native/opencot-host-core/src/runtime/telegram.rs', 'native/opencot-agent-core/src/runtime',
+  'README.md', 'THIRD-PARTY-RUST.html']) {
   await access('kernel/' + path)
 }

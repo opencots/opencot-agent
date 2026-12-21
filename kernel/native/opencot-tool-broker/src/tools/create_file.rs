@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-21 by OpenCoT Agent contributors for safe, exclusive creation.
 
 //! `create_file` — write a new file with auto-created parent
 //! directories. Mirrors VS Code's `createFileTool.tsx` schema.
@@ -80,6 +81,10 @@ impl ToolExecutor for CreateFileTool {
                 actual: content.len(),
             });
         }
+        if path.split(['/', '\\']).any(|part| part.is_empty() || part.starts_with('.')
+            || part.contains(':') || part.ends_with(['.', ' ']) || part.chars().any(char::is_control)) {
+            return Err(ToolError::PathDenied { path: path.to_owned() });
+        }
         let safe = secure_path(&scope_root, path)?;
         if self.ignore.is_ignored(&safe) {
             return Err(ToolError::PathDenied {
@@ -94,7 +99,10 @@ impl ToolExecutor for CreateFileTool {
         if let Some(parent) = safe.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        tokio::fs::write(&safe, content.as_bytes()).await?;
+        use tokio::io::AsyncWriteExt;
+        let mut file = tokio::fs::OpenOptions::new().create_new(true).write(true).open(&safe).await?;
+        file.write_all(content.as_bytes()).await?;
+        file.flush().await?;
         Ok(ToolResult::json(json!({
             "path": path,
             "created": true,

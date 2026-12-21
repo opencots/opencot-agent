@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-21 by OpenCoT Agent contributors to gate Telegram tools.
 
 use async_trait::async_trait;
 use opencot_agent_core::{
@@ -959,7 +960,23 @@ impl ToolPort for BrokerToolPort {
          *             malformed input past validation
          */
         let mut arguments = arguments;
-        let mut force_approval = false;
+        let remote = host_run_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("telegram-"));
+        if remote
+            && (definition.plugin_id.is_some()
+                || definition.external
+                || !matches!(
+                    definition.name.as_str(),
+                    "read" | "read_file" | "list_dir" | "grep_search" | "file_search" | "create_file"
+                ))
+        {
+            return Ok(denied_tool_result(
+                invocation_id,
+                "Tool unavailable in private chat".to_owned(),
+            ));
+        }
+        let mut force_approval = remote && definition.name == "create_file";
         let mut hook_context: Option<RunHookContext> = None;
         if let (Some(state), Some(run_id)) = (&self.state, host_run_id.as_deref()) {
             if let Some(context) = run_hook_context(state, run_id) {
@@ -1020,6 +1037,13 @@ impl ToolPort for BrokerToolPort {
         let mut invocation =
             ToolInvocation::new(request.invocation_id, request.tool_name, arguments);
         invocation = invocation.with_permission_mode(request.permission_mode);
+        if remote && force_approval {
+            // Providers may reuse a tool-call ID across turns. Never use that
+            // provider-controlled ID as the durable permission record key.
+            invocation = invocation.with_operation_id(OperationId::new(format!(
+                "telegram-approval-{}", uuid::Uuid::new_v4()
+            )));
+        }
         if let Some(generation) = definition.generation {
             invocation = invocation.with_plugin_generation(generation);
         }

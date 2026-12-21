@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Copyright (C) 2026 OpenCoT Agent contributors
+
+//! Only the local supervisor owns stdio. Its Bot API client supplies the
+//! platform envelope. Never accept an owner flag, session or run from a chat.
+use super::HostRuntime;
+use crate::agent_gateway::operations::{PendingOperation, PendingOperationStore};
+use crate::run::{repository::RunStore, transitions::RunStatus};
+use anyhow::{anyhow, ensure, Result};
+use opencot_protocol::{
+    commands::RunStart,
+    ids::{RunId, SessionId},
+    OperationId,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Binding {
+    id: String,
+    owner_id: u64,
+    bot_id: u64,
+    since: u64,
+    ttl: i64,
+}
+
+impl Binding {
+    fn authorize(&self, bot: &Value, msg: &Value) -> bool {
+        self.owner_id > 0
+            && self.bot_id > 0
+            && self.id.len() == 32
+            && self.id.bytes().all(|b| b.is_ascii_hexdigit())
+            && (5..=300).contains(&self.ttl)
+            && bot.as_u64() == Some(self.bot_id)
+            && msg["chat"]["type"] == "private"
+            && msg["chat"]["id"].as_u64() == Some(self.owner_id)
+            && msg["from"]["id"].as_u64() == Some(self.owner_id)
+            && msg["from"]["is_bot"] == false
+            && msg["date"].as_u64().is_some_and(|t| t >= self.since)
+            && msg["message_id"].as_u64().is_some_and(|id| id > 0)
+            && msg["text"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 20000)
+            && [
+                "forward_origin",
+                "forward_from",
+                "forward_date",
+                "via_bot",
+                "sender_chat",
+                "business_connection_id",
+                "sender_business_bot",
+                "is_automatic_forward",
+            ]
+            .iter()
+            .all(|key| msg.get(*key).is_none())
+    }
+
+    fn approval(&self, op: &PendingOperation) -> Result<Value> {
+        let record = &op.request_json;
+        ensure!(
+            record["toolName"] == "create_file"
+                && record["operationId"] == op.operation_id
+                && record["runId"].as_str() == op.run_id.as_deref(),
+            "invalid approval record"
+        );
+        let args = &record["request"]["arguments"];
+        ensure!(
+            args["filePath"].is_string() && args["content"].is_string(),
+            "invalid file request"
+        );
+        let expires = record["expiresAtMs"]
+            .as_i64()
+            .ok_or_else(|| anyhow!("missing expiration"))?
+            .min(op.created_at.saturating_add(self.ttl * 1000));
+        // A short reference for the owner, not an authentication mechanism.
+        let digest = Sha256::digest(serde_json::to_vec(&json!([
+            self.id,
+            op.run_id,
+            op.operation_id,
+            op.created_at,
+            args,
+            expires
+        ]))?);
+        let code = hex::encode(digest);
+        Ok(
+            json!({"code": &code[..16], "tool": "create_file", "arguments": args, "expires": expires}),
+        )
+    }
+}
+
+// Serialize the lookup and creation of a stable run. Even a lost response to
+// telegram.start can be retried without launching a second model turn.
+static START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) -> Result<Value> {
+    let binding: Binding = serde_json::from_str(&std::env::var("OPENCOT_TELEGRAM_BINDING")?)?;
+    let msg = &params["message"];
+    if !binding.authorize(&params["botId"], msg) {
+        return Ok(json!({"authorized": false}));
+    }
+    let session = format!("telegram-{}", binding.id);
+    let run = RunId::new(format!("{}-{}", session, msg["message_id"]));
+    let text = msg["text"].as_str().unwrap_or_default().trim();
+    if method == "telegram.inspect" {
+        return Ok(json!({"authorized": true, "sessionId": session, "runId": run}));
+    }
+    ensure!(!text.starts_with('/'), "control messages are not prompts");
+    if method == "telegram.start" {
+        let _guard = START.lock().await;
+        let existing = {
+            let state = runtime.state();
+            let state = state
+                .lock()
+                .map_err(|_| anyhow!("host state unavailable"))?;
+            RunStore::get(&state.runtime, &run)?
+        };
+        if let Some(record) = existing {
+            ensure!(record.session_id.as_str() == session, "wrong session");
+            return Ok(serde_json::to_value(record)?);
+        }
+        let input = RunStart {
+            session_id: SessionId::new(session),
+            lane_id: None,
+            prompt: text.to_owned(),
+            model: Some(
+                params["model"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing model"))?
+                    .to_owned(),
+            ),
+            metadata: Some(json!({"workspaceId": "agent", "providerId": params["providerId"]})),
+        };
+        return Ok(serde_json::to_value(
+            runtime.start_run_with_id(input, run).await?,
+        )?);
+    }
+
+    let record = runtime.status(&run)?;
+    if record.session_id.as_str() != session || record.status != RunStatus::WaitingApproval {
+        return Ok(json!({"status": "inactive"}));
+    }
+    let op = {
+        let state = runtime.state();
+        let state = state
+            .lock()
+            .map_err(|_| anyhow!("host state unavailable"))?;
+        PendingOperationStore::list_for_session(&state.runtime, &session)?
+            .into_iter()
+            .find(|op| {
+                op.run_id.as_deref() == Some(run.as_str())
+                    && op.kind == "approval"
+                    && op.status == "pending"
+            })
+    };
+    let Some(op) = op else {
+        return Ok(json!({"status": "inactive"}));
+    };
+    let approval = binding.approval(&op)?;
+    let expires = approval["expires"]
+        .as_i64()
+        .ok_or_else(|| anyhow!("missing expiration"))?;
+    if crate::now_ms() >= expires {
+        runtime.cancel_run(&run)?;
+        return Ok(json!({"status": "expired"}));
+    }
+    if method == "telegram.pending" {
+        return Ok(json!({"status": "pending", "approval": approval}));
+    }
+    let decision = &params["decision"];
+    ensure!(
+        binding.authorize(&params["botId"], decision),
+        "owner required"
+    );
+    let code = approval["code"]
+        .as_str()
+        .ok_or_else(|| anyhow!("missing reference"))?;
+    let command = decision["text"].as_str().unwrap_or_default().trim();
+    if command == format!("/deny {code}") {
+        runtime.cancel_run(&run)?;
+        return Ok(json!({"status": "denied"}));
+    }
+    ensure!(command == format!("/approve {code}"), "approval mismatch");
+    let claimed = runtime
+        .pending_approval(&OperationId::new(&op.operation_id), true)
+        .map_err(|_| anyhow!("approval unavailable"))?;
+    if claimed.run_id != op.run_id
+        || claimed.session_id != session
+        || claimed.request_json != op.request_json
+        || crate::now_ms() >= expires
+    {
+        runtime.cancel_run(&run)?;
+        return Ok(json!({"status": "expired"}));
+    }
+    if runtime.answer_approval(&claimed, true).await.is_err() {
+        // A failed executor or checkpoint can leave the side effect uncertain.
+        // Do not let another message claim the same permission again.
+        runtime.cancel_run(&run)?;
+        return Ok(json!({"status": "failed"}));
+    }
+    Ok(json!({"status": "approved"}))
+}

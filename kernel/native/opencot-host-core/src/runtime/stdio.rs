@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-21 by OpenCoT Agent contributors for Telegram owner routing.
 
 use anyhow::{anyhow, Context, Result};
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -1023,6 +1024,9 @@ async fn process_request(
                     .await?,
             )?)
         }
+        "telegram.inspect" | "telegram.start" | "telegram.pending" | "telegram.decide" => {
+            super::telegram::route(&runtime, method, params).await
+        }
         "run.start" => {
             let input: RunStart = serde_json::from_value(params)
                 .map_err(|error| anyhow!("invalid run.start params: {error}"))?;
@@ -1848,6 +1852,33 @@ fn build_default_runtime(
     // single block. Tools that need IgnorePatternSet load it lazily
     // once and share it across the search-style executors.
     let ignore = Arc::new(IgnorePatternSet::load(&root)?);
+
+    // Register the workspace tools that are compiled into the broker but not
+    // installed by the desktop's stdio bootstrap. The host also gates calls
+    // at invocation time, including when a model guesses an unlisted tool.
+    {
+        use opencot_tool_broker::{tools::*, ToolExecutor};
+        let register = |name: &str, description: &str, schema: &str,
+                        capability: ToolCapability, tool: Arc<dyn ToolExecutor>| -> Result<()> {
+            broker.register(ToolDefinition::native(name, description,
+                serde_json::from_str(schema)?, capability)
+                .requires_approval(capability == ToolCapability::Write))
+                .map_err(|e| anyhow!(e.to_string()))?;
+            broker.register_executor(name, tool);
+            Ok(())
+        };
+        register("list_dir", "List workspace entries.", LIST_DIR_SCHEMA, ToolCapability::Read,
+            Arc::new(ListDirTool::new(&root, ignore.clone())?))?;
+        register("file_search", "Find files in the workspace.", FILE_SEARCH_SCHEMA, ToolCapability::Read,
+            Arc::new(FileSearchTool::new(&root, ignore.clone())?))?;
+        register("grep_search", "Search text in workspace files.", GREP_SEARCH_SCHEMA, ToolCapability::Read,
+            Arc::new(GrepSearchTool::new(&root, ignore.clone())?))?;
+        if env::var_os("OPENCOT_TELEGRAM_BINDING").is_some() {
+            register("create_file", "Propose a new workspace file for owner approval. Use a relative path.",
+                CREATE_FILE_SCHEMA, ToolCapability::Write,
+                Arc::new(CreateFileTool::new(&root, ignore.clone(), 16_384)?))?;
+        }
+    }
 
     broker
         .register(ToolDefinition::native(

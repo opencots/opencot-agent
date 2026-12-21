@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { randomUUID } from 'node:crypto'
 import { access, constants } from 'node:fs/promises'
-import { binary, directory, initialize, load, version } from './profile.mjs'
+import { binary, configureTelegram, directory, initialize, load, version } from './profile.mjs'
 import { Core } from './core.mjs'
 import { request, status } from './ipc.mjs'
 import { serve, start, waitForStop } from './service.mjs'
@@ -16,6 +16,11 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  doctor [--probe]          Test kernel connectivity. --probe calls the model',
   '  chat [--session NAME] [TEXT]   Interactive, one-shot or stdin',
   '  stop                      Stop this instance gracefully',
+  '  telegram bind --owner ID [--bot ID] [--approval-ttl SECONDS]',
+  '  telegram unbind           Revoke this binding while stopped',
+  '  telegram queue            Show channel health and pending deliveries',
+  '  telegram retry ID         Resend a failed or uncertain delivery',
+  '  Set OPENCOT_AGENT_TELEGRAM_TOKEN before starting a bound service.',
   '  --home DIR                Default OPENCOT_AGENT_HOME or ~/.opencot-agent',
   '  --json                    Machine-readable output',
   '  --version                 Print version',
@@ -24,7 +29,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   'Set OPENCOT_AGENT_API_KEY at start for --auth env. Never put a key in a URL.',
 ].join('\n')
 
-const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session']
+const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl']
 const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe']
 const options = Object.fromEntries([...strings, ...switches].map(k => [k, {
   type: strings.includes(k) ? 'string' : 'boolean',
@@ -32,6 +37,7 @@ const options = Object.fromEntries([...strings, ...switches].map(k => [k, {
 const allowed = {
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session'],
+  telegram: ['owner', 'bot', 'approval-ttl'],
 }
 
 async function input(limit) {
@@ -50,7 +56,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && cmd !== 'chat') throw new Error('Unexpected arguments.')
+  if (args.length && !['chat', 'telegram'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -58,7 +64,20 @@ async function main() {
 
   const home = directory(flags.home)
   const print = data => console.log(flags.json ? JSON.stringify(data) :
-    (data.reply ?? Object.entries(data).filter(([, v]) => v != null).map(([k, v]) => k + '  ' + v).join('\n')))
+    (data.reply ?? Object.entries(data).filter(([, v]) => v != null)
+      .map(([k, v]) => k + '  ' + (typeof v === 'object' ? JSON.stringify(v) : v)).join('\n')))
+  if (cmd === 'telegram') {
+    const [action, id] = args
+    if (action !== 'bind' && allowed.telegram.some(k => flags[k])) throw new Error('Binding options require telegram bind.')
+    if (args.length === 1 && ['bind', 'unbind'].includes(action)) return print(await configureTelegram(home, action, flags))
+    if (args.length !== (action === 'retry' ? 2 : 1) || !['retry', 'queue'].includes(action)) {
+      throw new Error('Expected telegram bind, unbind, queue, or retry ID. See --help.')
+    }
+    const current = await status(home)
+    if (!current.telegram) throw new Error('Start a bound service first.')
+    if (action === 'queue') return print(current.telegram)
+    return print(await request(home, 'telegram.retry', { id: Number(id) }))
+  }
   if (cmd === 'status') return print(await status(home))
   if (cmd === 'stop') {
     const current = await status(home)

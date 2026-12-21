@@ -1,7 +1,7 @@
 import { mkdir, readFile, realpath, stat, writeFile, rename, readdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, relative, isAbsolute, sep } from 'node:path'
-import { randomUUID, createHash } from 'node:crypto'
+import { randomUUID, createHash, randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 export const binary = fileURLToPath(new URL(
@@ -34,6 +34,9 @@ export async function lockHome(home) {
 }
 
 function validate(config) {
+  const tg = config?.telegram
+  if (tg && (!/^[a-f0-9]{32}$/.test(tg.id) || ![tg.botId, tg.ownerId, tg.since, tg.ttl].every(
+    n => Number.isSafeInteger(n) && n > 0) || tg.ttl < 5 || tg.ttl > 300)) throw new Error('Invalid Telegram binding.')
   if (config?.product !== 'opencot-agent') throw new Error('Not an opencot-agent profile.')
   if (typeof config.workspace !== 'string' || !isAbsolute(config.workspace)) throw new Error('Invalid workspace path.')
   if (config.version !== 1 || typeof config.model !== 'string' ||
@@ -73,6 +76,32 @@ export async function load(home) {
   return config
 }
 
+export async function configureTelegram(home, action, flags) {
+  await load(home)
+  const unlock = await lockHome(home)
+  try {
+    const config = await load(home)
+    delete config.providerId
+    if (action === 'bind') {
+      if (config.telegram) throw new Error('Already bound. Stop and unbind before changing owner.')
+      const owner = flags.owner
+      const bot = flags.bot || process.env.OPENCOT_AGENT_TELEGRAM_TOKEN?.split(':')[0]
+      const ttl = flags['approval-ttl'] || '300'
+      if (![owner, bot, ttl].every(s => /^[1-9][0-9]*$/.test(s) && Number.isSafeInteger(Number(s))) ||
+        Number(ttl) < 5 || Number(ttl) > 300) {
+        throw new Error('Provide numeric --owner and --bot IDs and an approval TTL of 5–300 seconds.')
+      }
+      config.telegram = { ownerId: Number(owner), botId: Number(bot), ttl: Number(ttl),
+        id: randomBytes(16).toString('hex'), since: Math.floor(Date.now() / 1000) }
+    } else if (action === 'unbind') {
+      delete config.telegram
+    } else throw new Error('Expected bind or unbind.')
+    await save(join(home, 'config.json'), config)
+    return { state: config.telegram ? 'bound' : 'unbound', owner: config.telegram?.ownerId,
+      bot: config.telegram?.botId, approvalTtl: config.telegram?.ttl }
+  } finally { unlock() }
+}
+
 export async function initialize(home, flags, storeKey) {
   await mkdir(home, { recursive: true, mode: 0o700 })
   const checkHome = async () => {
@@ -92,6 +121,9 @@ export async function initialize(home, flags, storeKey) {
   const unlock = await lockHome(home)
   try {
     const existing = await checkHome()
+    if (existing && JSON.parse(await readFile(join(home, 'config.json'), 'utf8')).telegram) {
+      throw new Error('Unbind Telegram before replacing the workspace or provider.')
+    }
     const url = flags['base-url'] || 'http://127.0.0.1:11434/v1'
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname)
     const auth = flags['key-stdin'] ? 'stored' : (flags.auth || (local ? 'none' : 'env'))

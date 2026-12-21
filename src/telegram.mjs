@@ -1,0 +1,193 @@
+import { setTimeout as wait } from 'node:timers/promises'
+import { answer, prepareSession } from './core.mjs'
+import { mailbox } from './mailbox.mjs'
+import { botApi, DeliveryError } from './bot-api.mjs'
+
+function approvalText(a) {
+  const args = JSON.stringify(a.arguments).replace(/[\u202a-\u202e\u2066-\u2069]/g,
+    c => '\\u' + c.charCodeAt(0).toString(16))
+  return ['请求一次性审批 · ' + a.tool, '以下是待执行的参数，请核对路径和完整内容。', args,
+    '截止 ' + new Date(a.expires).toISOString(), '/approve ' + a.code, '/deny ' + a.code].join('\n')
+}
+
+export async function openTelegram(home, binding, token, current, transport) {
+  const api = botApi(token, transport)
+  const box = await mailbox(home, binding)
+  const controller = new AbortController()
+  const { signal } = controller
+  let verified = false
+  let lastPoll = null
+  const errors = {}
+  const source = row => ({ botId: binding.botId, message: JSON.parse(row.message) })
+
+  async function poll() {
+    if (!verified) {
+      const me = await api('getMe', {}, signal)
+      if (!me?.is_bot || me.id !== binding.botId) throw new DeliveryError('Telegram bot ID mismatch.')
+      verified = true
+    }
+    if (!current()) return
+    const updates = await api('getUpdates', {
+      offset: box.offset(), limit: 50, timeout: 25, allowed_updates: ['message'],
+    }, signal)
+    if (!Array.isArray(updates)) throw new DeliveryError('Invalid Telegram update list.')
+    for (const update of updates) {
+      const core = current()
+      if (signal.aborted || !core) return
+      const { update_id: id, message } = update
+      if (!Number.isSafeInteger(id) || id < 0) throw new DeliveryError('Invalid Telegram update ID.')
+      let identity
+      if (typeof message?.text === 'string') {
+        identity = await core.call('telegram.inspect', { botId: binding.botId, message })
+      }
+      // Include rejected updates in the offset, never store their contents.
+      // Retain only the fields needed for re-authorization, not names/profile data.
+      const envelope = identity?.authorized ? {
+        date: message.date, message_id: message.message_id, text: message.text,
+        from: { id: message.from.id, is_bot: message.from.is_bot },
+        chat: { id: message.chat.id, type: message.chat.type },
+      } : null
+      box.receive(id, envelope, identity)
+    }
+    lastPoll = Date.now()
+  }
+
+  async function send() {
+    if (!verified) return
+    const row = box.take()
+    if (!row) return
+    try {
+      const reply = await api('sendMessage', {
+        chat_id: row.destination, text: row.body, link_preview_options: { is_disabled: true },
+        reply_parameters: { message_id: row.mid, allow_sending_without_reply: true },
+      }, signal)
+      if (!Number.isSafeInteger(reply?.message_id) || reply.message_id <= 0 ||
+        reply.chat?.id !== row.destination) throw new DeliveryError('Missing delivery confirmation.')
+      box.delivered(row, reply.message_id)
+    } catch (e) {
+      box.failed(row, e.state || 'uncertain', e.retryMs)
+      throw e
+    }
+  }
+
+  async function control(core, cmd) {
+    const decision = JSON.parse(cmd.message)
+    const command = decision.text.trim()
+    const active = box.next()
+    const waiting = active?.state === 'waiting' && active.expires > Date.now()
+    if (command === '/pending') {
+      if (!waiting) return box.finish(cmd, '当前没有待审批操作。')
+      const pending = await core.call('telegram.pending', source(active))
+      if (pending.approval?.code === active.code) {
+        return box.transaction(() => {
+          box.enqueue(cmd.mid, approvalText(pending.approval), pending.approval)
+          box.run("UPDATE inbox SET state='done' WHERE binding=? AND id=?", cmd.id)
+        })
+      }
+      return box.finish(cmd, '当前没有待审批操作。')
+    }
+    if (!/^\/(approve|deny)\b/.test(command)) {
+      return box.finish(cmd, '直接发送文本开始对话。用 /pending 查询当前审批，核对后使用 /approve 编号 或 /deny 编号。')
+    }
+    if (!waiting || !['/approve ' + active.code, '/deny ' + active.code].includes(command)) {
+      return box.finish(cmd, '审批编号不匹配、已处理或已过期。未执行本次指令。')
+    }
+    // A decision is never replayed after an ambiguous transport failure.
+    box.run("UPDATE inbox SET state='deciding' WHERE binding=? AND id=?", cmd.id)
+    let result
+    try {
+      result = await core.call('telegram.decide', { ...source(active), decision })
+    } catch {
+      return box.finish(cmd, '审批结果未确认，请检查任务和工作区。不会自动重复批准。')
+    }
+    if (result.status === 'failed') {
+      box.finish(active, '操作失败，已停止任务，请核对工作区。')
+      return box.finish(cmd, '未完成审批操作，不会自动重试。')
+    }
+    if (result.status === 'denied' || result.status === 'expired') {
+      box.finish(active, result.status === 'denied' ? '已拒绝并取消任务。' : '审批超时，任务已取消。')
+    } else if (result.status === 'approved') {
+      box.transaction(() => {
+        box.retire(active.code)
+        box.run("UPDATE inbox SET state='running',code=NULL,expires=NULL WHERE binding=? AND id=?", active.id)
+      })
+    }
+    box.finish(cmd, result.status === 'approved' ? '已批准本次操作。' :
+      result.status === 'denied' ? '拒绝已生效。' : '审批已失效。')
+  }
+
+  async function work() {
+    const core = current()
+    if (!core) return
+    // Process control traffic even while the normal FIFO is waiting on approval.
+    const cmd = box.next(true)
+    if (cmd) await control(core, cmd)
+    const row = box.next()
+    if (!row || signal.aborted) return
+    if (row.state === 'queued') {
+      if (!verified) return
+      await prepareSession(core, row.session, true)
+      const { model, providerId } = core.config
+      const start = await core.call('telegram.start', { ...source(row), model, providerId })
+      if (start.id !== row.run || start.sessionId !== row.session) throw new Error('Run mismatch.')
+      box.db.prepare("UPDATE inbox SET state='running',started=? WHERE binding=? AND id=?")
+        .run(start.createdAt || Date.now(), binding.id, row.id)
+      return
+    }
+    const { status, sessionId } = await core.call('run.status', { runId: row.run })
+    if (sessionId !== row.session) throw new Error('Session mismatch.')
+    if (status === 'completed') {
+      const reply = await answer(core, row.session, row.run).catch(e => {
+        if (e.code === 'NO_TEXT') return '模型已结束本轮任务，没有返回文本。'
+        throw e
+      })
+      return box.finish(row, reply)
+    }
+    if (['cancelled', 'interrupted', 'failed'].includes(status)) {
+      return box.finish(row, '任务未完成（' + status + '）。如有需要请重新发送。')
+    }
+    const cancel = async reason => {
+      await core.call('run.cancel', { runId: row.run })
+      box.finish(row, reason)
+    }
+    if (Date.now() - row.started > 900000 || status === 'waiting_question') {
+      return cancel('任务超时或需要额外输入，已取消。')
+    }
+    if (status !== 'waiting_approval') return
+    const pending = await core.call('telegram.pending', source(row))
+    if (pending.status === 'expired') return box.finish(row, '审批超时，任务已取消。')
+    if (pending.status !== 'pending') return
+    const text = approvalText(pending.approval)
+    if (text.length > 3900) return cancel('审批内容过长，无法完整展示，已取消。')
+    box.waitForApproval(row, pending.approval, text)
+  }
+
+  async function loop(name, action, interval) {
+    let failures = 0
+    while (!signal.aborted) {
+      let delay = interval
+      try {
+        await action()
+        failures = 0
+        delete errors[name]
+      } catch (e) {
+        if (signal.aborted) return
+        errors[name] = e instanceof DeliveryError ? e.message : 'Channel processing error'
+        delay = Math.max(e.retryMs || 0, Math.min(30000, 500 * 2 ** Math.min(failures++, 6)))
+      }
+      await wait(delay, undefined, { signal }).catch(() => {})
+    }
+  }
+
+  const loops = [loop('poll', poll, 100), loop('work', work, 200), loop('send', send, 250)]
+  return {
+    snapshot: () => ({ bot: binding.botId, owner: binding.ownerId, verified, lastPoll,
+      errors: { ...errors }, ...box.stats() }),
+    retry: id => box.retry(id),
+    async close() {
+      controller.abort()
+      await Promise.allSettled(loops)
+      box.close()
+    },
+  }
+}

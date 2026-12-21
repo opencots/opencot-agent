@@ -2,7 +2,7 @@
 
 This tree contains the Rust workspace used to build `opencot-host-core`. It was exported from OpenCoT revision `3ae06445ad95eae85b1b96aefec0cacc5013184a`, including the workspace manifests, lockfile, Rust sources, build script and compile-time fixture. The CLI crate is a workspace member and a development dependency of the host. No desktop checkout is required. The separate JavaScript supervisor communicates with the resulting executable over standard input and output.
 
-The standalone export replaces example names and paths in three test fixtures with neutral values. The modified files are marked in their headers. The runtime logic is unchanged.
+The standalone export replaces example names and paths in three test fixtures with neutral values. Version 0.2 adds the Telegram owner check and scoped run/approval routing in `runtime/telegram.rs`, registers workspace tools, enforces remote tool restrictions, skips links during directory enumeration and makes new file creation exclusive. Modified upstream files are marked in their headers.
 
 ## Rebuild and replace the executable
 

@@ -4,21 +4,25 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { Core, chat } from './core.mjs'
 import { lockHome, load, version } from './profile.mjs'
 import { listen, status } from './ipc.mjs'
+import { openTelegram } from './telegram.mjs'
 
-export async function serve(home, report) {
+export async function serve(home, report, transport) {
   let config = await load(home)
   const unlock = await lockHome(home)
   try { config = await load(home) }
   catch (e) { unlock(); throw e }
   const key = config.auth === 'env' ? process.env.OPENCOT_AGENT_API_KEY?.trim() : undefined
+  const token = process.env.OPENCOT_AGENT_TELEGRAM_TOKEN?.trim()
+  delete process.env.OPENCOT_AGENT_TELEGRAM_TOKEN
   delete process.env.OPENCOT_AGENT_API_KEY
-  let core, timer, closeIpc, shuttingDown = false
+  let core, timer, closeIpc, telegram, shuttingDown = false
   let state = 'starting', lastError, restarts = 0, failures = 0, since
   const busy = new Set()
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     restarts, since, lastError, active: busy.size,
     workspace: config.workspace, model: config.model, auth: config.auth,
+    telegram: telegram?.snapshot(),
   })
 
   function crashed(instance, reason) {
@@ -56,7 +60,11 @@ export async function serve(home, report) {
     shuttingDown = true
     state = 'stopping'
     clearTimeout(timer)
+    process.off('SIGTERM', shutdown)
+    process.off('SIGINT', shutdown)
     try {
+      await telegram?.close()
+      telegram = undefined
       await core?.close()
       await closeIpc?.()
     } finally {
@@ -65,7 +73,7 @@ export async function serve(home, report) {
     }
   }
 
-  const handle = async ({ method, session, prompt }) => {
+  const handle = async ({ method, session, prompt, id }) => {
     if (method === 'status') return snapshot()
     if (method === 'stop') {
       if (busy.size) throw new Error('A turn is running. Wait for it to finish before stopping.')
@@ -74,6 +82,7 @@ export async function serve(home, report) {
       return { state }
     }
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
+    if (method === 'telegram.retry' && telegram) return telegram.retry(id)
     if (method === 'doctor') {
       const ping = await core.call('transport.ping', {}, 5000)
       return { ...snapshot(), protocol: ping.protocolVersion, provider: 'registered' }
@@ -90,6 +99,12 @@ export async function serve(home, report) {
   }
   try {
     await launch()
+    if (config.telegram) {
+      // Fail before contacting Telegram if an older P0 runtime is installed.
+      const check = await core.call('telegram.inspect', {})
+      if (check.authorized !== false) throw new Error('Telegram owner verification unavailable.')
+      telegram = await openTelegram(home, config.telegram, token, () => state === 'ready' ? core : null, transport)
+    }
     closeIpc = await listen(home, handle)
     process.once('SIGTERM', shutdown)
     process.once('SIGINT', shutdown)

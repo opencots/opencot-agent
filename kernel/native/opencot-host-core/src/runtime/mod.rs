@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-21 by OpenCoT Agent contributors for Telegram owner routing.
 
 pub mod cancellation;
 pub mod host;
@@ -11,5 +12,6 @@ pub mod lifecycle;
 pub(crate) mod prompt_context;
 pub mod stdio;
 pub mod subscriptions;
+mod telegram;
 
 pub use host::{ConversationSendMessageResult, EventSubscription, HostRuntime};
