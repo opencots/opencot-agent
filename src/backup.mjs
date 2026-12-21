@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: MIT
+import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, unlink } from 'node:fs/promises'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { lockHome, save, validate, version } from './profile.mjs'
+
+const databases = ['runtime.sqlite', 'memory.sqlite', 'tasks.sqlite', 'telegram.sqlite']
+const files = ['config.json', ...databases]
+const liveFiles = ['config.json', ...databases.flatMap(name => [name, name + '-wal', name + '-shm', name + '-journal'])]
+const validId = /^\d{13}-[a-f0-9]{16}$/
+const unique = () => Date.now() + '-' + randomUUID().replaceAll('-', '').slice(0, 16)
+const json = async path => JSON.parse(await readFile(path, 'utf8'))
+const stat = path => lstat(path).catch(e => { if (e.code !== 'ENOENT') throw e })
+const profile = async home => {
+  const path = await realpath(home)
+  return createHash('sha256').update(process.platform === 'win32' ? path.toLowerCase() : path).digest('hex')
+}
+
+async function file(path) {
+  const info = await stat(path)
+  if (info && (!info.isFile() || info.nlink !== 1)) throw new Error('Refusing linked or non-regular backup data.')
+  return info
+}
+
+async function folder(path, create = false) {
+  if (create) await mkdir(path, { mode: 0o700 }).catch(e => { if (e.code !== 'EEXIST') throw e })
+  if (!(await stat(path))?.isDirectory()) throw new Error('Expected a local, unlinked directory.')
+  return path
+}
+
+async function digest(path) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+async function database(path, readOnly, fn) {
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(path, { readOnly })
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=2000')
+    return await fn(db)
+  } finally { db.close() }
+}
+
+function check(db) {
+  const result = db.prepare('PRAGMA quick_check').all()
+  if (result.length !== 1 || result[0].quick_check !== 'ok') throw new Error('Database integrity check failed.')
+}
+
+function directory(home, external) { return external ? resolve(external) : join(home, 'backups') }
+
+async function metadata(root, id) {
+  if (!validId.test(id)) throw new Error('Invalid backup ID.')
+  const path = await folder(join(root, id))
+  if (!await file(join(path, 'manifest.json'))) throw new Error('Missing backup manifest.')
+  const m = await json(join(path, 'manifest.json'))
+  if (m.format !== 1 || m.id !== id || m.product !== 'opencot-agent' ||
+      !m.files?.['config.json'] || Object.keys(m.files).some(x => !files.includes(x)) ||
+      (await readdir(path)).some(n => n !== 'manifest.json' && !Object.hasOwn(m.files, n))) {
+    throw new Error('Invalid backup manifest.')
+  }
+  return m
+}
+
+export async function listBackups(home, external) {
+  const root = directory(home, external)
+  if (!await stat(root)) return []
+  await folder(root)
+  const items = []
+  for (const id of (await readdir(root)).filter(x => validId.test(x)).sort().reverse()) {
+    try {
+      const { kind, created, version, files } = await metadata(root, id)
+      items.push({ id, kind, created, version, bytes: Object.values(files).reduce((n, f) => n + f.size, 0) })
+    } catch { items.push({ id, invalid: true }) }
+  }
+  return items
+}
+
+export async function verifyBackup(home, id, external) {
+  const root = await folder(directory(home, external))
+  const m = await metadata(root, id)
+  if (m.profile !== await profile(home)) throw new Error('Backup belongs to another profile path.')
+  const path = join(root, id)
+  for (const [name, expected] of Object.entries(m.files)) {
+    const source = join(path, name)
+    const info = await file(source)
+    if (!info || info.size !== expected.size || await digest(source) !== expected.sha256) {
+      throw new Error('Backup checksum mismatch for ' + name)
+    }
+    if (name === 'config.json') validate(await json(source))
+    else {
+      for (const suffix of ['-wal', '-shm', '-journal']) {
+        if (await stat(source + suffix)) throw new Error('Unexpected journal in backup.')
+      }
+      await database(source, true, check)
+    }
+  }
+  return m
+}
+
+// The caller holds the profile lock. The SQLite backup API includes committed
+// WAL frames without copying volatile shared-memory or journal files.
+export async function createBackup(home, kind = 'manual', external, runtime = version) {
+  const root = await folder(directory(home, external), true)
+  const config = validate(await json(join(home, 'config.json')))
+  const workspace = await realpath(config.workspace).catch(() => config.workspace)
+  const rel = relative(workspace, await realpath(root))
+  if (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)) {
+    throw new Error('Keep backups outside the model workspace.')
+  }
+  const id = unique()
+  const draft = join(root, '.tmp-' + id)
+  await mkdir(draft, { mode: 0o700 })
+  const m = { id, format: 1, product: 'opencot-agent', version: runtime, kind,
+    profile: await profile(home), created: new Date().toISOString(), files: {} }
+  try {
+    const { backup } = await import('node:sqlite')
+    for (const name of files) {
+      const source = join(home, name), dest = join(draft, name)
+      if (!await file(source)) {
+        if (name === 'config.json') throw new Error('Initialize the profile first.')
+        continue
+      }
+      if (name === 'config.json') {
+        await copyFile(source, dest)
+        validate(await json(dest))
+      } else {
+        await database(source, true, db => backup(db, dest))
+        await database(dest, false, db => { db.exec('PRAGMA journal_mode=DELETE'); check(db) })
+      }
+      m.files[name] = { size: (await file(dest)).size, sha256: await digest(dest) }
+    }
+    await save(join(draft, 'manifest.json'), m)
+    await rename(draft, join(root, id))
+    return { id, kind, created: m.created, path: join(root, id), files: Object.keys(m.files) }
+  } catch (e) {
+    await rm(draft, { recursive: true, force: true }).catch(() => {})
+    throw e
+  }
+}
+
+export async function dailyBackup(home, runtime) {
+  const item = await createBackup(home, 'daily', undefined, runtime)
+  const items = (await listBackups(home)).filter(x => x.kind === 'daily')
+  for (const old of items.slice(7)) {
+    const m = await verifyBackup(home, old.id)
+    if (m.kind !== 'daily') continue
+    const path = join(home, 'backups', old.id)
+    const names = [...Object.keys(m.files), 'manifest.json']
+    if ((await readdir(path)).every(n => names.includes(n))) await rm(path, { recursive: true })
+  }
+  return item
+}
+
+// Never replay queued external actions or re-authorize a revoked owner when
+// rolling a profile back in time. An upgrade trial is restored before intake.
+async function quarantine(home, draft, m) {
+  const old = await json(join(draft, 'config.json'))
+  const current = await json(join(home, 'config.json')).catch(() => null)
+  if (old.telegram && (!current?.telegram || ['id', 'ownerId', 'botId'].some(k => old.telegram[k] !== current.telegram[k]))) {
+    throw new Error('The backup contains a different Telegram binding. Restore cannot reinstate a revoked owner.')
+  }
+  if (m.files['tasks.sqlite']) await database(join(draft, 'tasks.sqlite'), false, db => {
+    db.exec("UPDATE tasks SET state='paused' WHERE state='active';" +
+      "UPDATE occurrences SET notice='cancelled' WHERE notice='pending';" +
+      "UPDATE occurrences SET state='interrupted',finished=unixepoch()*1000 WHERE state IN ('running','queued','cancelling')")
+  })
+  if (m.files['telegram.sqlite']) await database(join(draft, 'telegram.sqlite'), false, db => {
+    db.exec("UPDATE inbox SET state='done',code=NULL,expires=NULL WHERE state!='done';" +
+      "UPDATE outbox SET state='cancelled' WHERE state!='sent'")
+  })
+  if (old.telegram) {
+    old.telegram.since = Math.max(current.telegram.since, Math.floor(Date.now() / 1000) + 1)
+    await save(join(draft, 'config.json'), old)
+  }
+}
+
+async function undo(home, journal) {
+  if (!validId.test(journal.id) || !Array.isArray(journal.originals) ||
+      !journal.originals.every(n => liveFiles.includes(n))) throw new Error('Invalid recovery record.')
+  const saved = await folder(join(home, 'before-' + journal.id))
+  for (const name of liveFiles) {
+    const old = join(saved, name), current = join(home, name)
+    if (await file(old)) {
+      if (await file(current)) await unlink(current)
+      await rename(old, current)
+    } else if (!journal.originals.includes(name) && await file(current)) await unlink(current)
+  }
+  await unlink(join(home, 'restore.pending'))
+}
+
+export async function recover(home) {
+  const path = join(home, 'restore.pending')
+  if (!await file(path)) return { recovered: false }
+  await undo(home, await json(path))
+  return { recovered: true }
+}
+
+export async function restoreBackup(home, id, { external, trial = false } = {}) {
+  const m = await verifyBackup(home, id, external)
+  const tx = unique(), saved = join(home, 'before-' + tx), draft = join(home, '.restore-' + tx)
+  const pending = join(home, 'restore.pending')
+  if (await stat(pending)) throw new Error('Run backup recover first.')
+  await mkdir(draft, { mode: 0o700 })
+  try {
+    for (const [name, meta] of Object.entries(m.files)) {
+      const dest = join(draft, name)
+      await copyFile(join(directory(home, external), id, name), dest)
+      if (await digest(dest) !== meta.sha256) throw new Error('Backup changed during restore.')
+    }
+    if (!trial) await quarantine(home, draft, m)
+    const originals = []
+    for (const name of liveFiles) if (await file(join(home, name))) originals.push(name)
+    await mkdir(saved, { mode: 0o700 })
+    const journal = { id: tx, originals }
+    await save(pending, journal)
+    try {
+      for (const name of originals) await rename(join(home, name), join(saved, name))
+      for (const name of Object.keys(m.files)) await rename(join(draft, name), join(home, name))
+      await unlink(pending)
+    } catch (e) { await undo(home, journal); throw e }
+    return { restored: id, previous: saved, tasksPaused: !trial }
+  } finally { await rm(draft, { recursive: true, force: true }).catch(() => {}) }
+}
+
+export async function offlineBackup(home, action, id, external) {
+  if (action === 'restore') await mkdir(home, { recursive: true, mode: 0o700 })
+  const unlock = await lockHome(home, action === 'recover')
+  try {
+    if (action === 'recover') return await recover(home)
+    if (action === 'restore') return await restoreBackup(home, id, { external })
+    return await createBackup(home, 'manual', external)
+  } finally { unlock() }
+}

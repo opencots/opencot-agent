@@ -18,13 +18,16 @@ export async function save(path, data) {
   await rename(temp, path)
 }
 
-export async function lockHome(home) {
+export async function lockHome(home, recover = false) {
   // An OS-backed lock is released even if the supervisor is killed. The file
   // contains no runtime data and never opens the kernel's own SQLite database.
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(join(home, 'instance.lock.sqlite'))
   try {
     db.exec('BEGIN EXCLUSIVE')
+    if (!recover) await stat(join(home, 'restore.pending')).then(() => {
+      throw new Error('Interrupted restore. Run opencot-agent backup recover before starting.')
+    }, e => { if (e.code !== 'ENOENT') throw e })
     return () => db.close()
   } catch (e) {
     db.close()
@@ -33,7 +36,7 @@ export async function lockHome(home) {
   }
 }
 
-function validate(config) {
+export function validate(config) {
   const tg = config?.telegram
   if (tg && (!/^[a-f0-9]{32}$/.test(tg.id) || ![tg.botId, tg.ownerId, tg.since, tg.ttl].every(
     n => Number.isSafeInteger(n) && n > 0) || tg.ttl < 5 || tg.ttl > 300)) throw new Error('Invalid Telegram binding.')

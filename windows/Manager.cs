@@ -221,6 +221,10 @@ namespace OpenCoT {
                 File.Copy(Path.Combine(pkg, "package.json"), Path.Combine(root, "package.json"));
                 Directory.CreateDirectory(Path.Combine(root, "src"));
                 Directory.CreateDirectory(Path.Combine(root, "runtime"));
+                var updates = Directory.CreateDirectory(Path.Combine(root, "updates"));
+                var permissions = updates.GetAccessControl();
+                permissions.AddAccessRule(Access(sid, FileSystemRights.Modify));
+                updates.SetAccessControl(permissions);
                 foreach (string js in Directory.GetFiles(Path.Combine(pkg, "src"), "*.mjs"))
                     File.Copy(js, Path.Combine(root, "src", Path.GetFileName(js)));
                 foreach (string f in new [] { "opencot-host-core.exe", "platform.json" })
@@ -259,6 +263,8 @@ namespace OpenCoT {
         // Only remove deployed files in our protected, verified Program Files directory.
         static void RemoveSnapshot() {
             CheckDirectory(root);
+            string updates = Path.Combine(root, "updates");
+            if (Directory.Exists(updates)) RemoveCache(updates);
             foreach (var f in new [] { KeyFile, KeyFile + ".tmp", Metadata, "node.exe", "package.json", HostFile })
                 File.Delete(Path.Combine(root, f));
             foreach (string folder in new [] { "src", "runtime" }) {
@@ -270,6 +276,18 @@ namespace OpenCoT {
                 Directory.Delete(path);
             }
             Directory.Delete(root);
+        }
+
+        static void RemoveCache(string path) {
+            // Only descend within this deployment. A service-writable subtree
+            // must never redirect elevated uninstall to another directory.
+            CheckDirectory(path);
+            foreach (string folder in Directory.GetDirectories(path)) {
+                if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0) RemoveCache(folder);
+                else Directory.Delete(folder);
+            }
+            foreach (string file in Directory.GetFiles(path)) File.Delete(file);
+            Directory.Delete(path);
         }
     }
 }

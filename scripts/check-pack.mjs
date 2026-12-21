@@ -6,6 +6,8 @@ const metadata = JSON.parse(await readFile('runtime/platform.json', 'utf8').catc
 }))
 if (metadata.platform !== process.platform || metadata.arch !== process.arch) throw new Error('Rebuild on the target platform.')
 await access(binary, constants.X_OK)
+if (JSON.parse(await readFile('package.json', 'utf8')).opencotRuntime !== 1) throw new Error('Missing runtime marker.')
+for (const name of ['maintenance', 'backup', 'release', 'health', 'operations']) await access('src/' + name + '.mjs')
 if (metadata.platform === 'win32') {
   await access('runtime/opencot-service.exe', constants.X_OK)
   for (const file of ['Host.cs', 'Manager.cs']) await access('windows/' + file)

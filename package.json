@@ -1,6 +1,7 @@
 {
   "name": "opencot-agent",
-  "version": "0.4.0",
+  "version": "0.5.0",
+  "opencotRuntime": 1,
   "description": "A standalone local CLI and background agent powered by OpenCoT host-core",
   "license": "MIT",
   "type": "module",

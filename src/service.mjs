@@ -7,10 +7,13 @@ import { listen, status } from './ipc.mjs'
 import { openTelegram } from './telegram.mjs'
 import { openTasks } from './tasks.mjs'
 import { profileId } from './windows.mjs'
+import { monitor } from './health.mjs'
+import { idle } from './maintenance.mjs'
 
-export async function serve(home, report, transport, host) {
+export async function serve(home, report, transport, host, system) {
+  const ops = system?.ops
   let config = await load(home)
-  const unlock = await lockHome(home)
+  const unlock = ops ? () => {} : await lockHome(home)
   try { config = await load(home) }
   catch (e) { unlock(); throw e }
   if (host && host.credentials.profile !== profileId(config)) {
@@ -21,11 +24,13 @@ export async function serve(home, report, transport, host) {
   // User-scoped DPAPI credentials stay untouched. The virtual account
   // registers its own transient endpoint using the protected service copy.
   if (host && config.auth === 'stored') config = { ...config, auth: 'env', providerId: config.providerId + '-svc' }
-  const key = host ? host.credentials.key : config.auth === 'env' ? process.env.OPENCOT_AGENT_API_KEY?.trim() : undefined
-  const token = host ? host.credentials.token : process.env.OPENCOT_AGENT_TELEGRAM_TOKEN?.trim()
+  const source = host?.credentials ?? system?.secrets
+  const key = config.auth === 'env' ? source?.key ?? process.env.OPENCOT_AGENT_API_KEY?.trim() : undefined
+  const token = source?.token ?? process.env.OPENCOT_AGENT_TELEGRAM_TOKEN?.trim()
   delete process.env.OPENCOT_AGENT_TELEGRAM_TOKEN
   delete process.env.OPENCOT_AGENT_API_KEY
   let core, timer, watchdog, closeIpc, telegram, tasks, shuttingDown = false
+  let health, accepting = false, mutations = 0
   let state = 'starting', lastError, restarts = 0, failures = 0, since
   const busy = new Set()
   const snapshot = () => ({
@@ -43,6 +48,7 @@ export async function serve(home, report, transport, host) {
     since = undefined
     core = undefined
     state = 'recovering'
+    health?.tick()
     host?.event('kernel-recovering')
     lastError = reason
     timer = setTimeout(async () => {
@@ -61,6 +67,7 @@ export async function serve(home, report, transport, host) {
       if (restarts) host?.event('kernel-ready')
       lastError = undefined
       since = new Date().toISOString()
+      health?.tick()
     } catch (e) {
       await child.close()
       throw e
@@ -79,6 +86,8 @@ export async function serve(home, report, transport, host) {
     process.off('SIGTERM', shutdown)
     process.off('SIGINT', shutdown)
     try {
+      await health?.close()
+      await ops?.close()
       await telegram?.close()
       telegram = undefined
       await tasks?.close()
@@ -92,7 +101,13 @@ export async function serve(home, report, transport, host) {
   }
 
   const handle = async ({ method, session, prompt, id, action, text, options }) => {
+    if (!accepting) throw new Error('Service is starting.')
     if (method === 'status') return snapshot()
+    if (method === 'health') return health.sample()
+    if (method === 'update' || method === 'backup') {
+      if (!ops || state !== 'ready') throw new Error('Maintenance unavailable.')
+      return ops.command(method, action)
+    }
     if (method === 'stop') {
       if (host) throw new Error('Use opencot-agent service stop for a Windows service.')
       if (busy.size) throw new Error('A turn is running. Wait for it to finish before stopping.')
@@ -101,11 +116,15 @@ export async function serve(home, report, transport, host) {
       return { state }
     }
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
+    if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
-    if (method === 'task') return tasks.command(action, text, options)
-    if (method === 'memory') {
-      if (options.telegram && !config.telegram) throw new Error('No Telegram binding.')
-      return tasks.memory.command(core, action, text, options.tz, Boolean(options.telegram))
+    if (method === 'task' || method === 'memory') {
+      mutations++
+      try {
+        if (method === 'task') return await tasks.command(action, text, options)
+        if (options.telegram && !config.telegram) throw new Error('No Telegram binding.')
+        return await tasks.memory.command(core, action, text, options.tz, Boolean(options.telegram))
+      } finally { mutations-- }
     }
     if (method === 'doctor') {
       const ping = await core.call('transport.ping', {}, 5000)
@@ -123,7 +142,8 @@ export async function serve(home, report, transport, host) {
   }
   try {
     await launch()
-    const current = () => state === 'ready' && closeIpc ? core : null
+    const live = () => state === 'ready' && accepting ? core : null
+    const current = () => ops?.copying ? null : live()
     tasks = await openTasks(home, config, current, () => telegram)
     if (config.telegram) {
       // Fail before contacting Telegram if an older P0 runtime is installed.
@@ -133,12 +153,19 @@ export async function serve(home, report, transport, host) {
     }
     closeIpc = await listen(home, handle, host?.listening)
     if (host?.signal.aborted) return
+    await report(snapshot())
+    if (host?.signal.aborted) return
+    accepting = true
+    health = monitor(home, snapshot, live, () => ops?.failures ?? {})
+    ops?.begin(() => !mutations && idle(snapshot()), () => {
+      state = 'updating'
+      setTimeout(shutdown, 150)
+    }, () => tasks.drain())
     host?.signal.addEventListener('abort', shutdown, { once: true })
-    watchdog = monitorKernel(current, host?.event)
+    watchdog = monitorKernel(live, host?.event)
     tasks.start()
     process.once('SIGTERM', shutdown)
     process.once('SIGINT', shutdown)
-    report(snapshot())
     await stopped
   } finally {
     await shutdown()

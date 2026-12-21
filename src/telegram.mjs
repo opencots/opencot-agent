@@ -40,6 +40,7 @@ export async function openTelegram(home, binding, token, current, transport, tas
       let identity
       if (typeof message?.text === 'string') {
         identity = await core.call('telegram.inspect', { botId: binding.botId, message })
+        if (current() !== core || signal.aborted) return
       }
       // Include rejected updates in the offset, never store their contents.
       // Retain only the fields needed for re-authorization, not names/profile data.
@@ -54,7 +55,7 @@ export async function openTelegram(home, binding, token, current, transport, tas
   }
 
   async function send() {
-    if (!verified) return
+    if (!verified || !current()) return
     const row = box.take(dispatch => tasks?.pushPolicy(dispatch) ?? 'cancel')
     if (!row) return
     try {

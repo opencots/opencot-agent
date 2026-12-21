@@ -6,7 +6,9 @@ import { access, constants } from 'node:fs/promises'
 import { binary, configureTelegram, directory, initialize, load, version } from './profile.mjs'
 import { Core } from './core.mjs'
 import { request, status } from './ipc.mjs'
-import { serve, start, waitForStop } from './service.mjs'
+import { start, waitForStop } from './service.mjs'
+import { supervise } from './maintenance.mjs'
+import { operations } from './operations.mjs'
 import { manage, registration } from './windows.mjs'
 
 const help = 'opencot-agent ' + version + '\n' + [
@@ -15,6 +17,11 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  start [--foreground]      Start the background service',
   '  status                    Show live instance state',
   '  doctor [--probe]          Test kernel connectivity. --probe calls the model',
+  '  health [history|watch]    Health, recent samples or continuous monitoring',
+  '  update check|status|enable|disable|apply|rollback',
+  '  backup create|list|verify ID [--dir DIR]',
+  '  backup restore ID --confirm [--dir DIR] | backup recover --confirm',
+  '  backup enable|disable|status   Automatic daily snapshots, keep seven',
   '  chat [--session NAME] [TEXT]   Interactive, one-shot or stdin',
   '  stop                      Stop this instance gracefully',
   '  service install|uninstall|status|logs     Windows x64, per profile',
@@ -42,8 +49,8 @@ const help = 'opencot-agent ' + version + '\n' + [
 ].join('\n')
 
 const taskFlags = ['name', 'cron', 'at', 'every', 'tz', 'missed', 'notify', 'quiet', 'limit', 'watch', 'message']
-const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', ...taskFlags]
-const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram']
+const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir', ...taskFlags]
+const switches = ['help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm']
 const options = Object.fromEntries([...strings, ...switches].map(k => [k, {
   type: strings.includes(k) ? 'string' : 'boolean',
 }]))
@@ -52,6 +59,7 @@ const allowed = {
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session'],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
+  health: [], update: [], backup: ['confirm', 'dir'],
 }
 
 async function input(limit) {
@@ -70,13 +78,14 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['chat', 'telegram', 'task', 'memory', 'service'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
   }
 
   const home = directory(flags.home)
+  if (['health', 'update', 'backup'].includes(cmd)) return operations(home, cmd, args, flags)
   const print = data => console.log(flags.json ? JSON.stringify(data) :
     (data.reply ?? Object.entries(data).filter(([, v]) => v != null)
       .map(([k, v]) => k + '  ' + (typeof v === 'object' ? JSON.stringify(v) : v)).join('\n')))
@@ -137,7 +146,7 @@ async function main() {
       if (flags.foreground) throw new Error('Uninstall the Windows service before starting in foreground mode.')
       return print((await manage(home, 'start')).agent)
     }
-    if (flags.foreground) return serve(home, print)
+    if (flags.foreground) return supervise(home, print)
     return print(await start(home))
   }
   const running = await status(home)

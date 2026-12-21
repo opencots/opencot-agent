@@ -3,11 +3,14 @@
 // terminal. The usual npm test suite must never register a system service.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { access, readFile } from 'node:fs/promises'
+import { access, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { sandbox } from './fixture.mjs'
 import { deploymentName } from '../src/windows.mjs'
+import { candidate, fixture } from './release-fixture.mjs'
+import { artifactPath } from '../src/release.mjs'
+import { version } from '../src/profile.mjs'
 
 test('Windows service lifecycle, credentials, session 0 recovery and cleanup', {
   skip: process.platform !== 'win32' || process.env.OPENCOT_TEST_SCM !== '1',
@@ -115,4 +118,42 @@ test('manual stop during SCM backoff prevents the pending retry from launching a
   } finally {
     await service('uninstall')
   }
+})
+
+test('service mode keeps the account and credentials across runtime rollback and manual restore', {
+  skip: process.platform !== 'win32' || process.env.OPENCOT_TEST_SCM !== '1',
+}, async t => {
+  const { home, run, init, calls } = await sandbox(t)
+  await run([...init, '--auth', 'env'])
+  const service = (action, opts) => run(['service', action], opts)
+  const initial = await service('status')
+  assert.equal(initial.installed, false)
+  assert.equal(initial.name, deploymentName(home))
+  const key = 'service-upgrade-fixture'
+  try {
+    const registration = await service('install', { key })
+    assert.equal(registration.name, initial.name)
+    await run(['memory', 'add', 'stored before'])
+    const copy = await run(['backup', 'create'])
+    await run(['memory', 'add', 'stored later'])
+    await service('stop')
+    await run(['backup', 'restore', copy.id, '--confirm'])
+    const cache = join(process.env.ProgramFiles, initial.name, 'updates')
+    const simulated = await fixture(false)
+    const info = await simulated.latest()
+    const active = { version: candidate, digest: info.bundle.digest }
+    await writeFile(artifactPath(cache, active), await simulated.fetchRelease(info), { flag: 'wx' })
+    await writeFile(join(cache, 'state.json'), JSON.stringify({ active, previous: { version }, auto: false }), { flag: 'wx' })
+    const upgraded = await service('start')
+    assert.equal(upgraded.agent.version, candidate)
+    const result = await run(['update', 'rollback'])
+    assert.equal(result.current, version)
+    assert.equal((await run(['status'])).service.hostPid, upgraded.agent.service.hostPid)
+    const notes = JSON.stringify(await run(['memory', 'list']))
+    assert.match(notes, /stored before/)
+    assert.doesNotMatch(notes, /stored later/)
+    assert.equal((await run(['health'])).status, 'healthy')
+    await run(['doctor', '--probe'])
+    assert.equal(calls.at(-1).auth, 'Bearer ' + key)
+  } finally { await service('uninstall') }
 })

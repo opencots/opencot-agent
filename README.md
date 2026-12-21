@@ -2,20 +2,20 @@
 
 用命令行启动一个个人智能体。它在后台运行 OpenCoT Rust 内核，支持本地多会话与 Telegram 主人私聊。你可以定时检查工作区、在手机上跟踪任务、审批新建文件，让智能体只在结果变化时主动通知你。Windows x64 可选安装系统服务，开机自动启动，注销后继续运行。无需 Electron 或 OpenCoT 桌面端。
 
-[下载 v0.4.0](https://github.com/opencots/opencot-agent/releases/tag/v0.4.0) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
+[下载 v0.5.0](https://github.com/opencots/opencot-agent/releases/tag/v0.5.0) · [自动升级](#自动升级) · [备份与恢复](#备份与恢复) · [健康监控](#健康监控) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
 
 ## Windows x64 快速开始
 
 安装 **64 位 Node.js 22.16 或更高版本**，确认 `node -v` 和 `npm -v` 可用。在 PowerShell 中执行以下命令。安装包包含已编译的 Rust 内核，无需安装 Rust。
 
 ```powershell
-npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.4.0/opencot-agent-0.4.0-win32-x64.tgz
+npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.5.0/opencot-agent-0.5.0-win32-x64.tgz
 opencot-agent --version
 ```
 
-如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.4.0-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.4.0-win32-x64.tgz`。
+如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.5.0-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.5.0-win32-x64.tgz`。
 
-从 v0.1.0、v0.2.0 或 v0.3.0 升级时，先运行 `opencot-agent stop`，再执行上面的安装命令。已有配置和会话继续保留，无需重新初始化。首次绑定机器人请参阅下文。
+**升级到 v0.5.0** 时，普通实例先运行 `opencot-agent stop`。若 v0.4.0 已注册 Windows 服务，请在原用户的管理员终端先运行 `opencot-agent service uninstall`，再执行上面的 npm 安装命令，最后[重新安装服务](#安装和检查)。这会重建服务运行副本和凭据，原有配置、会话、任务和记忆保留，无需重新初始化。使用自定义数据目录时每一步都指定相同的 `--home`。
 
 ### 首次对话
 
@@ -94,9 +94,83 @@ try {
 - 内核退出会由后台进程重启，连续失败时等待时间从 0.5 秒增加到最多 30 秒。每 10 秒检查内核，连续三次探测失败时重启内核。工作进程退出或 60 秒无心跳会触发宿主退出。Windows 在宿主异常退出后依次等待 5、15、60 秒重试，之后每次等待 60 秒，连续一小时无故障后重置计数。已开始的对话不会自动重放。
 - 手动停止时，服务会在 65 秒内忽略已排队的恢复启动。用 `service start` 可立即恢复，重启系统也会解除此保护。需要长期停用时执行 `service disable` 和 `service stop`。
 - 如果状态显示 `stopped` 或 `recovering`，查看 `service logs` 和 Windows 事件查看器的“系统”日志。安装后启动失败可能仍保留注册，修复后用 `service start`。出现 `profile-changed` 时，先停止服务，按上例准备新凭据，把 `service install` 换成 `service refresh`，然后 `service start`。更换模型、工作区、Telegram 绑定或密钥时也用此流程。
-- 升级应用、Node.js 或替换内核前，运行 `service uninstall`。完成升级后重新 `service install`，使受保护目录中的副本同步更新。卸载 npm 包前也先卸载服务。
+- 手动更新 CLI、服务宿主、Node.js 或自编译内核前，先运行 `service uninstall`，更新后重新 `service install`。卸载服务会清除该服务的升级缓存和自动升级设置。日常更新运行版直接使用 `update` 命令。
 
 可用 `Get-Process -Id (opencot-agent status --json | ConvertFrom-Json).pid | Select-Object Id, SessionId` 验证后台进程位于 Session 0。实机验收时，可先创建一个定时提醒，再在方便时注销并检查绑定手机是否收到消息。重启后可用同样方式检查首次登录前的投递，并在登录后查看任务历史。电脑关机或睡眠期间不会执行任务。
+
+## 自动升级
+
+Windows x64 从 v0.5.0 起可以按实例更新后台智能体和 Rust 内核。自动升级默认关闭。在运行中的普通实例或 Windows 服务上执行以下命令。
+
+```powershell
+opencot-agent update check
+opencot-agent update enable
+opencot-agent update status
+```
+
+| 命令 | 用途 |
+| --- | --- |
+| `update check` | 只查询官方仓库的最新稳定版 |
+| `update enable` / `update disable` | 打开或关闭自动检查与安装 |
+| `update apply` | 立即检查并安装更新，繁忙时请稍后重试 |
+| `update status` | 查看启动器、运行版、上次检查、失败原因和升级记录 |
+| `update rollback` | 回退到保留的上一运行版，保留当前数据并关闭自动升级 |
+
+开启后在空闲时检查，此后约每 24 小时一次。网络或校验失败约一小时后再试。只接受 [opencots/opencot-agent 正式 Release](https://github.com/opencots/opencot-agent/releases)。从 GitHub HTTPS 接口获取附件摘要，核对 `SHA256SUMS` 和安装包，再提取运行文件。验证信任官方 GitHub 仓库，未使用独立发布签名。
+
+有对话、任务、待审批操作或收发积压时暂缓切换。旧内核关闭后先做备份，新版通过本地启动检查才接受请求。启动失败会自动恢复切换前的版本与数据，阻止反复安装同一个失败版本。若进程在试启动时中断，下次启动会先恢复。
+
+`--version` 显示已安装的 CLI 版本，`update status` 的 `current` 显示实际运行版。自动升级保留全局 CLI、Windows 服务宿主和 Node.js。若新版本需要更高版本的启动器，请手动更新安装包。普通后台缓存位于 `%LOCALAPPDATA%\OpenCoTAgent` 下，Windows 服务使用自己的受保护安装目录。两种模式分别保存升级设置与运行包。
+
+## 备份与恢复
+
+```powershell
+opencot-agent backup create
+opencot-agent backup list
+opencot-agent backup enable
+opencot-agent backup status
+```
+
+`backup create` 可停机执行，也可在空闲时在线执行，写入会短暂停顿。`backup enable` 开启每日备份，首次空闲检查即执行，此后每隔约 24 小时一次。`backup disable` 停用。每日快照保留最近 7 份。手动和升级快照不自动删除，请留意磁盘空间。即使未开启每日备份，每次版本切换前仍会备份。
+
+快照默认保存在数据目录的 `backups/编号`。清单记录配置、内核与会话数据库、长期记忆、任务和 Telegram 队列中实际存在的文件及 SHA-256。SQLite 快照包含已提交的 WAL 数据。工作区项目文件、Windows 服务凭据、环境变量、运行包、健康记录和维护开关不随快照恢复。备份可能含有聊天记录和用户加密凭据，请存放在私有位置，另存一份到其他磁盘，且只恢复可信来源的备份。
+
+停机后可给 `backup create`、`list`、`verify` 和 `restore` 指定相同的 `--dir D:\agent-backups`。备份目录应在模型工作区之外。恢复限定在原数据目录路径，用户加密的密钥仍需原 Windows 用户。以下示例使用默认备份目录。
+
+```powershell
+opencot-agent backup list
+$id = Read-Host "Backup ID"
+opencot-agent backup verify $id
+if ($LASTEXITCODE -ne 0) { throw "Backup verification failed" }
+opencot-agent stop
+opencot-agent backup restore $id --confirm
+if ($LASTEXITCODE -ne 0) { throw "Restore failed" }
+opencot-agent start
+opencot-agent health
+opencot-agent task list
+```
+
+- 恢复要求独占数据目录，验证文件和数据库后才替换。原文件保存在 `before-编号`。替换中断后启动会被阻止，确认实例已停后运行 `opencot-agent backup recover --confirm` 撤销未完成的替换。
+- 手动恢复会暂停活动任务、标记中断的执行、取消旧的未投递消息和待审批操作。用 `task resume ID` 逐项恢复。备份中的 Telegram 主人若已解绑或更换，恢复会被拒绝。恢复已绑定的实例会更新收件起始时间，避免重放历史请求。
+- 恢复后按原认证方式准备密钥。若 Windows 服务绑定了 Telegram 或模型配置发生变化，启动前按[服务凭据说明](#安装和检查)准备环境变量，再运行 `opencot-agent service refresh`。
+
+## 健康监控
+
+```powershell
+opencot-agent health --json
+opencot-agent health history
+opencot-agent health watch
+```
+
+运行期间约每 30 秒采样，数据目录的 `health.json` 保留最近 288 条记录。`watch` 持续输出，按 Ctrl+C 退出。输出包含内核心跳耗时、重启次数、后台进程内存、磁盘余量、活跃任务、Telegram 积压和异常原因，不记录消息正文或 Token。检查只访问本机，不调用付费模型。
+
+| `health` 返回状态 | 退出码 | 处理建议 |
+| --- | --- | --- |
+| `healthy` | 0 | 本地检查通过。需要验证模型时用 `doctor --probe` |
+| `degraded` | 1 | 根据 `reasons` 检查磁盘、调度、记忆维护、消息投递、备份和更新状态 |
+| `down` | 2 | 实例未运行、正在恢复或内核无响应。检查 `status` 和 `service logs` |
+
+心跳超过 2 秒、数据盘余量低于 256 MiB、任务逾期超过 2 分钟或存在需要人工核对的消息，都会触发降级提示。可从外部终端运行 `health watch` 持续发现停机状态。
 
 ## Telegram 私聊与主人绑定
 
@@ -244,7 +318,7 @@ opencot-agent stop
 
 默认工作区为数据目录下的 `workspace`。用 `--workspace` 指定可供模型阅读的文件夹，请只放愿意提交给当前模型服务的数据。工作区不能等于或包含数据目录。`init --force` 会替换设置并保留历史记录。如果不同项目或模型服务之间需要隔离历史，请分别使用不同的 `--home`。
 
-### P3 范围
+### P4 范围
 
 - 本地 CLI 通过 Windows 命名管道或 Unix 套接字连接后台进程。后台进程通过标准输入输出调用内核，不开放网络控制端口。
 - 本地对话只提供只读文件工具。Telegram 私聊额外允许经主人逐次审批的新建文件。需要交互补充输入的轮次会取消。请在受信任的本机账户下运行，工具过滤不能替代操作系统隔离。
@@ -261,7 +335,7 @@ cd opencot-agent
 npm run build
 npm test
 npm pack
-npm install -g ./opencot-agent-0.4.0.tgz
+npm install -g ./opencot-agent-0.5.0.tgz
 ```
 
 测试使用临时数据目录、独立内核、本地模拟模型服务和模拟 Telegram Bot API，无需真实密钥。`npm test` 不注册 Windows 服务。另可在管理员 PowerShell 中显式运行以下集成测试。它会在独立目录中创建、启动、故意终止并卸载临时测试服务，不会重启计算机或注销账户。

@@ -51,6 +51,7 @@ export async function openTasks(home, config, current, channel) {
     tasks.db.close()
   }
   tasks.start = step
+  tasks.drain = () => running
   return tasks
 }
 
