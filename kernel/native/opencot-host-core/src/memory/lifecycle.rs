@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-21 by OpenCoT Agent contributors for reversible maintenance.
 
 //! The lifespan layer: archiving, consolidation, retention, and thread anchors.
 //!
@@ -265,6 +266,13 @@ impl<'a> MemoryLifecycle<'a> {
                     "expired by retention policy",
                 );
             }
+        }
+
+        // Standalone maintenance is reversible. Archive exact duplicates and
+        // expired items, but leave fuzzy matches and permanent purges alone.
+        if trigger == "agent-daily" || trigger == "agent-manual" {
+            self.record_run(trigger, &report, started)?;
+            return Ok(report);
         }
 
         for pair in &preview.auto_merge {

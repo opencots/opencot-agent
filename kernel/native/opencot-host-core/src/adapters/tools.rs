@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
 // Modified 2026-12-21 by OpenCoT Agent contributors to gate Telegram tools.
+// Modified 2026-12-21 by OpenCoT Agent contributors for read-only scheduled turns.
 
 use async_trait::async_trait;
 use opencot_agent_core::{
@@ -960,6 +961,19 @@ impl ToolPort for BrokerToolPort {
          *             malformed input past validation
          */
         let mut arguments = arguments;
+        if host_run_id.as_deref().is_some_and(|id| id.starts_with("scheduled-"))
+            && (definition.plugin_id.is_some()
+                || definition.external
+                || !matches!(
+                    definition.name.as_str(),
+                    "read" | "read_file" | "list_dir" | "grep_search" | "file_search"
+                ))
+        {
+            return Ok(denied_tool_result(
+                invocation_id,
+                "Scheduled jobs can only read the workspace".to_owned(),
+            ));
+        }
         let remote = host_run_id
             .as_deref()
             .is_some_and(|id| id.starts_with("telegram-"));

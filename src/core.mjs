@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
 import { binary } from './profile.mjs'
+import { recall } from './memory.mjs'
 
 const workspaceId = 'agent'
 const timeout = 20_000
@@ -156,7 +157,8 @@ export async function chat(core, session, prompt, timeoutMs = 300_000) {
   const sessionId = 'agent-' + session
   const { model, providerId } = core.config
   await prepareSession(core, sessionId)
-  const start = await core.call('run.start', { sessionId, model, prompt, metadata: { workspaceId, providerId } })
+  const injectedContext = session.startsWith('probe-') ? undefined : await recall(core, prompt)
+  const start = await core.call('run.start', { sessionId, model, prompt, metadata: { workspaceId, providerId, injectedContext } })
   const runId = start.id || start.runId
   if (!runId) throw new Error('Kernel did not return a run ID.')
   const deadline = Date.now() + timeoutMs

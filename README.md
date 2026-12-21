@@ -1,21 +1,21 @@
 # opencot-agent
 
-用命令行启动一个个人智能体。它在后台运行 OpenCoT Rust 内核，支持本地多会话与 Telegram 主人私聊。你可以远程查看工作区、审批新建文件，断线后继续收取已完成的回答。关掉聊天终端后，服务仍可接收下一次请求。整个过程无需 Electron 或 OpenCoT 桌面端。
+用命令行启动一个个人智能体。它在后台运行 OpenCoT Rust 内核，支持本地多会话与 Telegram 主人私聊。你可以定时检查工作区、在手机上跟踪任务、审批新建文件，让智能体只在结果变化时主动通知你。关掉聊天终端后，服务仍可接收下一次请求。整个过程无需 Electron 或 OpenCoT 桌面端。
 
-[下载 v0.2.0](https://github.com/opencots/opencot-agent/releases/tag/v0.2.0) · [Telegram 接入](#telegram-私聊与主人绑定) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
+[下载 v0.3.0](https://github.com/opencots/opencot-agent/releases/tag/v0.3.0) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
 
 ## Windows x64 快速开始
 
 安装 **64 位 Node.js 22.16 或更高版本**，确认 `node -v` 和 `npm -v` 可用。在 PowerShell 中执行以下命令。安装包包含已编译的 Rust 内核，无需安装 Rust。
 
 ```powershell
-npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.2.0/opencot-agent-0.2.0-win32-x64.tgz
+npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.3.0/opencot-agent-0.3.0-win32-x64.tgz
 opencot-agent --version
 ```
 
-如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.2.0-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.2.0-win32-x64.tgz`。
+如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.3.0-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.3.0-win32-x64.tgz`。
 
-从 v0.1.0 升级时，先运行 `opencot-agent stop`，再执行上面的安装命令。已有配置和会话继续保留，无需重新初始化。首次绑定机器人请参阅下文。
+从 v0.1.0 或 v0.2.0 升级时，先运行 `opencot-agent stop`，再执行上面的安装命令。已有配置和会话继续保留，无需重新初始化。首次绑定机器人请参阅下文。
 
 ### 首次对话
 
@@ -84,6 +84,86 @@ opencot-agent telegram queue
 - `opencot-agent telegram queue` 中 `incoming` 是未完成收件数，`waiting` 是待审批数，`outgoing` 是正在投递或等待重试的分段数。无法建立连接和限流会自动退避。平台拒绝投递时标记 `failed`，回执丢失时标记 `uncertain`。先核对聊天记录，在本机运行 `opencot-agent telegram retry 12`，把 `12` 换成 `review` 中的投递 ID。手动重发可能产生重复消息，不会重新调用模型。
 - 解绑时先执行 `opencot-agent stop`，再执行 `opencot-agent telegram unbind`。换绑会启用全新的渠道会话和队列，旧记录保留在本地，旧回复和审批不会转交给新绑定。更换使用者请另选空的 `--home` 和工作区。
 
+## 定时任务与主动推送
+
+启动服务后即可创建任务。以下示例使用 PowerShell，带 `--notify` 的示例需要先绑定 Telegram。只想在本地查看结果时，去掉 `--notify` 及其值。
+
+```powershell
+# 每天北京时间 09:00 检查项目，结果变化时通知当前主人
+opencot-agent task add --name 每日检查 --cron "0 9 * * *" --tz Asia/Shanghai --notify changes --missed once "检查工作区的测试报告，按文件名列出失败项。没有失败就只回复全部通过。"
+
+# 每 15 分钟检查一次文件，只有文件发生变化才调用模型
+opencot-agent task add --watch reports/status.txt --every 15m --notify changes --quiet 22:00-07:00 --limit 5 "读取 reports/status.txt，列出当前失败的测试。"
+
+# 固定提醒，无需调用模型。把日期替换成未来时间
+opencot-agent task add --at 2030-01-02T09:00:00+08:00 --message "确认上线清单" --notify always
+
+# 立即提交一次后台任务，保存编号并查看进度
+$job = opencot-agent task add --json "列出项目入口文件" | ConvertFrom-Json
+opencot-agent task show $job.id
+opencot-agent task history $job.id
+```
+
+| 选项 | 行为 |
+| --- | --- |
+| `--cron "0 9 * * *" --tz Asia/Shanghai` | 依次为分钟、小时、日期、月份、星期。每栏支持 `*`、数字、`*/N` 和逗号列表。时区默认取创建时系统时区。夏令时跳过不存在的分钟，重复分钟只执行第一次 |
+| `--every 30m` | 按固定间隔执行，支持 `s m h d`，范围 5 秒至 366 天。一天按 24 小时计算 |
+| `--at ISO时间` | 只执行一次，要求未来时间且包含 `Z` 或时区偏移。三个时间选项只能选一个，全部省略表示立即执行一次 |
+| `--missed once` 或 `skip` | 默认把离线期间错过的多轮合为一次。`skip` 记录跳过并前进到下一轮。迟到不足一分钟仍正常执行，短间隔以一个间隔为界 |
+| `--watch 相对文件路径` | 检查工作区内不超过 8 MiB 的普通文件，首次建立基线，后续按内容指纹去重。未变化时不调用模型。省略提示词时仅报告文件状态、大小和摘要 |
+| `--message 文本` | 固定提醒，不调用模型，不能同时提供提示词或 `--watch` |
+| `--notify off / always / changes` | CLI 默认为 `off`。`always` 推送每次有效结果，`changes` 只推送首次结果和之后变化的结果。按状态及去除首尾空白后的完整回答比较，模型改写措辞也可能触发通知 |
+| `--quiet 22:00-07:00 --limit 5` | 依据任务时区延迟通知。每天每任务默认最多入队 20 条通知，可设 1–1000。静默或达到额度时，尚未入队的通知只保留最新一条。普通聊天和审批不受此限制 |
+
+### 跟踪任务
+
+`opencot-agent task list` 列出任务，复制返回的 `id`，在以下命令中替换 `ID`。
+
+| 命令 | 作用 |
+| --- | --- |
+| `opencot-agent task show ID` | 查看计划、工作区、下次本地时间、最近一次执行结果和投递状态 |
+| `opencot-agent task history ID` | 查看最近 30 次触发。`dispatch` 是投递跟踪编号，`runId` 对应模型运行，时间戳为 Unix 毫秒 |
+| `opencot-agent task run ID` | 立即追加一次执行，不改变原定的下次触发时间 |
+| `opencot-agent task pause ID` / `resume ID` | 暂停周期任务并暂缓通知，恢复后从当前时间重新排期 |
+| `opencot-agent task cancel ID` | 停止后续触发，请求取消进行中的运行，撤销尚未发送的通知。保留历史，已投递内容无法撤回 |
+
+服务独立于聊天客户端运行。计划、执行记录和通知进度保存在数据目录的 `tasks.sqlite`。调度器会等待模型配置恢复，按任务编号和计划时间去重。同一任务不会并发，最多同时运行三个后台任务。每次模型任务使用独立会话，工具只允许读取和搜索工作区。需要审批、额外输入或运行超过五分钟时结束该轮。重启后，已中断的运行会标明中断，未开始的排队任务继续处理。
+
+推送只会发到建任务时绑定的私聊。换绑、工作区或模型配置发生变化时，不匹配的任务会显示 `blocked`，请核对后在新配置下重建。`last.state` 表示执行结果，`last.delivery` 单独表示通知进度。`unchanged` 表示没有变化，`pending` 表示等待通知窗口，`sent` 表示平台已确认。`uncertain` 或 `failed` 可用 `telegram queue` 核对。补发只使用已保存的结果。
+
+### 从手机管理
+
+在绑定的 Telegram 私聊直接发送下列指令。私聊只能管理本次绑定中由私聊创建的任务，不能查看本地私有任务。
+
+```text
+/daily 09:00 Asia/Shanghai 检查测试报告，按固定格式列出失败项
+/remind 2030-01-02T09:00:00+08:00 确认上线清单
+/track 查看 README 并总结本周要核对的事项
+/tasks
+/task 任务编号
+```
+
+`/daily` 在结果变化时通知。`/track` 立即启动一次后台任务。`/remind` 创建固定提醒。`/pause`、`/resume`、`/run`、`/cancel` 后接任务编号即可操作。`/help` 显示用法。
+
+## 长期记忆
+
+显式保存值得跨会话使用的事实。普通聊天不会自动写成长期记忆。每次聊天和模型任务会检索相关笔记，最多将 5 条、合计 4000 个字符的参考内容送给所配置的模型。记忆不能授予权限。本地工作区与 Telegram 绑定使用不同的记忆空间，换绑后旧私聊记忆不会转交。
+
+```powershell
+opencot-agent memory add "周报以星期一为一周的开始"
+opencot-agent memory search "周报"
+opencot-agent memory list
+opencot-agent memory schedule 03:00 --tz Asia/Shanghai
+opencot-agent memory preview
+opencot-agent memory maintain
+opencot-agent memory history
+```
+
+- 在私聊中用 `/remember 内容` 保存、`/recall 关键词` 查询。在本机给 `memory` 命令加 `--telegram` 可以管理当前绑定的私聊记忆。
+- 每个记忆空间默认按首次创建时的系统时区每天 03:00 维护。离线错过时补做一次。`preview` 预览，`maintain` 立即维护，`history` 查看本地时间、最近报告和错误。
+- 维护由 Rust 内核执行，不调用聊天模型。归档规范化后完全重复的条目，以及符合内核 30 天过期条件的非手动条目。手动笔记不会单纯因时间久而过期。近似内容不自动合并，归档不自动清空。
+- `memory archives` 查看归档，`memory restore 归档编号` 恢复。`memory forget 记忆编号` 将指定条目移出有效记忆，已保存的聊天记录和任务结果仍保留。请勿存入密钥，注意保护数据目录及备份。
+
 ## 日常使用
 
 | 命令 | 用途 |
@@ -111,11 +191,11 @@ opencot-agent stop
 
 默认工作区为数据目录下的 `workspace`。用 `--workspace` 指定可供模型阅读的文件夹，请只放愿意提交给当前模型服务的数据。工作区不能等于或包含数据目录。`init --force` 会替换设置并保留历史记录。如果不同项目或模型服务之间需要隔离历史，请分别使用不同的 `--home`。
 
-### P1 范围
+### P2 范围
 
 - 本地 CLI 通过 Windows 命名管道或 Unix 套接字连接后台进程。后台进程通过标准输入输出调用内核，不开放网络控制端口。
 - 本地对话只提供只读文件工具。Telegram 私聊额外允许经主人逐次审批的新建文件。需要交互补充输入的轮次会取消。请在受信任的本机账户下运行，工具过滤不能替代操作系统隔离。
-- 本版本提供用户会话内的后台运行。注销后常驻、开机启动、其他聊天平台和定时推送留待后续版本。
+- 本版本提供用户会话内的后台运行。注销后常驻、开机启动和其他聊天平台留待后续版本。
 - 预编译包和端到端测试覆盖 Windows x64。其他平台需自行构建，尚未验证。部分 Node.js 版本会对内置 SQLite 打印实验性功能提示。
 
 ## 从源码构建
@@ -128,7 +208,7 @@ cd opencot-agent
 npm run build
 npm test
 npm pack
-npm install -g ./opencot-agent-0.2.0.tgz
+npm install -g ./opencot-agent-0.3.0.tgz
 ```
 
 测试使用临时数据目录、独立内核、本地模拟模型服务和模拟 Telegram Bot API，无需真实密钥。卸载前运行 `opencot-agent stop`，然后执行 `npm uninstall -g opencot-agent`。卸载程序会保留数据目录。

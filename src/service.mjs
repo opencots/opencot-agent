@@ -5,6 +5,7 @@ import { Core, chat } from './core.mjs'
 import { lockHome, load, version } from './profile.mjs'
 import { listen, status } from './ipc.mjs'
 import { openTelegram } from './telegram.mjs'
+import { openTasks } from './tasks.mjs'
 
 export async function serve(home, report, transport) {
   let config = await load(home)
@@ -15,7 +16,7 @@ export async function serve(home, report, transport) {
   const token = process.env.OPENCOT_AGENT_TELEGRAM_TOKEN?.trim()
   delete process.env.OPENCOT_AGENT_TELEGRAM_TOKEN
   delete process.env.OPENCOT_AGENT_API_KEY
-  let core, timer, closeIpc, telegram, shuttingDown = false
+  let core, timer, closeIpc, telegram, tasks, shuttingDown = false
   let state = 'starting', lastError, restarts = 0, failures = 0, since
   const busy = new Set()
   const snapshot = () => ({
@@ -23,6 +24,7 @@ export async function serve(home, report, transport) {
     restarts, since, lastError, active: busy.size,
     workspace: config.workspace, model: config.model, auth: config.auth,
     telegram: telegram?.snapshot(),
+    scheduler: tasks?.snapshot(),
   })
 
   function crashed(instance, reason) {
@@ -65,6 +67,8 @@ export async function serve(home, report, transport) {
     try {
       await telegram?.close()
       telegram = undefined
+      await tasks?.close()
+      tasks = undefined
       await core?.close()
       await closeIpc?.()
     } finally {
@@ -73,7 +77,7 @@ export async function serve(home, report, transport) {
     }
   }
 
-  const handle = async ({ method, session, prompt, id }) => {
+  const handle = async ({ method, session, prompt, id, action, text, options }) => {
     if (method === 'status') return snapshot()
     if (method === 'stop') {
       if (busy.size) throw new Error('A turn is running. Wait for it to finish before stopping.')
@@ -83,6 +87,11 @@ export async function serve(home, report, transport) {
     }
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
+    if (method === 'task') return tasks.command(action, text, options)
+    if (method === 'memory') {
+      if (options.telegram && !config.telegram) throw new Error('No Telegram binding.')
+      return tasks.memory.command(core, action, text, options.tz, Boolean(options.telegram))
+    }
     if (method === 'doctor') {
       const ping = await core.call('transport.ping', {}, 5000)
       return { ...snapshot(), protocol: ping.protocolVersion, provider: 'registered' }
@@ -99,13 +108,16 @@ export async function serve(home, report, transport) {
   }
   try {
     await launch()
+    const current = () => state === 'ready' && closeIpc ? core : null
+    tasks = await openTasks(home, config, current, () => telegram)
     if (config.telegram) {
       // Fail before contacting Telegram if an older P0 runtime is installed.
       const check = await core.call('telegram.inspect', {})
       if (check.authorized !== false) throw new Error('Telegram owner verification unavailable.')
-      telegram = await openTelegram(home, config.telegram, token, () => state === 'ready' ? core : null, transport)
+      telegram = await openTelegram(home, config.telegram, token, current, transport, tasks)
     }
     closeIpc = await listen(home, handle)
+    tasks.start()
     process.once('SIGTERM', shutdown)
     process.once('SIGINT', shutdown)
     report(snapshot())

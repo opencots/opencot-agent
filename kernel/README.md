@@ -4,6 +4,8 @@ This tree contains the Rust workspace used to build `opencot-host-core`. It was 
 
 The standalone export replaces example names and paths in three test fixtures with neutral values. Version 0.2 adds the Telegram owner check and scoped run/approval routing in `runtime/telegram.rs`, registers workspace tools, enforces remote tool restrictions, skips links during directory enumeration and makes new file creation exclusive. Modified upstream files are marked in their headers.
 
+Version 0.3 reuses the existing five-field cron parser and the host run store through private stdio methods in `runtime/scheduled.rs`. The supervisor handles wall time, durable dispatch and delivery. Scheduled turns are restricted to workspace reads in the tool adapter. Standalone daily and manual memory maintenance preserve archives and leave approximate matches for review.
+
 ## Rebuild and replace the executable
 
 Use a stable Rust toolchain, Cargo and native build tools. On Windows x64 install the MSVC C++ build tools and Windows SDK. The v0.1.0 Windows build used `rustc 1.98.1` and the `x86_64-pc-windows-msvc` target. Cargo needs access to the locked crates or a local cache.

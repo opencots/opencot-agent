@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT Agent contributors
+// Modified 2026-12-21 by OpenCoT Agent contributors for scoped memory recall.
 
 //! Only the local supervisor owns stdio. Its Bot API client supplies the
 //! platform envelope. Never accept an owner flag, session or run from a chat.
@@ -130,7 +131,8 @@ pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) ->
                     .ok_or_else(|| anyhow!("missing model"))?
                     .to_owned(),
             ),
-            metadata: Some(json!({"workspaceId": "agent", "providerId": params["providerId"]})),
+            metadata: Some(json!({"workspaceId": "agent", "providerId": params["providerId"],
+                "injectedContext": params["injectedContext"]})),
         };
         return Ok(serde_json::to_value(
             runtime.start_run_with_id(input, run).await?,

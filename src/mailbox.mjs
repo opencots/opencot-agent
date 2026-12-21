@@ -26,6 +26,9 @@ export class Mailbox {
         body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
         due INTEGER NOT NULL DEFAULT 0, receipt INTEGER, code TEXT, expires INTEGER);
       CREATE INDEX IF NOT EXISTS outbox_work ON outbox(binding,state,id);
+      CREATE TABLE IF NOT EXISTS pushes(
+        id INTEGER PRIMARY KEY, binding TEXT NOT NULL, dispatch TEXT NOT NULL, UNIQUE(binding,dispatch));
+      CREATE INDEX IF NOT EXISTS outbox_origin ON outbox(binding,mid);
     `)
     // A crash between send and acknowledgment has an unknown outcome.
     this.run("UPDATE outbox SET state='uncertain' WHERE binding=? AND state='sending'")
@@ -77,6 +80,22 @@ export class Mailbox {
     }
   }
 
+  // Positive message IDs always name inbound Telegram messages. Negative
+  // IDs are local references only and are never sent to the Bot API.
+  push(binding, dispatch, text) {
+    if (binding !== this.binding.id) throw new Error('Stale notification binding.')
+    this.transaction(() => {
+      const inserted = this.run('INSERT OR IGNORE INTO pushes(binding,dispatch) VALUES(?,?)', dispatch)
+      if (inserted.changes) this.enqueue(-inserted.lastInsertRowid, text)
+    })
+  }
+
+  delivery(dispatch) {
+    const states = this.all(`SELECT o.state FROM pushes p JOIN outbox o ON o.binding=p.binding AND o.mid=-p.id
+      WHERE p.binding=? AND p.dispatch=?`, dispatch).map(row => row.state)
+    return ['uncertain', 'failed', 'sending', 'queued', 'cancelled', 'sent'].find(state => states.includes(state))
+  }
+
   finish(row, reply) {
     this.transaction(() => {
       if (!this.run("UPDATE inbox SET state='done',code=NULL WHERE binding=? AND id=? AND state!='done'", row.id).changes) return
@@ -99,10 +118,29 @@ export class Mailbox {
     })
   }
 
-  take() {
+  take(pushPolicy) {
     this.run("UPDATE outbox SET state='expired' WHERE binding=? AND expires<=? AND state IN ('queued','uncertain','failed')", Date.now())
-    const row = this.get("SELECT * FROM outbox WHERE binding=? AND state='queued' ORDER BY id LIMIT 1")
-    if (!row || row.due > Date.now()) return
+    // A delayed push must not block replies or approval requests. Check the
+    // owner and quiet window again at actual send time, including retries.
+    let row = this.get("SELECT * FROM outbox WHERE binding=? AND state='queued' AND mid>0 ORDER BY id LIMIT 1")
+    if (!row || row.due > Date.now()) {
+      row = undefined
+      const pushes = this.all(`SELECT o.*,p.dispatch FROM outbox o JOIN pushes p
+        ON p.binding=o.binding AND p.id=-o.mid WHERE o.binding=? AND o.state='queued'
+        AND o.due<=? AND NOT EXISTS (SELECT 1 FROM outbox prev
+          WHERE prev.binding=o.binding AND prev.mid=o.mid AND prev.id<o.id AND prev.state!='sent')
+        ORDER BY o.id`, Date.now())
+      for (const item of pushes) {
+        const policy = pushPolicy?.(item.dispatch)
+        if (policy === 'cancel') {
+          this.run("UPDATE outbox SET state='cancelled' WHERE binding=? AND mid=? AND state='queued'", item.mid)
+        } else if (policy !== 'hold') {
+          row = item
+          break
+        }
+      }
+    }
+    if (!row) return
     if (row.destination !== this.binding.ownerId) throw new Error('Wrong destination.')
     this.run("UPDATE outbox SET state='sending',attempts=attempts+1 WHERE binding=? AND id=?", row.id)
     return row

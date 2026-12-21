@@ -2,6 +2,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { answer, prepareSession } from './core.mjs'
 import { mailbox } from './mailbox.mjs'
 import { botApi, DeliveryError } from './bot-api.mjs'
+import { recall } from './memory.mjs'
 
 function approvalText(a) {
   const args = JSON.stringify(a.arguments).replace(/[\u202a-\u202e\u2066-\u2069]/g,
@@ -10,7 +11,7 @@ function approvalText(a) {
     '截止 ' + new Date(a.expires).toISOString(), '/approve ' + a.code, '/deny ' + a.code].join('\n')
 }
 
-export async function openTelegram(home, binding, token, current, transport) {
+export async function openTelegram(home, binding, token, current, transport, tasks) {
   const api = botApi(token, transport)
   const box = await mailbox(home, binding)
   const controller = new AbortController()
@@ -54,12 +55,12 @@ export async function openTelegram(home, binding, token, current, transport) {
 
   async function send() {
     if (!verified) return
-    const row = box.take()
+    const row = box.take(dispatch => tasks?.pushPolicy(dispatch) ?? 'cancel')
     if (!row) return
     try {
       const reply = await api('sendMessage', {
         chat_id: row.destination, text: row.body, link_preview_options: { is_disabled: true },
-        reply_parameters: { message_id: row.mid, allow_sending_without_reply: true },
+        ...(row.mid > 0 ? { reply_parameters: { message_id: row.mid, allow_sending_without_reply: true } } : {}),
       }, signal)
       if (!Number.isSafeInteger(reply?.message_id) || reply.message_id <= 0 ||
         reply.chat?.id !== row.destination) throw new DeliveryError('Missing delivery confirmation.')
@@ -87,7 +88,21 @@ export async function openTelegram(home, binding, token, current, transport) {
       return box.finish(cmd, '当前没有待审批操作。')
     }
     if (!/^\/(approve|deny)\b/.test(command)) {
-      return box.finish(cmd, '直接发送文本开始对话。用 /pending 查询当前审批，核对后使用 /approve 编号 或 /deny 编号。')
+      let reply
+      try {
+        reply = await tasks?.telegram(command, cmd.mid)
+      } catch {
+        reply = '指令未成功，请检查任务编号、时间、时区或记忆内容。用 /help 查看格式。'
+      }
+      return box.finish(cmd, reply || [
+        '直接发文本开始对话。审批用 /pending、/approve 编号、/deny 编号。',
+        '/track 任务描述',
+        '/daily 09:00 Asia/Shanghai 每日任务描述',
+        '/remind 2030-01-01T09:00:00+08:00 提醒内容',
+        '/tasks 列表，/task 编号 查看结果',
+        '/pause、/resume、/run、/cancel 后接任务编号',
+        '/remember 内容，/recall 关键词',
+      ].join('\n'))
     }
     if (!waiting || !['/approve ' + active.code, '/deny ' + active.code].includes(command)) {
       return box.finish(cmd, '审批编号不匹配、已处理或已过期。未执行本次指令。')
@@ -113,7 +128,7 @@ export async function openTelegram(home, binding, token, current, transport) {
       })
     }
     box.finish(cmd, result.status === 'approved' ? '已批准本次操作。' :
-      result.status === 'denied' ? '拒绝已生效。' : '审批已失效。')
+      result.status === 'denied' ? '拒绝已生效。' : '审批编号不匹配、已处理或已过期。未执行本次指令。')
   }
 
   async function work() {
@@ -128,7 +143,8 @@ export async function openTelegram(home, binding, token, current, transport) {
       if (!verified) return
       await prepareSession(core, row.session, true)
       const { model, providerId } = core.config
-      const start = await core.call('telegram.start', { ...source(row), model, providerId })
+      const injectedContext = await recall(core, source(row).message.text, true)
+      const start = await core.call('telegram.start', { ...source(row), model, providerId, injectedContext })
       if (start.id !== row.run || start.sessionId !== row.session) throw new Error('Run mismatch.')
       box.db.prepare("UPDATE inbox SET state='running',started=? WHERE binding=? AND id=?")
         .run(start.createdAt || Date.now(), binding.id, row.id)
@@ -184,6 +200,8 @@ export async function openTelegram(home, binding, token, current, transport) {
     snapshot: () => ({ bot: binding.botId, owner: binding.ownerId, verified, lastPoll,
       errors: { ...errors }, ...box.stats() }),
     retry: id => box.retry(id),
+    push: (binding, dispatch, text) => box.push(binding, dispatch, text),
+    delivery: dispatch => box.delivery(dispatch),
     async close() {
       controller.abort()
       await Promise.allSettled(loops)

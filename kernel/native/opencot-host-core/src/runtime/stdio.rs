@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
 // Modified 2026-12-21 by OpenCoT Agent contributors for Telegram owner routing.
+// Modified 2026-12-21 by OpenCoT Agent contributors for standalone scheduled turns.
 
 use anyhow::{anyhow, Context, Result};
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -1024,6 +1025,7 @@ async fn process_request(
                     .await?,
             )?)
         }
+        "schedule.next" | "schedule.start" => super::scheduled::route(&runtime, method, params).await,
         "telegram.inspect" | "telegram.start" | "telegram.pending" | "telegram.decide" => {
             super::telegram::route(&runtime, method, params).await
         }
