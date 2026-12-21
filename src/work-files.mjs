@@ -11,19 +11,24 @@ const textLimit=512*1024
 const denied='只能操作工作区已有目录内的普通文本文件，请避开隐藏路径、链接和敏感文件。'
 const invalid=/[<>:"|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]|^[. ]|[. ]$|^(?:con|aux|prn|nul|com\d|lpt\d)(?:\.|$)/iu
 
-export function snapshot(root,name,create,binary=false){
-  const limit=binary?5*1024*1024:textLimit
+export function workspacePath(root,name,directory=false){
   ensure(typeof name==='string'&&name.length<=240,denied)
+  let dir=resolve(root)
+  ensure(lstatSync(dir).isDirectory()&&realpathSync.native(dir)===dir,denied)
+  if(directory&&!name)return dir
   const parts=name.split(/[\\/]/)
   ensure(parts.every(p=>p&&!invalid.test(p)&&!p.includes('~')&&!/^(?:node_modules|credentials|secrets?|id_rsa|id_ed25519|desktop.ini|autorun.inf)$/i.test(p)),denied)
   ensure(!/\.(?:pem|key|pfx|crt|sqlite|db|lnk|url|exe|dll|com|msi|scr|sys|bat|cmd|ps1|vbs|reg|hta|cpl|scf)$/i.test(parts.at(-1)),denied)
-  let dir=resolve(root)
-  ensure(lstatSync(dir).isDirectory()&&realpathSync.native(dir)===dir,denied)
-  for(const p of parts.slice(0,-1)){
+  for(const p of directory?parts:parts.slice(0,-1)){
     dir=join(dir,p)
     ensure(lstatSync(dir).isDirectory()&&realpathSync.native(dir)===dir,denied)
   }
-  const path=join(dir,parts.at(-1))
+  return directory?dir:join(dir,parts.at(-1))
+}
+
+export function snapshot(root,name,create,binary=false){
+  const limit=binary?5*1024*1024:textLimit
+  const path=workspacePath(root,name)
   const stat=lstatSync(path,{throwIfNoEntry:false})
   if(create){
     ensure(!stat,'目标文件已存在，无法新建。')

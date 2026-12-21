@@ -44,6 +44,8 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  studio list|auto|pause|reflect|install|enable|disable|rollback|remove|run|save|team [ID] [INPUT]',
   '  studio enqueue run ID INPUT | studio enqueue team|save (JSON stdin)',
   '  studio goal "text goal" | studio goal (JSON stdin) | studio models',
+  '  studio files [DIR] | studio preview (JSON stdin) | studio submit TICKET',
+  '  studio write RUN_ID RELATIVE_PATH --confirm',
   '  studio show|draft|cancel RUN_ID | studio resume RUN_ID [EXTRA_CALLS]',
   '  plan add "step one" "step two" | plan list|show|resume|cancel [ID]',
   '  chat --execute "goal"     One local execution turn with owner review',
@@ -81,7 +83,7 @@ const allowed = {
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
-  plugin: [], plan: [], fact: [], thread: ['session'], work:['session'], studio:[],
+  plugin: [], plan: [], fact: [], thread: ['session'], work:['session'], studio:['confirm'],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
@@ -168,7 +170,9 @@ async function main() {
   if(cmd==='studio'){
     const queued=args[0]==='enqueue'
     const [action,id,...tail]=queued?args.slice(1):args
-    if(action==='goal'&&!queued){
+    if(flags.confirm&&action!=='write')throw Error('--confirm 只用于保存目标成果。')
+    if((action==='goal'||action==='preview')&&!queued){
+      if(action==='preview'&&id)throw Error('请通过标准输入提供目标和文件选择。')
       if(!id&&process.stdin.isTTY)throw Error('请提供目标，或通过标准输入传入 JSON。')
       const options=id?{input:[id,...tail].join(' ')}:JSON.parse(await input(32000))
       return console.log(JSON.stringify(await request(home,cmd,{action,options}),null,flags.json?0:2))
@@ -184,6 +188,12 @@ async function main() {
       if(!row)throw Error('未知技能。')
       const {name,description,version,steps,example}=row
       options={version,review:JSON.stringify({id,name,description,version,steps,example})}
+    }
+    if(action==='files')options={dir:id}
+    if(action==='submit')options={ticket:id}
+    if(action==='write'){
+      if(tail.length!==1||!flags.confirm)throw Error('请核对成果，使用 studio write 运行编号 相对路径 --confirm。')
+      options={path:tail[0],confirm:true}
     }
     if(action==='resume'&&tail.length)options.extra=Number(tail[0])
     if(queued)options=action==='save'?{kind:action,spec:options}:{...options,kind:action}

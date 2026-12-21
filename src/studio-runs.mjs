@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {draftGoal,goalRequest,executeGoal,goalDetail,extendBudget,isGoalError} from './goals.mjs'
+import {FileReviews,browse,saveAnswer} from './goal-files.mjs'
 import {randomUUID} from 'node:crypto'
 import {expand,skill} from './skill.mjs'
 import {ensure} from './work-files.mjs'
@@ -22,6 +23,7 @@ export class StudioRuns{
     this.studio=studio
     this.profile=studio.profile
     this.db=studio.db
+    this.reviews=new FileReviews(studio.tasks?.config.workspace)
     this.db.exec('CREATE TABLE IF NOT EXISTS studio_runs(id TEXT PRIMARY KEY,profile TEXT,kind TEXT,title TEXT,request TEXT,outputs TEXT,state TEXT,created INTEGER,updated INTEGER,reason TEXT);'+
       'CREATE INDEX IF NOT EXISTS studio_run_queue ON studio_runs(profile,state,updated)')
     // Never replay requests during startup. An in-flight call may have been billed.
@@ -71,7 +73,8 @@ export class StudioRuns{
     const {n}=this.db.prepare("SELECT count(*) n FROM studio_runs WHERE profile=? AND state='queued'").get(this.profile)
     ensure(n<16,'已有 16 个任务排队，请稍后提交。')
   }
-  async goal(options,session){
+  async goal(options,session,preview=false){
+    ensure(preview||(!options.files&&!options.materials&&!options.ticket),'请先预览工作区材料。')
     const request=await goalRequest(this.studio.plugins.models,options,session)
     if(options.reference){
       const row=this.studio.row(options.reference)
@@ -79,7 +82,12 @@ export class StudioRuns{
       request.reference=skill(JSON.parse(row.manifest))
       if(options.referenceReview!=null)ensure(JSON.stringify(request.reference)===options.referenceReview,changed)
     }
+    if(preview)return this.reviews.preview(request,options.files)
+    return this.queueGoal(request)
+  }
+  queueGoal(request){
     this.capacity()
+    this.check('goal',request)
     return this.insert('goal',request.input.replace(/\s+/g,' ').slice(0,70),request,1)
   }
   enqueue(id,options){
@@ -113,6 +121,9 @@ export class StudioRuns{
     return {id:key,state:'queued',title}
   }
   command(action,id,options){
+    if(action==='files')return browse(this.reviews.root,options.dir)
+    if(action==='submit')return this.queueGoal(this.reviews.take(options.ticket))
+    if(action==='write')return saveAnswer(this.reviews.root,this.show(id),options)
     if(action==='enqueue')return this.enqueue(id,options)
     if(action==='show')return this.show(id)
     if(action==='draft')return draftGoal(this.read(id))

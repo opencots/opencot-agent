@@ -168,8 +168,8 @@ export class Studio{
   }
   async command(core,action,id,options={},session){
     if(action==='models')return goalModels(this.plugins.models,session)
-    if(action==='goal')return this.runs.goal(options,session)
-    if(['enqueue','resume','cancel','show','draft'].includes(action))return this.runs.command(action,id,options)
+    if(action==='goal'||action==='preview')return this.runs.goal(options,session,action==='preview')
+    if(['files','submit','write','enqueue','resume','cancel','show','draft'].includes(action))return this.runs.command(action,id,options)
     if(action==='list')return {skills:this.list(),runs:this.runs.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}
     if(['auto','pause','reflect'].includes(action))return this.reflect(core,action)
     if(action==='team'){

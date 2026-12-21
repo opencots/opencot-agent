@@ -8,6 +8,7 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
+import { mkdir,writeFile,readFile } from 'node:fs/promises'
 import { certificate, openConsole } from './web-tls.mjs'
 import { sandbox } from './fixture.mjs'
 
@@ -24,6 +25,9 @@ test('Chrome: create a routed goal, download its answer and review a derived ski
     return {role:'assistant',content}
   })
   await run([...init,'--auth','none'])
+  const docs=join(home,'workspace','周报')
+  await mkdir(docs,{recursive:true})
+  await writeFile(join(docs,'进度.md'),'未选择的题头\n周一完成接口联调\n周三完成全量测试\n内部备注')
   await run(['models','add','expert','--model','quality-model','--base-url',init[2],'--auth','none'])
   await run(['start'])
   const web=await openConsole(home,0)
@@ -43,7 +47,28 @@ test('Chrome: create a routed goal, download its answer and review a derived ski
   await page.selectOption('dialog [name=expert]','expert')
   await page.fill('dialog [name=limit]','5')
   if(captures)await page.screenshot({path:join(captures,'goal-form.png')})
-  await page.click('#ext-form button')
+  await page.click('#goal-picker summary')
+  await click('folder')
+  await page.click('#goal-entries [data-do=x-folder][data-id="周报"]')
+  await click('file')
+  await page.fill('#goal-first','2')
+  await page.fill('#goal-last','3')
+  await click('addFile')
+  await page.click('#ext-form .dialog-actions button')
+  await page.waitForSelector('#goal-preview')
+  assert.equal(calls.length,0)
+  assert.match(await page.innerText('#goal-preview'),/周一完成接口联调/)
+  assert.doesNotMatch(await page.innerText('#goal-preview'),/内部备注/)
+  await page.setViewportSize({width:390,height:844})
+  assert.equal(await page.evaluate(()=>document.querySelector('dialog').scrollWidth>document.querySelector('dialog').clientWidth),false)
+  await click('editFiles')
+  assert.equal(await page.evaluate(()=>document.querySelector('dialog').scrollWidth>document.querySelector('dialog').clientWidth),false)
+  await page.setViewportSize({width:1320,height:900})
+  assert.match(await page.inputValue('dialog [name=input]'),/整理项目成果/)
+  await page.click('#ext-form .dialog-actions button')
+  await page.waitForSelector('#goal-preview')
+  if(captures)await page.screenshot({path:join(captures,'goal-preview.png')})
+  await click('approveFiles')
   await page.waitForSelector('.studio-run[data-state=completed]')
   await click('detail')
   await page.getByText('成果 · 已通过模型复核',{exact:true}).waitFor()
@@ -57,6 +82,15 @@ test('Chrome: create a routed goal, download its answer and review a derived ski
   const bytes=[]
   for await (const b of await file.createReadStream())bytes.push(b)
   assert.match(Buffer.concat(bytes).toString(),/进度材料/)
+  assert.ok(calls.every(c=>JSON.stringify(c.messages).includes('周三完成全量测试')))
+  assert.ok(calls.every(c=>!JSON.stringify(c.messages).includes('内部备注')))
+  await click('write')
+  await page.fill('dialog [name=path]','周报/成果.md')
+  await page.click('#ext-form .dialog-actions button')
+  await page.getByText('已新建并校验文件',{exact:true}).waitFor()
+  assert.equal(await readFile(join(docs,'成果.md'),'utf8'),Buffer.concat(bytes).toString())
+  await page.click('dialog [data-do=close]')
+  await click('detail')
   await click('learn')
   assert.match(await page.inputValue('[name=step1]'),/核对每项成果/)
   assert.equal(await page.inputValue('[name=example]'),'')

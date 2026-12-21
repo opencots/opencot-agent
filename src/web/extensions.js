@@ -15,6 +15,50 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   const input=(name,title,value='',secret=false,optional=false)=>`<label>${esc(title)}<input name="${name}" value="${esc(value)}" ${optional?'':'required'} maxlength="512" type="${secret?'password':'text'}" autocomplete="off"></label>`
   const textarea=title=>`<label>${esc(title)}<textarea required name="text" rows="5" maxlength="8000"></textarea></label>`
   const code=s=>'<pre class="ext-output">'+esc(s)+'</pre>'
+  let files=[]
+  const fileLines=f=>f.first||f.last?'第 '+(f.first||1)+' 至 '+(f.last||'末')+' 行':'全文'
+  const material=f=>'<strong>'+esc(f.path)+'</strong><small> · '+esc(fileLines(f))+'</small>'+code(f.text)
+  function updateFiles(){
+    document.getElementById('goal-picked').innerHTML=files.map((f,index)=>'<div class="goal-picked"><span>'+esc(f.path)+
+      ' · '+esc(fileLines(f))+'</span>'+action('dropFile','移除',String(index))+'</div>').join('')
+    document.querySelector('#ext-form .dialog-actions button').textContent=files.length?'预览并核对材料':'提交后台任务'
+  }
+  function picker(){
+    return '<div><details id="goal-picker"><summary>添加工作区文件（可选）</summary>'+
+      '<small>最多 4 份 UTF-8 文本，共 12000 字。支持 .md、.txt、.csv、.json，单文件上限 512 KiB。</small>'+
+      '<div class="goal-browse"><input id="goal-path" aria-label="工作区相对路径" maxlength="240" placeholder="例如 notes/week.md">'+action('folder','浏览工作区')+'</div>'+
+      '<div id="goal-entries" hidden></div><div class="goal-range">'+
+      '<input type="number" id="goal-first" min="1" aria-label="起始行" placeholder="首行">'+
+      '<input type="number" id="goal-last" min="1" aria-label="结束行" placeholder="末行">'+action('addFile','加入材料')+'</div>'+
+      '<small>行号从 1 开始，留空读取全文。请勿加入密钥或隐私信息。</small></details><div id="goal-picked"></div></div>'
+  }
+  async function browse(dir){
+    const result=await api('studio',{action:'files',options:{dir}})
+    const block=document.getElementById('goal-entries')
+    if(!block)return
+    block.hidden=false
+    block.innerHTML='<div class="goal-picked"><span>工作区 / '+esc(result.dir)+'</span>'+
+      (dir?action('folder','上一级',dir.split('/').slice(0,-1).join('/')):'')+'</div>'+
+      (result.entries.map(f=>action(f.directory?'folder':'file',f.name+(f.directory?' /':''),f.path)).join('')||'<small>没有支持的文件</small>')+
+      (result.truncated?'<small>仅显示部分条目，也可输入相对路径。</small>':'')
+    block.scrollTop=0
+  }
+  async function preview(form,options){
+    const review=await api('studio',{action:'preview',session:thread(),options:{...options,files}})
+    if(!form.isConnected)return
+    form.hidden=true
+    const panel=document.createElement('div')
+    panel.id='goal-preview'
+    panel.innerHTML='<p class="warning">确认后，所选模型可能收到以下原文、文件名和行号。材料将随任务保存在本机及备份中。请再次核对敏感信息。</p>'+
+      '<p><strong>接收模型</strong> · '+esc(review.models.join('、'))+' · 上限 '+review.limit+' 次</p>'+
+      '<p>目标</p>'+code(review.input)+
+      (review.reference?'<p>参考技能步骤</p>'+code(review.reference.join('\n')):'')+
+      review.materials.map(material).join('')+
+      '<small>五分钟内有效，确认后使用此版本的材料。</small><div class="dialog-actions">'+
+      action('editFiles','返回修改')+action('approveFiles','确认材料并提交',review.ticket,true)+'</div>'
+    form.after(panel)
+    panel.closest('dialog').scrollTop=0
+  }
   async function load(){
     if(!ready())return
     items=await api(tab,{action:tab==='thread'?'status':'list',session:thread()})
@@ -70,8 +114,9 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     open(r.title,'<p>'+label(r.state)+' · 已完成 '+r.done+' / '+r.total+' 步</p>'+
       (r.reference?'<p>参考技能 · '+esc(r.reference)+'</p>':'')+
       (r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+output+usage+steps+
+      (r.materials?.length?'<details class="studio-part"><summary>已确认的文件片段 · '+r.materials.length+' 份</summary>'+r.materials.map(material).join('')+'</details>':'')+
       (r.input?'<details class="studio-part"><summary>输入材料</summary>'+code(r.input)+'</details>':'')+
-      '<div class="dialog-actions">'+(r.answer?action('exportGoal','下载文本',id):'')+(goal&&done?action('learn','提炼为技能',id,true):'')+(['queued','running','cancelling'].includes(r.state)?action('detail','刷新进度',id):'')+controls(r)+'</div>')
+      '<div class="dialog-actions">'+(r.answer?action('exportGoal','下载文本',id):'')+(goal&&done?action('write','保存到工作区',id)+action('learn','提炼为技能',id,true):'')+(['queued','running','cancelling'].includes(r.state)?action('detail','刷新进度',id):'')+controls(r)+'</div>')
   }
   function page(){
     const head=heading('插件与渠道','仅本机主人可操作。新平台适配器为预览版，启用后请用真实私聊验证收发。',tab==='plugin'?action('refresh','同步 GitHub 目录'):'')
@@ -115,7 +160,8 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     close()
     await load()
     render()
-    if(action==='goal'||action==='enqueue'||(tab==='studio'&&action==='resume'))notify('已加入后台任务，可离开本页，稍后查看结果。')
+    if(action==='write')return open('已新建并校验文件',code(result.path)+'<p>'+result.bytes+' 字节 · SHA-256</p>'+code(result.sha256))
+    if(action==='submit'||action==='goal'||action==='enqueue'||(tab==='studio'&&action==='resume'))notify('已加入后台任务，可离开本页，稍后查看结果。')
     else if(action==='reflect')notify('新增 '+result.added+' 条待审核记忆')
     else if(action==='tool')open('运行结果',code(result.result))
     else notify(action==='inject'?'已提交模拟消息，请查看收发队列。':'已完成')
@@ -127,7 +173,41 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     if(tab==='studio'){
       if(a==='expand'){expanded=!expanded;return render()}
       if(a==='detail')return detail(id)
+      if(a==='folder')return browse(id)
+      if(a==='file'){
+        document.getElementById('goal-path').value=id
+        document.getElementById('goal-entries').hidden=true
+        return
+      }
+      if(a==='addFile'){
+        const field=k=>document.getElementById('goal-'+k)
+        const path=field('path').value.trim()
+        if(!path)throw Error('请先选择文件或输入相对路径。')
+        if(files.length>=4)throw Error('最多添加 4 份材料。')
+        const first=field('first').value,last=field('last').value
+        files.push({path,first:first?Number(first):undefined,last:last?Number(last):undefined})
+        for(const k of ['path','first','last'])field(k).value=''
+        document.getElementById('goal-entries').hidden=true
+        return updateFiles()
+      }
+      if(a==='dropFile'){
+        files.splice(Number(id),1)
+        return updateFiles()
+      }
+      if(a==='editFiles'){
+        document.getElementById('goal-preview').remove()
+        document.getElementById('ext-form').hidden=false
+        return
+      }
+      if(a==='approveFiles')return change('submit','',{ticket:id})
+      if(a==='write'){
+        const r=await api('studio',{action:'show',id})
+        if(r.kind!=='goal'||r.state!=='completed')throw Error('请先核对成果状态。')
+        return open('保存到工作区',code(r.answer)+form(a,id,input('path','新文件相对路径 · .md 或 .txt','result-'+id.slice(0,8)+'.md')+
+          '<small>仅在已有目录中新建文件，不会覆盖同名文件。保存后将回读核对内容。</small>','确认新建文件'))
+      }
       if(a==='goal'){
+        files=[]
         const {choices,selected,problem}=await api('studio',{action:'models',session:thread()})
         if(!choices.length)return open('暂无可用模型','<p>'+esc(problem||'请在「账号与模型」配置可用模型。')+'</p>')
         const select=(key,title,empty)=>'<label>'+title+'<select name="'+key+'" required>'+
@@ -136,7 +216,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
             esc(s.name+' · '+s.model+' · '+({account:'账户',token:'独立 Token',byok:'BYOK'})[s.kind])+'</option>').join('')+'</select></label>'
         return open('新建自主目标',form(a,'',
           '<label>目标和材料<textarea name="input" required rows="4" maxlength="6000" placeholder="例如，整理这周的进度，写一份给客户的简报，列出风险和下一步。"></textarea></label>'+
-          '<label>参考已启用技能<select name="reference"><option value="">不引用技能</option>'+
+          picker()+'<label>参考已启用技能<select name="reference"><option value="">不引用技能</option>'+
             items.skills.filter(s=>s.enabled).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.active.name)+' · v'+esc(s.installed)+'</option>').join('')+'</select></label>'+
           select('main','常规步骤')+select('expert','规划、复杂步骤与复核','沿用常规模型')+
           select('fallback','请求失败时的备用模型','不切换')+
@@ -254,7 +334,9 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   }
   async function submit(form,d){
     const {action,id}=form.dataset
+    if(action==='write')d.confirm=true
     if(action==='goal'){
+      if(document.getElementById('goal-path').value.trim())throw Error('请点击「加入材料」，或清空未加入的路径。')
       if(d.reference)d.referenceReview=JSON.stringify(items.skills.find(s=>s.id===d.reference)?.active)
       d.limit=Number(d.limit)
       d.pins={}
@@ -262,6 +344,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         if(d[key]==='-')delete d[key]
         else d.pins[key]=form.elements[key].selectedOptions[0].dataset.pin
       }
+      if(files.length)return preview(form,d)
     }
     if(action==='resume')d.extra=Number(d.extra)
     if(action==='learn'){
