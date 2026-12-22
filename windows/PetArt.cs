@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Original vector characters. Everything, including the shadow, is drawn on a
+// Original vector ant characters. Everything, including the shadow, is drawn on a
 // premultiplied alpha surface so empty pixels pass through to the desktop.
 using System;
 using System.Drawing;
@@ -18,7 +18,7 @@ namespace OpenCoT {
         static readonly int[] Ink = { 0x503d42, 0x28213b, 0x374b3a, 0x673632, 0x493367 };
         static Color C(int argb) { return Color.FromArgb(unchecked((int)0xff000000)|argb); }
         static Color A(int alpha,int rgb) { return Color.FromArgb(alpha,C(rgb)); }
-        static readonly Color white = C(0xffffff), pink = C(0xffabaa), gold = C(0xffcf57);
+        static readonly Color white = C(0xffffff), gold = C(0xffcf57);
         readonly Color light, dark, accent, ink;
         readonly Graphics g;
         readonly int kind;
@@ -80,54 +80,34 @@ namespace OpenCoT {
             using(var p=Stroke(ink,size*.12f))g.DrawPolygon(p,points);
             g.Restore(snap);
         }
-        void Side(bool left,bool back) {
-            float pulse=(float)Math.Sin(time*3);
-            var snap=g.Save();
-            if(left)g.ScaleTransform(-1,1);
-            if(back) {
-                if(kind==4) {
-                    g.RotateTransform(pulse*5);
-                    Shape(C(0xf6a5f2),C(0x7565e4),2, 23,32, 72,-31,102,-5,62,36, 88,55,60,83,23,51);
-                    Oval(C(0xffefbc),64,17,12,15); Oval(C(0xcbb8ff),58,48,11,10);
-                } else if(!left&&(kind==0||kind==3)) {
-                    var tail=g.Save(); g.TranslateTransform(23,55);g.RotateTransform(6*pulse);
-                    if(kind==0){
-                        Arc(ink,19,-3,-47,48,58,321,132);
-                        Arc(dark,14,-3,-47,48,58,321,132);
-                        Arc(accent,3,-3,-47,48,58,328,11);
-                    } else {
-                        Shape(light,dark,2.5f, 0,0, 9,-22,39,-14,46,-55, 78,-5,54,28,0,12);
-                        Shape(white,C(0xffedd3),0, 31,-27,39,-34,46,-44,46,-51, 51,-44,56,-33,56,-26, 48,-25,48,-19,46,-17, 43,-26,37,-22,31,-27);
-                    }
-                    g.Restore(tail);
-                }
-                Oval(dark,19,66+(held&&left?5:0),26,16,2.5f);
-            } else {
-                var hand=g.Save();
-                g.TranslateTransform(32,49);
-                g.RotateTransform((left&&(hover||state=="done")?-22+24*pulse:32));
-                Oval(light,0,0,16,24,2.3f);
-                g.Restore(hand);
+        // Paired, elbowed antennae sweep independently when the ant is curious.
+        void Antenna(int side) {
+            float wave=(float)Math.Sin(time*(state=="thinking"?6:3)+side);
+            float bend=side*(27+3*wave), end=side*(44+2*wave);
+            float high=-55+(hover?-3:0)+wave*3;
+            foreach(float width in new float[]{6.2f,4f})using(var p=Stroke(width>4?A(162,0xfffaf1):ink,width)) {
+                g.DrawBezier(p,side*14,-21,side*16,-35,side*19,-48,bend,high);
+                g.DrawBezier(p,bend,high,side*31,high-3,side*38,high-1,end,high+4);
             }
-            g.Restore(snap);
+            Oval(A(160,0xffffff),end,high+4,17,18);
+            Oval(ink,end,high+4,15,16);
+            Oval(accent,end,high+3,10,11);
+            Oval(white,end-1.7f,high+1,3.5f,3.5f);
         }
-        void Ear(bool left) {
-            var snap=g.Save();
-            if(left)g.ScaleTransform(-1,1);
-            if(kind==0||kind==3) {
-                Shape(light,dark,2.7f, 10,-29, 41,-62,51,-59,48,-9, 45,2,27,-18,10,-29);
-                Shape(pink,C(0xff7f82),0, 23,-27, 42,-44,42,-43,42,-14, 30,-15,28,-26,23,-27);
-            } else if(kind==1) {
-                Oval(dark,35,-28,30,29,2.6f);Oval(C(0x9e8085),35,-28,15,14);
-            } else if(kind==2) {
-                g.TranslateTransform(26,-22);g.RotateTransform((float)(left?-9:16)+3*(float)Math.Cos(time*3));
-                Shape(light,dark,2.5f,-10,1,-28,-48,9,-65,10,-6,10,8,-6,9,-10,1);
-                Oval(pink,-3,-21,9,30);
-            } else {
-                using(var p=Stroke(ink,2.8f))g.DrawBezier(p,6,-21,3,-38,21,-59,31,-47);
-                Star(32,-46,7,15,gold);
+        void Leg(float x,float y,float kneeX,float kneeY,float footX,float footY,bool arm) {
+            foreach(float width in new float[]{7.6f,5.3f})using(var p=Stroke(width>6?A(148,0xfffaf1):ink,width)) {
+                g.DrawLine(p,x,y,kneeX,kneeY);
+                g.DrawLine(p,kneeX,kneeY,footX,footY);
             }
-            g.Restore(snap);
+            Oval(ink,kneeX,kneeY,6.1f,6.1f);
+            if(arm) {
+                Oval(dark,footX,footY,13,14,2.6f);
+                Oval(A(165,0xffffff),footX-2,footY-2,5,4);
+            } else {
+                Oval(A(145,0xffffff),footX+(footX<0?-3:3),footY,19,11);
+                Oval(ink,footX+(footX<0?-3:3),footY,17,9);
+                Oval(A(120,0xffffff),footX-1,footY-2,6,2);
+            }
         }
         void Eye(bool left) {
             var snap=g.Save();
@@ -143,58 +123,75 @@ namespace OpenCoT {
             g.Restore(snap);
         }
         void Body() {
-            Side(true,true);Side(false,true);
-            Shape(light,dark,2.6f, -34,54,-34,2,34,2,34,54,34,78,-34,78,-34,54);
-            Oval(kind==1?C(0x615a74):C(0xffffed),0,53,38,25);
-            Shape(accent,C(0x135d64),2.2f,-35,26,-24,14,21,14,36,26,40,51,-40,51,-35,26);
-            if(kind==0)Star(0,43,10,6,gold);
+            float pulse=(float)Math.Sin(time*3.2);
+            // A raised gaster, two curved segment lines and a narrow petiole.
+            var back=g.Save();
+            g.TranslateTransform(51,32);
+            g.RotateTransform(-24+4*pulse);
+            Shape(light,dark,2.8f, -30,0,-29,-23,7,-33,31,-10,
+                  42,2,20,29,-5,24,-20,22,-30,14,-30,0);
+            using(var p=Stroke(A(95,Ink[kind]),2.5f)){
+                g.DrawBezier(p,-12,-19,1,-9,1,11,-11,21);
+                g.DrawBezier(p,8,-22,22,-11,22,9,9,21);
+            }
+            Oval(A(164,0xffffff),5,-13,17,6);
+            Oval(A(140,0xffffff),18,-8,5,4);
+            g.Restore(back);
+            Shape(dark,ink,2, -3,40,12,36,18,32,24,41,22,53,13,47,-3,49);
+            Oval(dark,13,42,13,12,2.3f);
+            // The three pairs of jointed limbs all originate on the thorax.
+            float kick=held?6*pulse:0;
+            Leg(-15,48,-25,58,-25-kick,71,false);
+            Leg(-5,48,8,58,10+kick,71,false);
+            Leg(-20,42,-44,46,-52,61+kick,false);
+            Leg(1,42,29,48,37,62-kick,false);
+            Oval(dark,-10,39,36,39,2.8f);
+            Oval(light,-12,38,27,28);
+            Shape(accent,C(0x204555),2,-30,22,-23,17,5,17,10,22,11,37,-30,38,-30,22);
+            if(kind==0)Star(-10,38,10,4,gold);
             if(kind==1) {
                 using(var p=Stroke(gold,3)){
-                    g.DrawLine(p,-2,40,-2,51);g.DrawLine(p,-2,40,7,37);
+                    g.DrawLine(p,-10,36,-10,45);g.DrawLine(p,-10,36,-3,34);
                 }
-                Oval(gold,-6,51,10,7);
+                Oval(gold,-14,45,10,7);
             }
-            if(kind==2)Oval(gold,0,43,13,13,1.8f);
-            if(kind==3)Flower(0,43,.7f);
-            if(kind==4)Star(0,42,9,12,C(0xffefa5));
-            Side(true,false);Side(false,false);
+            if(kind==2)Oval(gold,-10,39,12,12,1.8f);
+            if(kind==3)Flower(-10,38,.7f);
+            if(kind==4)Star(-10,38,9,12,C(0xffefa5));
+            bool wave=hover||held||state=="done";
+            Leg(-24,33,-49,33,wave?-70+pulse*5:-61,wave?11+pulse*3:20,true);
+            Leg(5,32,24,32,34,19+2*pulse,true);
         }
         void Head() {
-            Ear(true); Ear(false);
-            Shape(light,dark,2.9f, -52,6,-52,-16,-39,-35,0,-35, 39,-35,52,-16,52,6, 52,48,-52,48,-52,6);
-            if(kind==3){
-                Shape(white,C(0xffeacf),0,-49,7,-35,-8,-14,-1,0,12,14,-1,35,-8,49,7,49,45,-49,45,-49,7);
-            }
-            if(kind==0){
-                for(int i=-1;i<=1;i++)Oval(C(0xf3d7ba),i*9,-27,5,i==0?13:8);
-                Star(-36,-24,11,-12,gold);
-            }
+            Antenna(-1); Antenna(1);
+            Shape(light,dark,3,-47,4,-47,-17,-31,-34,0,-34,
+                  31,-34,47,-17,47,4,47,44,-47,44,-47,4);
+            Oval(A(110,0xffffff),-8,-25,24,6);
+            Oval(A(110,0xffffff),9,-24,5,4);
+            if(kind==0)Star(-34,-20,10,-12,gold);
             if(kind==1) {
-                Arc(ink,7,-51,-41,102,88,176,187);
-                Arc(accent,3,-51,-41,102,88,202,136);
+                Arc(ink,7,-47,-39,94,88,176,187);
+                Arc(accent,3,-47,-39,94,88,202,136);
                 for(int i=-1;i<=1;i+=2){
-                    Oval(accent,i*52,5,17,33,2.6f);
-                    Oval(C(0xffdf90),i*54,3,5,18);
+                    Oval(accent,i*47,5,16,30,2.6f);
+                    Oval(C(0xffdf90),i*49,3,5,16);
                 }
             }
-            if(kind==2){
-                Shape(C(0xbde368),accent,2,0,-32,-18,-31,-21,-42,-22,-49,-8,-50,-2,-42,0,-32);
-                Shape(C(0xe1f282),accent,2,0,-32,0,-49,8,-54,23,-55,22,-39,14,-32,0,-32);
+            if(kind==2) {
+                Shape(C(0xbde368),accent,1.8f,0,-30,-10,-29,-16,-36,-16,-44,-5,-44,-1,-39,0,-30);
+                Shape(C(0xe1f282),accent,1.8f,0,-30,0,-41,7,-48,17,-48,17,-36,10,-30,0,-30);
             }
-            if(kind==3)Flower(35,-22,1.15f);
-            if(kind==4){
-                Arc(C(0x9570d1),3,-25,-41,45,25,20,132);
-                Star(-32,-22,9,11,C(0xffdf6b));
+            if(kind==3)Flower(32,-21,1.02f);
+            if(kind==4) {
+                Oval(gold,-28,-19,18,18,1.5f);
+                Oval(light,-24,-23,14,14);
+                Star(-17,-15,5,11,gold);
             }
-            Oval(A(145,0xff908b),-33,14,14,8);Oval(A(145,0xff908b),33,14,14,8);
+            Oval(A(145,0xff908b),-31,14,13,7);Oval(A(145,0xff908b),31,14,13,7);
             Eye(true);Eye(false);
             Color face=kind==1?white:ink;
-            Oval(face,0,7,5.7f,4);
-            if(held)Oval(face,0,15,5,6);
-            else {
-                Arc(face,2,-8,7,8,8,0,148);
-                Arc(face,2,0,7,8,8,32,148);
-            }
+            if(held)Oval(face,0,13,7,8);
+            else Arc(face,2.5f,-7,4,14,12,18,144);
         }
         static void Caption(Graphics g,RectangleF rect,string text,Color dot,float size) {
             using(var path=new GraphicsPath()){
@@ -226,7 +223,7 @@ namespace OpenCoT {
                 g.TranslateTransform(95,y);
                 if(held)g.RotateTransform(-6);
                 art.Body();
-                g.TranslateTransform(0,(float)motion);
+                g.TranslateTransform(-13,-9+(float)motion);
                 g.RotateTransform((float)(hover&&!held?-6:motion*1.6));
                 art.Head();
                 g.Restore(body);
@@ -246,7 +243,7 @@ namespace OpenCoT {
             var frame=new Bitmap(size,size,PixelFormat.Format32bppPArgb);
             using(var g=Graphics.FromImage(frame)){
                 var art=new PetArt(g,id,"ready",1,false,false);
-                g.ScaleTransform(size/128f,size/128f);g.TranslateTransform(64,79);
+                g.ScaleTransform(size/128f,size/128f);g.TranslateTransform(64,80);
                 art.Head();
             }
             return frame;

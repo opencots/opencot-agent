@@ -66,9 +66,14 @@ def lease():
         processes.append(proc)
         return proc
 
+    # Cold GTK/AT-SPI startup competes with other desktop probes. Leave
+    # time for the controller to reply before its first 21 s RPC expires.
+    startup = time.monotonic() + 15
+
     def ready(args):
         proc = spawn(args, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
-        if not select.select([proc.stdout], [], [], 4)[0]:
+        remaining = min(8, startup - time.monotonic())
+        if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
             raise TimeoutError()
         return proc, proc.stdout.readline(512).strip()
 
