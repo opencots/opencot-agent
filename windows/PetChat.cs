@@ -28,7 +28,7 @@ namespace OpenCoT {
                 base.WndProc(ref m);
             }
         }
-        readonly CheckBox execute=new CheckBox { Text="本次执行任务",AccessibleName="本次执行任务，敏感操作需到网页审批", Visible=false };
+        readonly CheckBox execute=new CheckBox { Text="本次执行任务",AccessibleName="本次执行任务，需要确认时可在小窗核对", Visible=false };
         readonly MessageBoxInput draft=new MessageBoxInput {Name="draft",BorderStyle=BorderStyle.None,Multiline=true,
             ScrollBars=ScrollBars.None,AcceptsReturn=true,MaxLength=12000,AccessibleName="消息内容",ForeColor=ink};
         readonly Button submit=Btn("发送",true), add=Btn("新会话"),open=Btn("到网页继续"),

@@ -109,7 +109,9 @@ test('Telegram owner buttons and quoted replies require the bound sender and the
     add(3,'同意',{reply_to_message:{...parent,message_id:701+sent.indexOf(next)},forward_date:1})
     add(4,'拒绝',{reply_to_message:{...parent,message_id:701+sent.indexOf(next)}})
     await delivered('已拒绝本次操作')
-    await second.catch(()=>{})
+    const refusal=await second
+    assert.equal(refusal.execution.state,'denied')
+    assert.match(refusal.reply,/已拒绝/)
     const log=await request(home,'work',{action:'inbox'})
     assert.equal(log.recent[0].state,'denied')
   }finally{await stop()}
