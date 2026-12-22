@@ -1,3 +1,5 @@
+import {activity} from './pet-activity.mjs'
+import {reserveAccount} from './instance-lease.mjs'
 import { LiveChat,readUpload } from './live-chat.mjs'
 import { Dispatch } from './dispatch.mjs'
 import { Supervision } from './supervision.mjs'
@@ -13,7 +15,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { Core, chat } from './core.mjs'
 import { Identity } from './cloud.mjs'
 import { openChatModels, parseModelCommand } from './chat-models.mjs'
-import { conversations } from './workspace.mjs'
+import { conversations, checkSession } from './workspace.mjs'
 import { lockHome, load, version } from './profile.mjs'
 import { listen, status } from './ipc.mjs'
 import { Engines } from './engines.mjs'
@@ -47,7 +49,7 @@ export async function serve(home, report, transport, host, system) {
   delete process.env.OPENCOT_AGENT_API_KEY
   delete process.env.OPENCOT_AGENT_FALLBACK_API_KEY
   let core, timer, watchdog, closeIpc, telegram, tasks, shuttingDown = false
-  let health, accepting = false, mutations = 0
+  let releaseBot,health, accepting = false, mutations = 0
   let state = 'starting', lastError, restarts = 0, failures = 0, since
   const busy = new Set()
   const streams=new LiveChat()
@@ -133,6 +135,7 @@ export async function serve(home, report, transport, host, system) {
       await closeIpc?.()
       chatModels?.close()
     } finally {
+      releaseBot?.()
       unlock()
       finish()
     }
@@ -163,6 +166,12 @@ export async function serve(home, report, transport, host, system) {
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
     if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
+    if(method==='pet'){
+      if(remote)throw Error('桌宠仅在本机可用。')
+      checkSession(session)
+      const model=chatModels.current('agent-'+session)
+      return {state,model:model.unavailable?'':model.source?.model||'',...activity(tasks,work,telegram)}
+    }
     if(method==='progress'){
       if(remote)throw Error('仅限本机对话。')
       return streams.command(session,requestId,action)
@@ -359,6 +368,7 @@ export async function serve(home, report, transport, host, system) {
       // Fail before contacting Telegram if an older P0 runtime is installed.
       const check = await core.call('telegram.inspect', {})
       if (check.authorized !== false) throw new Error('Telegram owner verification unavailable.')
+      releaseBot=reserveAccount(home,'telegram',config.telegram)
       telegram = await openTelegram(home, config.telegram, token, current, transport, tasks, chatModels)
     }
     plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)

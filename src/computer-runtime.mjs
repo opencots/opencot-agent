@@ -22,7 +22,16 @@ const powershell=()=>join(process.env.SystemRoot,'System32','WindowsPowerShell',
 const allowedEnv=()=>Object.fromEntries(['SystemRoot','TEMP','TMP','LOCALAPPDATA','APPDATA','USERPROFILE','ProgramData','ProgramFiles','WINDIR']
   .filter(k=>process.env[k]).map(k=>[k,process.env[k]]))
 
+import {reserveDesktop} from './instance-lease.mjs'
 export class ComputerRuntime{
+  releaseDesktop(){
+    this.release?.()
+    this.release=null
+  }
+  async exclusive(action){
+    const done=this.release?null:reserveDesktop()
+    try{return await action()}finally{done?.()}
+  }
   constructor(plugins){
     this.plugins=plugins
     this.base=join(plugins.home,'computer')
@@ -35,9 +44,13 @@ export class ComputerRuntime{
       if(this.nativeWorker!==worker)return
       this.nativeWorker=null
       this.connection=null
+      this.releaseDesktop()
       onClose?.()
     }
-    const worker=relay?new DesktopRelay(close):new NativeDesktop(close,virtual)
+    if(!virtual)this.release=reserveDesktop()
+    let worker
+    try{worker=relay?new DesktopRelay(close):new NativeDesktop(close,virtual)}
+    catch(e){this.releaseDesktop();throw e}
     this.nativeWorker=worker
     this.connection={backend:relay?'native-bridge':virtual?'virtual':'native'}
     return worker
@@ -122,15 +135,17 @@ export class ComputerRuntime{
   async connect({port,ca,token}){
     ensure(!this.connection&&!this.child&&typeof ca==='string'&&ca.length<12000&&ca.startsWith('-----BEGIN CERTIFICATE-----')&&
       typeof token==='string'&&/^[!-~]{16,512}$/.test(token)&&Number.isInteger(port)&&port>=1024&&port<=65535)
+    this.release=reserveDesktop()
     this.connection={port,ca,token}
     try{
       const health=await this.call('health')
       if(health?.ready!==true){
         this.connection=null
+        this.releaseDesktop()
         return {ready:false}
       }
       return {ready:true}
-    }catch{this.connection=null;throw Error('控制器未就绪，请检查本机证书、端口和访问凭据。')}
+    }catch{this.connection=null;this.releaseDesktop();throw Error('控制器未就绪，请检查本机证书、端口和访问凭据。')}
   }
   async start(attach){
     windows()
@@ -141,6 +156,7 @@ export class ComputerRuntime{
     const path=await mkdtemp(join(this.base,'run-'))
     this.path=path
     try{
+      if(!attach)this.release=reserveDesktop()
       const {stdout}=await promisify(execFile)(powershell(),['-NoProfile','-NonInteractive','-File',script,
         '-Directory',path,'-Archive',this.archive],{windowsHide:true,timeout:90000,env:allowedEnv()})
       const {exe,cert,key}=JSON.parse(stdout)
@@ -164,7 +180,7 @@ export class ComputerRuntime{
       const child=this.child=spawn(powershell(),['-NoProfile','-NonInteractive','-File',script,'-Directory',dirname(exe),'-Serve'],
         {cwd:dirname(exe),env,windowsHide:true,stdio:['pipe','ignore','ignore']})
       child.stdin.on('error',()=>{})
-      const gone=()=>{if(this.child===child)this.connection=null}
+      const gone=()=>{if(this.child===child){this.connection=null;this.releaseDesktop()}}
       child.once('error',gone)
       child.once('exit',gone)
       this.connection={port,token,ca}
@@ -179,6 +195,7 @@ export class ComputerRuntime{
       throw Error()
     }catch(error){
       await this.stop()
+      if(error.message?.includes('其他实例'))throw error
       if(error.message==='desktop-unavailable')throw Error('桌面尚未就绪。请解除屏保或锁定，返回已登录的交互桌面后重试。')
       throw Error('控制器启动失败，请检查安装包、Windows 交互会话与权限。')
     }
@@ -193,6 +210,7 @@ export class ComputerRuntime{
       await closed
     }
     this.child=null
+    this.releaseDesktop()
     const path=this.path
     if(path){
       privateDir(this.base)

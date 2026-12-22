@@ -71,9 +71,9 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/app" --offline --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/opencot-agent-*.tgz
           export TEST_AGENT_CLI="$RUNNER_TEMP/app/node_modules/opencot-agent/src/cli.mjs"
           node "$TEST_AGENT_CLI" --version
-          tmp=$(mktemp -d /tmp/oc30.XXXXXXXX)
+          tmp=$(mktemp -d /tmp/oc33.XXXXXXXX)
           export TMPDIR="$(cd "$tmp" && pwd -P)"
-          node --test --test-concurrency=2 test/standalone.test.mjs test/dispatch.test.mjs test/library.test.mjs test/live-chat.test.mjs test/plugin-market.test.mjs test/skill-learning.test.mjs test/roles.test.mjs test/mcp.test.mjs test/desktop-relay.test.mjs test/channel-adapter.test.mjs test/projects.test.mjs test/workflows.test.mjs test/goal-acceptance.test.mjs test/engines.test.mjs test/engine-clients.test.mjs test/skill-processes.test.mjs test/runtime-routing.test.mjs test/skill-tools.test.mjs test/plugin-clients.test.mjs
+          node --test --test-concurrency=2 test/standalone.test.mjs test/dispatch.test.mjs test/library.test.mjs test/live-chat.test.mjs test/plugin-market.test.mjs test/skill-learning.test.mjs test/roles.test.mjs test/mcp.test.mjs test/desktop-relay.test.mjs test/channel-adapter.test.mjs test/projects.test.mjs test/workflows.test.mjs test/goal-acceptance.test.mjs test/engines.test.mjs test/engine-clients.test.mjs test/skill-processes.test.mjs test/runtime-routing.test.mjs test/skill-tools.test.mjs test/plugin-clients.test.mjs test/instances.test.mjs test/pet.test.mjs
           if [ "$RUNNER_OS" = Linux ]; then
             xvfb-run -a env OPENCOT_X11_FIXTURE=1 XDG_SESSION_TYPE=x11 node --test test/portable-desktop.test.mjs test/virtual-desktop.test.mjs
           else

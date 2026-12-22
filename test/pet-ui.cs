@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MIT
+// Exercise the real WinForms classes and JSONL bridge in a hidden message
+// loop. This fixture never calls Show(), changes the foreground window, uses
+// the clipboard or issues system keyboard or mouse events.
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace OpenCoT {
+    internal static class Agent {
+        internal static string Home;
+        internal const string Title="OpenCoT Agent · 小秘书";
+        internal const string InstanceName="小秘书";
+        internal static string Node;
+        internal static string Root;
+        internal static void Show(string text){throw new Exception(text);}
+        internal static ProcessStartInfo ProcessInfo(string command) {
+            var info=new ProcessStartInfo(Node,command){
+                UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Root,
+                RedirectStandardOutput=true,RedirectStandardError=true,
+                StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
+            };
+            info.EnvironmentVariables["OPENCOT_AGENT_HOME"]=Home;
+            return info;
+        }
+        static void Require(bool ok,string error){if(!ok)throw new Exception(error);}
+        static object Call(PetChat chat,string name,params object[] args){
+            return typeof(PetChat).GetMethod(name,BindingFlags.NonPublic|BindingFlags.Instance).Invoke(chat,args);
+        }
+        static T Field<T>(object target,string name){
+            return (T)target.GetType().GetField(name,BindingFlags.NonPublic|BindingFlags.Instance).GetValue(target);
+        }
+        static async Task Wait(Func<bool> test){
+            for(int i=0;i<300;i++) { if(test())return; await Task.Delay(50); }
+            throw new TimeoutException("Pet fixture timed out.");
+        }
+        static void Snapshot(Control parent,Bitmap target,int x,int y){
+            foreach(Control c in parent.Controls.Cast<Control>().Reverse()){
+                if(c.Text.Contains("待审批事项")||c is VScrollBar)continue;
+                var handle=c.Handle;
+                c.DrawToBitmap(target,new Rectangle(x+c.Left,y+c.Top,c.Width,c.Height));
+                Snapshot(c,target,x+c.Left,y+c.Top);
+            }
+        }
+        static async Task Exercise() {
+            foreach(string id in PetArt.Ids){
+                foreach(float scale in new[]{1f,1.5f,2f})using(var bmp=PetArt.Frame(scale,id,"测试","thinking",1.7,false,false,"新消息")){
+                    Require(bmp.GetPixel(0,0).A==0,"transparency");
+                    Require(bmp.GetPixel((int)(95*scale),(int)(108*scale)).A>250,"head");
+                    Require(bmp.Width>=(int)(PetArt.Width*scale),"scale");
+                }
+            }
+            using(var pet=new PetController(delegate{},delegate{})){
+                pet.Start();
+                await Wait(()=>pet.Profile!=null);
+                Require(!pet.Visible,"disabled by default");
+                await pet.Save(new{character="huazhi",x=20,y=15,notifications=false});
+                Require(pet.Profile.character=="huazhi"&&pet.Profile.y==15&&!pet.Profile.notifications,"character");
+                var bridge=Field<PetBridge>(pet,"bridge");
+                var check=await bridge.Call("state",new {session="pet"});
+                Require(check.state=="ready","daemon");
+                using(var chat=new PetChat(pet,bridge,delegate{},delegate{})){
+                    var hwnd=chat.Handle;
+                    var draft=Field<TextBox>(chat,"draft");
+                    var history=Field<PetConversation>(chat,"history");
+                    var choices=Field<PetChoice>(chat,"models");
+                    Func<bool> ready=()=>!Field<bool>(chat,"busy");
+                    chat.Status(check);
+                    Call(chat,"Reload");
+                    await Wait(ready);
+                    Require(choices.Count>=3,"models");
+                    Call(chat,"SelectModel","sol");
+                    await Wait(ready);
+                    Require(choices.Text.Contains("sol"),"selected");
+                    if(Environment.GetEnvironmentVariable("TEST_PET_SCREENSHOT")=="1") {
+                        Call(chat,"Reload");
+                        await Wait(ready);
+                        using(var bmp=new Bitmap(chat.Width,chat.Height)){
+                            chat.DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
+                            Snapshot(chat,bmp,8,31);
+                            bmp.Save(Path.Combine(Home,"pet-empty.png"),System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                    }
+                    draft.Text="今天做完了安装包，明天做回归测试。帮我整理一份简短的日报。";
+                    Call(chat,"SendOrCancel");
+                    await Wait(ready);
+                    Require(history.MessageText.Contains("今日进展")&&history.MessageText.Contains("做完了安装包"),"text result");
+                    if(Environment.GetEnvironmentVariable("TEST_PET_SCREENSHOT")=="1"){
+                        using(var bmp=new Bitmap(chat.Width,chat.Height)){
+                            chat.DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
+                            Snapshot(chat,bmp,8,31);
+                            bmp.Save(Path.Combine(Home,"pet-sample.png"),System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                    }
+                    Call(chat,"SelectSession","pet-two");
+                    await Wait(ready);
+                    Require(!history.MessageText.Contains("做完了安装包"),"session isolation");
+                    var slow=bridge.Call("send",new {session="pet-two",prompt="slow-one",requestId="d1f724b767c4459c84f89d7428ddb6d1"});
+                    var concurrent=await bridge.Call("state",new {session="pet-two"});
+                    Require(concurrent.state=="ready"&&(await slow).reply=="alpha","multiplex");
+                    Call(chat,"SelectSession","pet");
+                    await Wait(ready);
+                    Require(history.MessageText.Contains("做完了安装包")&&!history.MessageText.Contains("slow-one"),"history");
+                    draft.Text="hold-this-turn";
+                    Call(chat,"SendOrCancel");
+                    await Wait(()=>File.Exists(Path.Combine(Home,"pet-prompt-started")));
+                    Require(!ready(),"turn already completed before cancellation");
+                    Call(chat,"SendOrCancel");
+                    await Wait(ready);
+                    Require(Field<string>(chat,"requestId")==null,"in-progress request left behind");
+                    Require(!chat.Visible&&!pet.Visible,"unexpected interactive window");
+                    Require((await bridge.Config()).session=="pet","session persisted");
+                }
+            }
+        }
+        [STAThread]
+        public static int Main(string[] args) {
+            Console.OutputEncoding=new UTF8Encoding(false);
+            Home=args[0]; Node=args[1]; Root=args[2];
+            if(!File.Exists(Path.Combine(Home,"pet-fixture-marker")))return 2;
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            int code=1;
+            using(var context=new WindowsFormsSynchronizationContext()){
+                SynchronizationContext.SetSynchronizationContext(context);
+                context.Post(async ignored=>{
+                    try {await Exercise();code=0;}
+                    catch(Exception err){Console.Error.WriteLine(err);}
+                    finally{Application.ExitThread();}
+                },null);
+                Application.Run();
+            }
+            return code;
+        }
+    }
+}

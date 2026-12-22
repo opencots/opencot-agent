@@ -5,6 +5,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { join } from 'node:path'
 import { lstatSync, mkdirSync, readdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { bootstrapEntry } from './instances.mjs'
 import { load } from './profile.mjs'
 
 const DAY = 86400000
@@ -66,9 +67,7 @@ export class AccessStore {
   constructor(home, initialized = true) {
     if (!initialized) {
       mkdirSync(home, { recursive:true, mode:0o700 })
-      const known = ['workspace','instance.lock.sqlite','instance.lock.sqlite-journal',
-        'web-access.sqlite','web-access.sqlite-journal','.initializing.json','runtime.agent-id.sqlite','runtime.agent-id.sqlite-journal']
-      if (readdirSync(home).some(name => !known.includes(name))) throw new Error('Use a dedicated --home directory.')
+      if (readdirSync(home).some(name => !bootstrapEntry(home,name))) throw new Error('Use a dedicated --home directory.')
     }
     this.path = join(home, 'web-access.sqlite')
     this.use(db => db.exec(`

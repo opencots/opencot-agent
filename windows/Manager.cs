@@ -54,6 +54,11 @@ namespace OpenCoT {
                 image = "\"" + Path.Combine(root, HostFile) + "\"";
                 account = @"NT SERVICE\" + name;
                 home = Path.GetFullPath(d.Home);
+                if (action == "profiles") {
+                    ProtectInstances();
+                    Console.WriteLine("{\"ok\":true}");
+                    return 0;
+                }
                 if (action != "status" && !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
                     throw new InvalidOperationException("Run this service command in an elevated Windows terminal.");
                 if (action == "status") { Manage(action, d); return 0; }
@@ -173,6 +178,35 @@ namespace OpenCoT {
         static FileSystemAccessRule Access(SecurityIdentifier id, FileSystemRights rights) {
             return new FileSystemAccessRule(id, rights, InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit,
                 PropagationFlags.None, AccessControlType.Allow);
+        }
+
+        // A service grant on the legacy profile is inherited by its descendants.
+        // Protect this boundary before creating the first named instance. Do not
+        // rewrite an existing ACL or touch an existing service registration.
+        static void ProtectInstances() {
+            if (home.StartsWith(@"\\") || Path.GetPathRoot(home) == home)
+                throw new InvalidOperationException("Use a local agent profile.");
+            CheckDirectory(home);
+            string folder = Path.Combine(home, "instances");
+            var user = WindowsIdentity.GetCurrent().User;
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            if (!Directory.Exists(folder)) {
+                var acl = new DirectorySecurity();
+                acl.SetAccessRuleProtection(true, false);
+                foreach (var id in new[] {user, system, admins})
+                    acl.AddAccessRule(Access(id, FileSystemRights.FullControl));
+                Directory.CreateDirectory(folder, acl);
+            }
+            CheckDirectory(folder);
+            var current = Directory.GetAccessControl(folder);
+            if (!current.AreAccessRulesProtected) throw new InvalidOperationException("Unprotected instances directory.");
+            foreach (FileSystemAccessRule rule in current.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
+                var id = (SecurityIdentifier)rule.IdentityReference;
+                if (rule.AccessControlType == AccessControlType.Allow &&
+                    !id.Equals(user) && !id.Equals(system) && !id.Equals(admins))
+                    throw new InvalidOperationException("Shared instances directory.");
+            }
         }
 
         static void GrantHome(bool grant) {

@@ -44,6 +44,7 @@ footer { margin-top:auto; padding-top:40px }
 header { height:63px; background:white; border-bottom:1px solid var(--line); padding:0 var(--gutter); font-size:13px }
 .trail { color:var(--muted); gap:12px }
 .trail strong { font-weight:500 }
+.trail .instance-label { max-width:clamp(48px,17vw,228px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .trail button,#scrim { display:none }
 .sync { font-size:12px; color:var(--muted); gap:7px }
 .sync i { border-left:1px solid var(--line); height:17px }

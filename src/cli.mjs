@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { availableHome, instanceCommand, resolveInstance } from './instances.mjs'
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { randomUUID } from 'node:crypto'
@@ -12,6 +13,9 @@ import { operations } from './operations.mjs'
 import { manage, registration } from './windows.mjs'
 
 const help = 'opencot-agent ' + version + '\n' + [
+  '  instance list | instance resolve NAME',
+  '  instance create|start|stop|archive|restore NAME --confirm',
+  '  --instance NAME           Run another command for a named profile under --home',
   '  init [--model NAME] [--base-url URL] [--workspace DIR] [--force]',
   '       [--auth env|none | --key-stdin (Windows)]',
   '  start [--foreground]      Start the background service',
@@ -118,13 +122,14 @@ const help = 'opencot-agent ' + version + '\n' + [
 ].join('\n')
 
 const taskFlags = ['channel','name', 'cron', 'at', 'every', 'tz', 'missed', 'notify', 'quiet', 'limit', 'watch', 'message']
-const strings = ['home', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir',
+const strings = ['home','instance', 'model', 'base-url', 'workspace', 'auth', 'session', 'owner', 'bot', 'approval-ttl', 'dir',
   'port', 'listen','cert','key','hostname','role','days','before','kind', ...taskFlags]
 const switches = ['execute', 'help', 'version', 'json', 'force', 'key-stdin', 'foreground', 'probe', 'telegram', 'confirm', 'remote', 'desktop', 'allow-workspace','allow-fleet']
 const options = Object.fromEntries([...strings, ...switches,'service','account'].map(k => [k, {
   type: strings.includes(k) ? 'string' : 'boolean',
 }]))
 const allowed = {
+  instance:['confirm'],
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
@@ -151,13 +156,17 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['project','runtime','mcp','tool-skill','flow','dispatch','library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['instance','project','runtime','mcp','tool-skill','flow','dispatch','library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
-    if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
+    if (!(k==='instance'&&cmd!=='instance')&&!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
   }
 
-  const home = directory(flags.home)
+  const root = directory(flags.home)
+  if(cmd==='instance')return console.log(JSON.stringify(await instanceCommand(root,args,flags.confirm),null,flags.json?0:2))
+  const home = flags.instance ? resolveInstance(root,flags.instance).home : root
+  availableHome(home)
+  delete flags.instance
   if (['account','models','balance'].includes(cmd)) {
     const {modelCLI}=await import('./models.mjs')
     return console.log(JSON.stringify(await modelCLI(home,cmd,args,flags,input),null,flags.json?0:2))

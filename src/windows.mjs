@@ -59,6 +59,13 @@ async function native(home, action, payload) {
   })
 }
 
+// Only creates or inspects the fixed "instances" boundary under a user-owned root.
+export async function protectInstances(home) {
+  if (process.platform !== 'win32') return
+  if (process.arch !== 'x64') throw new Error('Named instances require Windows x64.')
+  await native(await canonical(home),'profiles')
+}
+
 async function canonical(home) {
   return realpath(home).catch(e => { if (e.code === 'ENOENT') return home; throw e })
 }

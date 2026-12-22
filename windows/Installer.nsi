@@ -21,6 +21,7 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "OpenCoT contributors"
 BrandingText "OpenCoT Agent   v${VERSION}   ·   Windows x64"
 !include "MUI2.nsh"
+!include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "Sections.nsh"
@@ -37,8 +38,10 @@ BrandingText "OpenCoT Agent   v${VERSION}   ·   Windows x64"
 !define MUI_HEADERIMAGE_UNBITMAP "header.bmp"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 OpenCoT Agent"
-!define MUI_WELCOMEPAGE_TEXT "在这台电脑上运行个人智能体，通过浏览器管理模型、任务和记忆。$\r$\n$\r$\n安装包已包含 Node.js 和 Rust 内核。安装仅对当前用户生效，不修改系统 PATH。$\r$\n$\r$\n更新会关闭托盘并停止此安装启动的普通实例。已有配置和数据会保留。"
+!define MUI_WELCOMEPAGE_TEXT "在这台电脑上运行个人智能体，通过浏览器管理模型、任务和记忆。$\r$\n$\r$\n安装包已包含 Node.js 和 Rust 内核。安装仅对当前用户生效，不修改系统 PATH。$\r$\n$\r$\n可以为多个智能体命名，单独配置模型和桌宠。升级时将关闭本安装的托盘并停止普通实例，保留各自的数据。"
 !insertmacro MUI_PAGE_WELCOME
+Page custom ProfilePage ProfileLeave
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipProfileComponents
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !define MUI_COMPONENTSPAGE_TEXT_TOP "选择快捷方式和启动方式。首次使用请先在浏览器中配置模型。"
 !insertmacro MUI_PAGE_COMPONENTS
@@ -62,6 +65,143 @@ Var Stage
 Var DesktopChoice
 Var LoginChoice
 Var ServiceChoice
+Var CurrentInstall
+Var DataRoot
+Var ProfileAction
+Var ProfileName
+Var ProfileInput
+Var ProfilePreview
+Var ProfileRadio
+Var PrimaryRadio
+Var ManagerRadio
+Var ProfileDesktop
+Var ProfileLogin
+Var ProfilePet
+Var PetChoice
+Var NamedDesktop
+Var NamedLogin
+
+; The binary is shared. Creating a second profile with the current installer
+; does not replace running binaries or modify the primary startup preference.
+Function OnProfileChange
+  Pop $0
+  ${NSD_GetText} $ProfileInput $ProfileName
+  ${NSD_GetState} $ProfileRadio $1
+  EnableWindow $ProfileInput $1
+  EnableWindow $ProfileDesktop $1
+  EnableWindow $ProfileLogin $1
+  ${If} $1 == ${BST_CHECKED}
+    ${NSD_SetText} $ProfilePreview "$DataRoot\instances\$ProfileName"
+  ${Else}
+    ${NSD_SetText} $ProfilePreview "默认实例保留原目录。所有实例共享主程序，单独保存配置和记忆。"
+  ${EndIf}
+  ${NSD_GetState} $PrimaryRadio $2
+  ${If} $2 == ${BST_CHECKED}
+    ${NSD_Uncheck} $ProfilePet
+  ${EndIf}
+  IntOp $2 $2 | $1
+  EnableWindow $ProfilePet $2
+FunctionEnd
+
+Function ProfilePage
+  !insertmacro MUI_HEADER_TEXT "设置智能体" "为新智能体命名，或管理已有实例。"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateRadioButton} 0 0 100% 14u "新建命名智能体"
+  Pop $ProfileRadio
+  ${NSD_CreateText} 12u 16u 94% 14u "$ProfileName"
+  Pop $ProfileInput
+  SendMessage $ProfileInput ${EM_LIMITTEXT} 32 0
+  ${NSD_CreateLabel} 12u 34u 94% 22u ""
+  Pop $ProfilePreview
+  ${NSD_CreateCheckbox} 12u 57u 130u 14u "创建桌面快捷方式"
+  Pop $ProfileDesktop
+  ${NSD_SetState} $ProfileDesktop $NamedDesktop
+  ${NSD_CreateCheckbox} 144u 57u 144u 14u "登录时自动启动"
+  Pop $ProfileLogin
+  ${NSD_SetState} $ProfileLogin $NamedLogin
+  ${NSD_CreateRadioButton} 0 80u 100% 14u "安装或升级共享程序，使用原有默认实例"
+  Pop $PrimaryRadio
+  ${NSD_CreateRadioButton} 0 100u 100% 14u "打开管理中心（新建、启停、归档和恢复）"
+  Pop $ManagerRadio
+  ${If} $CurrentInstall != 1
+    ShowWindow $ManagerRadio ${SW_HIDE}
+  ${EndIf}
+  ${NSD_CreateCheckbox} 0 124u 100% 14u "启用桌宠，点击即可聊天（未选时保留原设置）"
+  Pop $ProfilePet
+  ${NSD_SetState} $ProfilePet $PetChoice
+  ${If} $ProfileAction == "new"
+    ${NSD_Check} $ProfileRadio
+  ${Else}
+    ${NSD_Check} $PrimaryRadio
+  ${EndIf}
+  ${NSD_OnClick} $ProfileRadio OnProfileChange
+  ${NSD_OnClick} $PrimaryRadio OnProfileChange
+  ${NSD_OnClick} $ManagerRadio OnProfileChange
+  ${NSD_OnChange} $ProfileInput OnProfileChange
+  Push 0
+  Call OnProfileChange
+  nsDialogs::Show
+FunctionEnd
+
+Function CreateProfile
+  ClearErrors
+  ExecWait '"${APP}" --setup-create "$ProfileName" $NamedDesktop $NamedLogin $PetChoice' $0
+  ${If} ${Errors}
+    StrCpy $0 1
+    MessageBox MB_ICONSTOP|MB_OK "无法运行已安装的程序，请检查安装目录。"
+  ${EndIf}
+FunctionEnd
+
+Function ProfileLeave
+  ${NSD_GetState} $ManagerRadio $0
+  ${If} $0 == ${BST_CHECKED}
+  ${AndIf} $CurrentInstall == 1
+    Exec '"$Previous\app\${EXE}" --manager'
+    Quit
+  ${EndIf}
+  ${NSD_GetState} $ProfilePet $PetChoice
+  ${NSD_GetState} $ProfileRadio $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $ProfileAction "new"
+    ${NSD_GetText} $ProfileInput $ProfileName
+    ${NSD_GetState} $ProfileDesktop $NamedDesktop
+    ${NSD_GetState} $ProfileLogin $NamedLogin
+    ; Neither quote nor backslash can be interpolated into a quoted argument.
+    ; The launcher and CLI also validate names before touching the registry.
+    StrCpy $0 $ProfileName
+    System::Call 'shlwapi::StrChrW(w r0, i 34)p.r1'
+    System::Call 'shlwapi::StrChrW(w r0, i 92)p.r2'
+    ${If} $1 != 0
+    ${OrIf} $2 != 0
+    ${OrIf} $ProfileName == ""
+    ${OrIf} $ProfileName == "默认"
+      MessageBox MB_ICONEXCLAMATION|MB_OK "请输入其他名称，可使用中文、英文字母、数字或下划线。"
+      Abort
+    ${EndIf}
+    ${If} $CurrentInstall == 1
+      StrCpy $INSTDIR $Previous
+      Call CreateProfile
+      ${If} $0 != 0
+        Abort
+      ${EndIf}
+      Exec '"${APP}" --open --instance "$ProfileName"'
+      Quit
+    ${EndIf}
+  ${Else}
+    StrCpy $ProfileAction "primary"
+  ${EndIf}
+FunctionEnd
+
+Function SkipProfileComponents
+  ${If} $ProfileAction == "new"
+    Abort
+  ${EndIf}
+FunctionEnd
+
 
 !macro Fail text
   MessageBox MB_ICONSTOP|MB_OK "${text}" /SD IDOK
@@ -240,12 +380,20 @@ Section "主程序和开始菜单快捷方式" Core
 SectionEnd
 
 Section "创建桌面快捷方式" Desktop
+  ${If} $ProfileAction == "new"
+    Goto desktop_done
+  ${EndIf}
   CreateShortCut "$DESKTOP\${LINK}" "${APP}"
   StrCpy $DesktopChoice 1
+  desktop_done:
 SectionEnd
 Section /o "登录后自动启动托盘和普通实例" Login
+  ${If} $ProfileAction == "new"
+    Goto login_done
+  ${EndIf}
   WriteRegStr HKCU "${RUN}" "OpenCoTAgent" '"${APP}" --startup'
   StrCpy $LoginChoice 1
+  login_done:
 SectionEnd
 Section /o "首次启动时注册 Windows 系统服务" Service
   StrCpy $ServiceChoice 1
@@ -259,6 +407,17 @@ SectionEnd
 !macroend
 
 Section -Finish
+  ${If} $ProfileAction == "new"
+    Call CreateProfile
+    ${If} $0 != 0
+      StrCpy $ProfileAction "manage"
+      MessageBox MB_ICONEXCLAMATION|MB_OK "主程序已安装。请在智能体管理中心核对创建结果和选项。"
+    ${EndIf}
+    Goto profile_done
+  ${EndIf}
+  ${If} $PetChoice == 1
+    ExecWait '"${APP}" --setup-pet' $0
+  ${EndIf}
   ${If} $LoginChoice != 1
     !insertmacro RemoveRun
   ${EndIf}
@@ -268,6 +427,7 @@ Section -Finish
     Delete "$DESKTOP\${LINK}"
   ${EndIf}
   WriteRegDWORD HKCU "${ARP}" "Desktop" $DesktopChoice
+  profile_done:
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
@@ -293,7 +453,23 @@ Function .onInit
   ${EndIf}
   ReadRegStr $Previous HKCU "${ARP}" "InstallLocation"
   StrCpy $DesktopChoice 0
+  StrCpy $CurrentInstall 0
+  StrCpy $ProfileName "小秘书"
+  StrCpy $NamedDesktop 1
+  StrCpy $NamedLogin 0
+  StrCpy $PetChoice 0
+  StrCpy $ProfileAction "primary"
+  ReadEnvStr $DataRoot "OPENCOT_AGENT_HOME"
+  ${If} $DataRoot == ""
+    ReadEnvStr $DataRoot "USERPROFILE"
+    StrCpy $DataRoot "$DataRoot\.opencot-agent"
+  ${EndIf}
   ${If} $Previous != ""
+    ReadRegStr $0 HKCU "${ARP}" "DisplayVersion"
+    ${If} $0 == "${VERSION}"
+    ${AndIf} ${FileExists} "$Previous\app\${EXE}"
+      StrCpy $CurrentInstall 1
+    ${EndIf}
     ReadRegDWORD $0 HKCU "${ARP}" "Desktop"
     ${If} $0 != 1
       !insertmacro UnselectSection ${Desktop}
@@ -302,6 +478,10 @@ Function .onInit
     ${If} $0 == '"$Previous\app\${EXE}" --startup'
       !insertmacro SelectSection ${Login}
     ${EndIf}
+  ${Else}
+    IfSilent +3
+    StrCpy $ProfileAction "new"
+    StrCpy $PetChoice 1
   ${EndIf}
 FunctionEnd
 
@@ -315,7 +495,11 @@ Function .onInstFailed
 FunctionEnd
 
 Function Launch
-  ${If} $ServiceChoice == 1
+  ${If} $ProfileAction == "new"
+    Exec '"${APP}" --open --instance "$ProfileName"'
+  ${ElseIf} $ProfileAction == "manage"
+    Exec '"${APP}" --manager'
+  ${ElseIf} $ServiceChoice == 1
     Exec '"${APP}" --install-service'
   ${Else}
     Exec '"${APP}"'
@@ -348,6 +532,13 @@ Section "Uninstall"
   ${If} $1 != 0
     busy:
     !insertmacro Fail "程序正在使用中，请先停止实例再重试。"
+  ${EndIf}
+  !insertmacro CheckIdle
+  ClearErrors
+  ExecWait '"${APP}" --cleanup-links' $1
+  IfErrors busy
+  ${If} $1 != 0
+    Goto busy
   ${EndIf}
   !insertmacro CheckIdle
   SetOutPath "$TEMP"

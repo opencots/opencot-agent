@@ -460,7 +460,7 @@ export class Computer{
       if(['install','remove','connect','virtual','launch','launch-noca','open'].includes(action)){
         ensure(o.confirm===true,'请确认本次操作。')
         this.preview=this.windows=null
-        if(action==='open')await launchApp(o.app)
+        if(action==='open')await this.runtime.exclusive(()=>launchApp(o.app))
         else if(action==='launch'||action==='virtual')await this.runtime.launch(()=>this.stop(),action==='virtual')
         else if(action==='launch-noca')await this.runtime.start()
         else if(action==='connect'){
@@ -479,7 +479,7 @@ export class Computer{
         const windows=async()=> (await this.runtime.call('windows',{pid:target.pid})).windows
         const fresh=await windows()
         ensure(fresh.length===1&&onScreen(fresh[0],target)&&!protectedTarget(target),stale)
-        await focusApp(target.pid)
+        await this.runtime.exclusive(()=>focusApp(target.pid))
         ensure((await windows()).some(w=>onScreen(w,target)&&w.focused),'请手动切换至所选窗口。')
         return {focused:true}
       }

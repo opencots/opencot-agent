@@ -44,7 +44,7 @@ async function stage(from,name) {
 await stage(join(build,node,'node.exe'),'node.exe')
 await stage(join(build,node,'LICENSE'),'LICENSE-NODE.txt')
 await stage(join(nsis,'COPYING'),'LICENSE-NSIS.txt')
-for (const name of ['package.json','LICENSE','README.md','windows/shell.mjs','windows/Computer.ps1','runtime/opencot-host-core.exe',
+for (const name of ['package.json','LICENSE','README.md','windows/shell.mjs','windows/pet.mjs','windows/Computer.ps1','runtime/opencot-host-core.exe',
   'runtime/opencot-service.exe','runtime/opencot-desktop.exe','runtime/platform.json','kernel/LICENSE','kernel/LICENSE-GPL-3.0',
   'kernel/NOTICE','kernel/THIRD-PARTY-RUST.html','kernel/native/opencot-llm-rs/NOTICE',
   'src/web/index.html','src/web/app.js','src/web/models.js','src/web/extensions.js','src/web/work.js','src/web/engines.js','src/web/tool-skills.js','src/web/flows.js','src/web/projects.js','src/web/roles.js','src/web/computer.js','src/web/fleet.js','src/web/library.js','src/web/dispatch.js','src/web/workbench.js','src/web/chat-tools.js','src/web/market.js','src/web/theme.css',
@@ -61,7 +61,8 @@ await writeFile(join(build,'Version.cs'),'using System.Reflection;\n[assembly: A
   '[assembly: AssemblyProduct("OpenCoT Agent")]\n[assembly: AssemblyCompany("OpenCoT")]\n'+
   '[assembly: AssemblyVersion("'+version+'.0")]\n[assembly: AssemblyInformationalVersion("'+version+'")]\n')
 run(csc,[...compile,'/target:winexe','/win32icon:agent.ico','/reference:System.Web.Extensions.dll',
-  '/out:payload\\OpenCoT Agent.exe','Version.cs',join(root,'windows','Tray.cs')])
+  '/out:payload\\OpenCoT Agent.exe','Version.cs',join(root,'windows','Tray.cs'),
+  ...(await readdir(join(root,'windows'))).filter(name=>/^(Instance|Pet)[A-Za-z]+\.cs$/.test(name)).sort().map(name=>join(root,'windows',name))])
 files.push('OpenCoT Agent.exe')
 run(join(app,'node.exe'),['src/cli.mjs','--version'],app)
 

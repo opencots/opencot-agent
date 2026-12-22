@@ -1,3 +1,4 @@
+import { availableHome, bootstrapEntry, claimBot, workspaceBoundary } from './instances.mjs'
 import { mkdir, readFile, realpath, stat, writeFile, rename, readdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, relative, isAbsolute, sep } from 'node:path'
@@ -18,13 +19,14 @@ export async function save(path, data) {
   await rename(temp, path)
 }
 
-export async function lockHome(home, recover = false) {
+export async function lockHome(home, recover = false, archive = false) {
   // An OS-backed lock is released even if the supervisor is killed. The file
   // contains no runtime data and never opens the kernel's own SQLite database.
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(join(home, 'instance.lock.sqlite'))
   try {
     db.exec('BEGIN EXCLUSIVE')
+    if(!archive) availableHome(home)
     if (!recover) await stat(join(home, 'restore.pending')).then(() => {
       throw new Error('Interrupted restore. Run opencot-agent backup recover before starting.')
     }, e => { if (e.code !== 'ENOENT') throw e })
@@ -110,7 +112,9 @@ export function validate(config) {
 
 async function checkWorkspace(home, workspace) {
   const root = await realpath(workspace)
-  const path = relative(root, await realpath(home))
+  const canonical = await realpath(home)
+  workspaceBoundary(canonical,root)
+  const path = relative(root, canonical)
   if (!isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep)) {
     throw new Error('Workspace must not expose the profile directory. Choose a separate folder.')
   }
@@ -148,7 +152,9 @@ export async function configureTelegram(home, action, flags) {
     } else if (action === 'unbind') {
       delete config.telegram
     } else throw new Error('Expected bind or unbind.')
-    await save(join(home, 'config.json'), config)
+    const persist=()=>save(join(home,'config.json'),config)
+    if(config.telegram)await claimBot(home,config.telegram.botId,persist)
+    else await persist()
     return { state: config.telegram ? 'bound' : 'unbound', owner: config.telegram?.ownerId,
       bot: config.telegram?.botId, approvalTtl: config.telegram?.ttl }
   } finally { unlock() }
@@ -168,8 +174,7 @@ export async function initialize(home, flags, storeKey, expected) {
       const name = existing ? 'config.json' : '.initializing.json'
       const current = JSON.parse(await readFile(join(home, name), 'utf8'))
       if (current.product !== 'opencot-agent') throw new Error('Not an opencot-agent profile.')
-    } else if (contents.some(f => !['workspace', 'instance.lock.sqlite', 'instance.lock.sqlite-journal',
-      'web-access.sqlite', 'web-access.sqlite-journal', 'runtime.agent-id.sqlite', 'runtime.agent-id.sqlite-journal'].includes(f))) {
+    } else if (contents.some(f => !bootstrapEntry(home,f))) {
       throw new Error('Select a dedicated, empty --home directory.')
     }
     return existing
@@ -193,6 +198,7 @@ export async function initialize(home, flags, storeKey, expected) {
       ...(flags.source??{name:previous?.name}),catalog:previous?.catalog||[],
       workspace: resolve(flags.workspace || join(home, 'workspace')),
     })
+    workspaceBoundary(home,config.workspace)
     await mkdir(config.workspace, { recursive: true, mode: 0o700 })
     config.workspace = await checkWorkspace(home, config.workspace)
     const marker = join(home, '.initializing.json')

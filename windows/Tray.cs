@@ -30,14 +30,24 @@ namespace OpenCoT {
     }
 
     static class Agent {
-        internal const string Title = "OpenCoT Agent";
+        internal static string InstanceName = "默认";
+        internal static string Title { get { return "OpenCoT Agent · " + InstanceName; } }
         internal static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
-        internal static readonly string Home = Path.GetFullPath(Environment.GetEnvironmentVariable("OPENCOT_AGENT_HOME")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".opencot-agent"));
+        internal static readonly string DataRoot = Path.GetFullPath(Environment.GetEnvironmentVariable("OPENCOT_AGENT_HOME")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".opencot-agent")).TrimEnd('\\','/');
+        internal static string Home = DataRoot;
         internal static readonly string Node = Path.Combine(Root, "node.exe");
         internal static readonly string Identity = WindowsIdentity.GetCurrent().User.Value;
-        internal static readonly string Channel = @"Local\OpenCoT.Agent." + Identity + "." + BitConverter.ToString(
-            SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes((Root + "|" + Home).ToLowerInvariant())), 0, 12);
+        internal static string ChannelFor(string home) {
+            using (var sha = SHA256.Create()) return @"Local\OpenCoT.Agent." + Identity + "." + BitConverter.ToString(
+                sha.ComputeHash(Encoding.UTF8.GetBytes((Root + "|" + home).ToLowerInvariant())), 0, 12);
+        }
+        internal static string Channel { get { return ChannelFor(Home); } }
+        internal static string ManagerChannel { get { return ChannelFor(DataRoot) + ".manager"; } }
+        internal static string ShortTitle(string suffix) {
+            string text = Title + suffix;
+            return text.Length <= 63 ? text : text.Substring(0, 62) + "…";
+        }
 
         internal static void Show(string message) {
             MessageBox.Show(message, Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -48,7 +58,7 @@ namespace OpenCoT {
                 MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
 
-        internal static ProcessStartInfo ProcessInfo(string command) {
+        internal static ProcessStartInfo ProcessInfo(string command, string home = null) {
             var p = new ProcessStartInfo(Node, command) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Root,
                 RedirectStandardOutput = true, RedirectStandardError = true,
@@ -56,14 +66,14 @@ namespace OpenCoT {
             };
             p.EnvironmentVariables.Remove("NODE_OPTIONS");
             p.EnvironmentVariables.Remove("NODE_PATH");
-            p.EnvironmentVariables["OPENCOT_AGENT_HOME"] = Home;
+            p.EnvironmentVariables["OPENCOT_AGENT_HOME"] = home ?? Home;
             return p;
         }
 
         // All commands are fixed verbs. Credentials only go through the child environment.
-        internal static Instance Run(string command, string[] credentials = null) {
+        internal static Instance Run(string command, string[] credentials = null, string home = null) {
             bool helper = command == "inspect" || command == "check";
-            var p = ProcessInfo(helper ? "windows/shell.mjs " + command : "src/cli.mjs " + command + " --json");
+            var p = ProcessInfo(helper ? "windows/shell.mjs " + command : "src/cli.mjs " + command + " --json", home);
             if (credentials != null) {
                 p.EnvironmentVariables["OPENCOT_AGENT_API_KEY"] = credentials[0];
                 p.EnvironmentVariables["OPENCOT_AGENT_FALLBACK_API_KEY"] = credentials[1];
@@ -145,32 +155,55 @@ namespace OpenCoT {
             // UAC must not silently switch the profile to a different administrator.
             string path = Convert.ToBase64String(Encoding.UTF8.GetBytes(Home));
             using (var admin = Process.Start(new ProcessStartInfo(Application.ExecutablePath,
-                "--service-action " + action + " " + Identity + " " + path) {
+                "--service-action " + action + " " + Identity + " " + path + InstanceLauncher.Suffix(InstanceName)) {
                     UseShellExecute = true, Verb = "runas", WorkingDirectory = Root })) {
                 admin.WaitForExit();
                 return admin.ExitCode == 0;
             }
         }
 
-        static void Signal(string command) {
+        internal static void Signal(string command, string channel = null) {
             EventWaitHandle e;
-            if (EventWaitHandle.TryOpenExisting(Channel + command, out e))
+            if (EventWaitHandle.TryOpenExisting((channel ?? Channel) + command, out e))
                 using (e) e.Set();
         }
 
-        // Keep unrelated npm instances and independent SCM deployments intact.
+        // Close only this instance's tray. Wait for the UI to release its
+        // pipes before archiving or updating. The daemon is a separate process.
+        internal static bool CloseUI(string channel) {
+            Signal("quit", channel);
+            using (var gate = new Mutex(false, channel)) {
+                try { if (!gate.WaitOne(12000)) return false; }
+                catch (AbandonedMutexException) { }
+                gate.ReleaseMutex();
+                return true;
+            }
+        }
+
         static int Prepare(bool uninstall) {
-            if (uninstall && Run("inspect").installed) return 3;
-            Signal("quit");
-            using (var gate = new Mutex(false, Channel)) {
+            if (!CloseUI(ManagerChannel)) return 2;
+            var entries = InstanceLauncher.List();
+            if (uninstall) foreach (var item in entries) if (item.service) return 3;
+            foreach (var item in entries) {
+                if (item.archived) continue;
+                int code = PrepareOne(item.home, uninstall);
+                if (code != 0) return code;
+            }
+            return 0;
+        }
+        // Keep unrelated npm instances and independent SCM deployments intact.
+        static int PrepareOne(string home, bool uninstall) {
+            var channel = ChannelFor(home);
+            Signal("quit", channel);
+            using (var gate = new Mutex(false, channel)) {
                 try { if (!gate.WaitOne(12000)) return 2; }
                 catch (AbandonedMutexException) { }
                 try {
-                    Instance state = Run("inspect");
+                    Instance state = Run("inspect", null, home);
                     if (state.installed) return uninstall ? 3 : 0;
                     if (state.pid > 0) using (var worker = Process.GetProcessById(state.pid)) {
                         if (String.Equals(worker.MainModule.FileName, Node, StringComparison.OrdinalIgnoreCase)) {
-                            Run("stop");
+                            Run("stop", null, home);
                             if (!worker.WaitForExit(12000)) return 2;
                         }
                     }
@@ -185,17 +218,38 @@ namespace OpenCoT {
             Application.SetCompatibleTextRenderingDefault(false);
             string act = args.Length == 0 ? "--open" : args[0];
             try {
+                if (DataRoot.Length < 4) throw new InvalidOperationException("请选择独立数据目录。");
+                if ((act == "--manager" && args.Length == 1) ||
+                    (args.Length == 0 && File.Exists(Path.Combine(DataRoot,"instances.json"))))
+                    return InstanceManager.Open();
+                if (act == "--setup-create" && args.Length == 5) {
+                    InstanceLauncher.Create(args[1], args[2] == "1", args[3] == "1", args[4] == "1");
+                    return 0;
+                }
+                if (act == "--setup-pet" && args.Length == 1) { InstanceLauncher.PetOn(Home); return 0; }
+                if (act == "--cleanup-links" && args.Length == 1) {
+                    foreach (var item in InstanceLauncher.List()) Shortcuts.Remove(item);
+                    return 0;
+                }
+                if (act == "--service-action" && (args.Length < 4 || args[2] != Identity)) return 1;
+                if (args.Length >= 3 && args[args.Length - 2] == "--instance") {
+                    var selected = InstanceLauncher.Command("resolve",args[args.Length - 1]);
+                    InstanceName = selected.name;
+                    Home = selected.home;
+                    Array.Resize(ref args, args.Length - 2);
+                }
                 if (act == "--service-action" && args.Length == 4 && args[2] == Identity &&
                     args[3] == Convert.ToBase64String(Encoding.UTF8.GetBytes(Home))) return ControlService(args[1]);
+                if (args.Length > 1) throw new ArgumentException("无效参数。");
                 if (act == "--prepare-update" || act == "--prepare-remove") return Prepare(act == "--prepare-remove");
                 if (act == "--quit") { Signal("quit"); return 0; }
-                if (act != "--open" && act != "--startup" && act != "--install-service")
+                if (act != "--open" && act != "--startup" && act != "--install-service" && act != "--chat" && act != "--pet" && act != "--start" && act != "--stop" && act != "--manage-service")
                     throw new ArgumentException("请使用原 Windows 用户确认服务管理。");
                 using (var gate = new Mutex(false, Channel)) {
                     bool owned;
                     try { owned = gate.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
                     if (!owned) {
-                        if (act != "--startup") Signal(act == "--open" ? "open" : "install");
+                        if (act != "--startup") Signal(Tray.ActionName(act));
                         return 0;
                     }
                     try { using (var tray = new Tray(act)) Application.Run(tray); }
@@ -203,7 +257,7 @@ namespace OpenCoT {
                 }
                 return 0;
             } catch (Exception e) {
-                if (!act.StartsWith("--prepare-")) Show(e.GetBaseException().Message);
+                if (!act.StartsWith("--prepare-") && act != "--cleanup-links" && act != "--startup") Show(e.GetBaseException().Message);
                 return 1;
             }
         }
@@ -216,19 +270,33 @@ namespace OpenCoT {
         readonly EventWaitHandle open = new EventWaitHandle(false, EventResetMode.AutoReset, Agent.Channel + "open");
         readonly EventWaitHandle quit = new EventWaitHandle(false, EventResetMode.AutoReset, Agent.Channel + "quit");
         readonly EventWaitHandle install = new EventWaitHandle(false, EventResetMode.AutoReset, Agent.Channel + "install");
-        readonly ToolStripItem status, toggle;
+        readonly ToolStripItem status, toggle, petToggle;
+        readonly PetController pet;
+        readonly string[] actions = { "chat","pet","start","stop","manage" };
+        readonly EventWaitHandle[] requests;
+        bool petStarted;
         Process console;
         bool busy, closing, waiting;
         int ticks;
         string pending;
 
+        internal static string ActionName(string act) {
+            return act == "--install-service" ? "install" : act == "--manage-service" ? "manage" : act.Substring(2);
+        }
+
         internal Tray(string act) {
-            icon = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath), Text = Agent.Title,
+            requests = Array.ConvertAll(actions, s => new EventWaitHandle(false, EventResetMode.AutoReset, Agent.Channel + s));
+            pet = new PetController(() => Dispatch("console"), OpenManager);
+            icon = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath), Text = Agent.ShortTitle(""),
                 ContextMenuStrip = menu, Visible = true };
             status = menu.Items.Add("正在连接…");
             status.Enabled = false;
             menu.Items.Add(new ToolStripSeparator());
-            Add("打开管理控制台", "console").Font = new Font(menu.Font, FontStyle.Bold);
+            Add("快捷聊天", "chat").Font = new Font(menu.Font, FontStyle.Bold);
+            petToggle = Add("显示桌宠", "pet");
+            menu.Opening += (s,e) => petToggle.Text = pet.Visible ? "隐藏桌宠" : "显示桌宠";
+            Add("打开管理控制台", "console");
+            Add("智能体管理中心", "manager");
             menu.Items.Add(new ToolStripSeparator());
             Add("启动服务", "start");
             Add("停止服务", "stop");
@@ -240,7 +308,7 @@ namespace OpenCoT {
             menu.Items.Add(new ToolStripSeparator());
             Add("退出托盘", "quit");
             icon.DoubleClick += (s,e) => Dispatch("open");
-            pending = act == "--startup" ? "startup" : act == "--install-service" ? "install" : "open";
+            pending = ActionName(act);
             events.Tick += Tick;
             events.Start();
         }
@@ -255,6 +323,8 @@ namespace OpenCoT {
             if (closing) { ExitThread(); return; }
             if (install.WaitOne(0)) pending = "install";
             if (open.WaitOne(0)) pending = "open";
+            for (int i = 0; i < requests.Length && pending == null; i++)
+                if (requests[i].WaitOne(0)) pending = actions[i];
             if (pending != null) {
                 string command = pending;
                 pending = null;
@@ -309,7 +379,7 @@ namespace OpenCoT {
             string mode = state.installed ? "Windows 服务" : "本机实例";
             string label = !state.configured ? "待配置" : !state.valid ? "配置异常" :
                 state.state == "ready" ? "运行中" : state.state == "stopped" ? "已停止" : "正在连接";
-            icon.Text = Agent.Title + " · " + label;
+            icon.Text = Agent.ShortTitle(" · " + label);
             status.Text = mode + "   ·   " + label;
             toggle.Text = state.installed ? "移除 Windows 服务…" : "注册 Windows 服务…";
         }
@@ -347,11 +417,24 @@ namespace OpenCoT {
             }
         }
 
+        void OpenManager() {
+            try { InstanceLauncher.Launch("manager", "默认"); }
+            catch (Exception e) { Agent.Show(e.Message); }
+        }
+
         async void Dispatch(string cmd) {
             if (cmd == "quit") { closing = true; return; }
-            if (busy) { if (cmd == "open" || cmd == "console") pending = cmd; return; }
+            if (cmd == "manager") { OpenManager(); return; }
+            if (busy) { if (cmd != "refresh") pending = cmd; return; }
             busy = true;
             try {
+                if (!petStarted) {
+                    petStarted = true;
+                    if (cmd != "pet" && File.Exists(Path.Combine(Agent.Home, "pet.json"))) {
+                        try { pet.Start(); } catch { Notice("未能读取桌宠设置，可从托盘重试。"); }
+                    }
+                }
+                if (cmd == "pet") { pet.Toggle(); return; }
                 if (cmd == "console") { await Browser(); return; }
                 if (cmd == "check") {
                     var update = await Run("check");
@@ -366,12 +449,16 @@ namespace OpenCoT {
                     if (waiting && state.valid) await Manage(state, true);
                     return;
                 }
-                if (cmd == "open" || cmd == "startup") {
-                    if (state.valid && state.state == "stopped" && (!state.installed || cmd == "open")) {
+                if (cmd == "open" || cmd == "startup" || cmd == "chat") {
+                    if (state.valid && state.state == "stopped" && (!state.installed || cmd != "startup")) {
                         try { await Change(state, "start"); }
                         catch { Notice("自动启动未完成，请在控制台检查模型凭据或服务权限。"); }
                     }
                     if (cmd == "open") await Browser();
+                    if (cmd == "chat") {
+                        if (!state.valid) await Browser();
+                        else pet.Chat();
+                    }
                 } else if (cmd == "install" || cmd == "manage") {
                     if (!state.valid && !state.installed) await Browser();
                     await Manage(state, cmd == "install");
@@ -392,6 +479,8 @@ namespace OpenCoT {
         protected override void Dispose(bool disposing) {
             if (disposing) {
                 events.Dispose();
+                foreach (var e in requests) e.Dispose();
+                pet.Dispose();
                 icon.Visible = false;
                 icon.Dispose();
                 menu.Dispose();

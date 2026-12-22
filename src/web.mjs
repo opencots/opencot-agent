@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Foreground local client. The HTTP process never owns the profile lock for
 // the lifetime of the console, so it can manage a stopped or recovering agent.
+import { instanceLabel } from './instances.mjs'
 import { createServer } from 'node:http'
 import { createServer as createSecureServer } from 'node:https'
 import { AccessStore, permitted, operation } from './web-access.mjs'
@@ -262,7 +263,9 @@ async function readBody(req,max=65536) {
 async function dispatch(home, route, body, initial, store, identity) {
   if (route==='overview') {
     allow(body,[])
-    return { ...restrictOverview(await overview(home),identity.role), access:identity }
+    const result=restrictOverview(await overview(home),identity.role)
+    if(identity.source!=='https')result.instance.name=instanceLabel(home)
+    return { ...result, access:identity }
   }
   if (route==='instance') {
     const scm = await registration(home)

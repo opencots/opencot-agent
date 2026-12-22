@@ -263,9 +263,10 @@ function navigation() {
     (key === 'overview' ? '<small>系统管理</small>' : key === 'tasks' ? '<small>任务与工具</small>' : '') +
     `<button data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key,19)}${title}${key==='tasks' ? '<span id="nav-total"></span>' : ''}</button>`).join('')
   $('#footer').innerHTML = `<div class="foot-info">${icon('shield')}<div>${remote?'远程 · '+roleLabels[data.access.role]:'仅本机访问'}<small>控制台 v${esc(data.version)}</small></div>${tool('logout','退出控制台','logout')}</div>`
-  $('#bar').innerHTML = `<div class="row trail">${tool('menu','打开菜单','menu')}${icon('terminal',17)} ${remote?'远程实例':'本机实例'} ${icon('right',14)} <strong>${pages[page]}</strong></div>
+  const label=remote?'远程实例':(data.instance.name||'本机实例')
+  $('#bar').innerHTML = `<div class="row trail">${tool('menu','打开菜单','menu')}${icon('terminal',17)} <span class="instance-label" title="${esc(label)}">${esc(label)}</span> ${icon('right',14)} <strong>${pages[page]}</strong></div>
     <div class="row sync"><button type="button" class="focus-button" data-do="see-goals" id="focus-button" hidden aria-live="polite">${icon('bell',16)}<span></span></button><span id="updated"></span>${tool('refresh','刷新数据','refresh')}<i></i>${tool('help','使用帮助','help')}</div>`
-  document.title = pages[page] + ' · OpenCoT Agent'
+  document.title = label + ' · ' + pages[page] + ' · OpenCoT Agent'
   bar()
 }
 function bar() {

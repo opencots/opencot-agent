@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { bootstrapEntry } from './instances.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { lstat, mkdir, readdir } from 'node:fs/promises'
@@ -79,9 +80,7 @@ export class Models {
     const existing=await this.profile()
     if (!existing) {
       await mkdir(this.home,{recursive:true,mode:0o700})
-      const allowed=['workspace','instance.lock.sqlite','instance.lock.sqlite-journal','.initializing.json',
-        'web-access.sqlite','web-access.sqlite-journal','runtime.agent-id.sqlite','runtime.agent-id.sqlite-journal']
-      guard((await readdir(this.home)).every(f=>allowed.includes(f)),'请指定专用智能体数据目录。')
+      guard((await readdir(this.home)).every(f=>bootstrapEntry(this.home,f)),'请指定专用智能体数据目录。')
     }
     if (action==='wallet') {
       const user=await this.identity.command('status')

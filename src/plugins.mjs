@@ -13,6 +13,7 @@ import { prepareSession, selectModel, answer } from './core.mjs'
 import { control, descriptor, heads, notices, NotSubmitted, sendFailed, upgradeMail } from './channel-queue.mjs'
 import { PluginMarket } from './plugin-market.mjs'
 
+import {reserveAccount,accountBusy} from './instance-lease.mjs'
 const nonce=()=>randomBytes(16).toString('hex')
 const credentials={feishu:['appId','appSecret'],wecom:['botId','secret'],wechat:['token'],dingtalk:['clientId','clientSecret']}
 const valid=value=>typeof value==='string'&&value.length<=512&&value.trim()&&!/[\0-\x1f]/.test(value)
@@ -81,6 +82,7 @@ export class Plugins {
     this.current=current
     this.telegram=telegram
     this.catalog=new Map(official)
+    this.conflicts=new Set()
     this.workers=new Map()
     this.retries=new Map()
     this.locks=new Set()
@@ -125,7 +127,7 @@ export class Plugins {
   summary(){
     return this.db.prepare('SELECT id,enabled,binding,profile FROM installed WHERE meta IS NOT NULL').all().map(r=>{
       const stats=this.db.prepare("SELECT count(*) AS pending,coalesce(sum(state='uncertain'),0) AS review FROM mail WHERE binding=? AND state IN ('queued','running','reply','sending','uncertain')").get(r.binding)
-      return {id:r.id,state:!r.enabled?'disabled':r.profile!==this.tasks.profile?'blocked':this.workers.get(r.id)?.state??'offline',...stats}
+      return {id:r.id,state:!r.enabled?'disabled':r.profile!==this.tasks.profile||this.conflicts.has(r.id)?'blocked':this.workers.get(r.id)?.state??'offline',...stats}
     })
   }
   binding(id){
@@ -288,6 +290,10 @@ export class Plugins {
           if(meta.kind==='channel')required(row.config&&row.profile===this.tasks.profile,'请先配置渠道并绑定主人。')
           this.db.prepare('UPDATE installed SET enabled=1,profile=? WHERE id=?').run(this.tasks.profile,id)
           this.launch(id,true)
+          if(this.conflicts.has(id)){
+            this.db.prepare('UPDATE installed SET enabled=0 WHERE id=?').run(id)
+            throw Error(accountBusy)
+          }
         }else if(action==='disable'||action==='uninstall'){
           await this.stop(id)
           this.db.prepare('UPDATE installed SET enabled=0 WHERE id=?').run(id)
@@ -308,8 +314,11 @@ export class Plugins {
       clearTimeout(this.retries.get(id))
       this.retries.set(id,setTimeout(()=>this.launch(id),15000))
     }
+    let release
     try{
       const {owner,groups,...config}=row.config?this.vault.open(row.config,row.binding):{}
+      release=reserveAccount(this.home,id,config)
+      this.conflicts.delete(id)
       const binding={id:row.binding,channel:id,owner,groups}
       if(this.tasks.dispatch&&row.binding){
         for(const mail of this.db.prepare("SELECT seq FROM mail WHERE binding=? AND (tracker IS NOT NULL OR state IN ('queued','running','reply','uncertain')) ORDER BY seq").all(row.binding))
@@ -331,13 +340,18 @@ export class Plugins {
           .run(row.binding,identity.runId,identity.sessionId,JSON.stringify(message),this.vault.seal(packet.route||{},row.binding),Number(!!packet.route?.resource),control(message))
         if(result.changes)this.note(result.lastInsertRowid,id)
       },child=>{
+        release?.()
         if(this.workers.get(id)!==child)return
         this.workers.delete(id)
         retry()
       })
       worker.binding=binding
       this.workers.set(id,worker)
-    }catch{retry()}
+    }catch(error){
+      release?.()
+      if(error.message===accountBusy)this.conflicts.add(id)
+      retry()
+    }
   }
   async stop(id){
     clearTimeout(this.retries.get(id))
