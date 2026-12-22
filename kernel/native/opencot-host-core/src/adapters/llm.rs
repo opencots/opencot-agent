@@ -284,6 +284,13 @@ impl ProviderRuntime {
         if let Some(port) = AccountPort::select(model, metadata)? {
             return Ok(Arc::new(port));
         }
+        if let Some(meta) = metadata.filter(|m| m["agentImage"].as_bool() == Some(true)) {
+            let id = meta.get("providerId").and_then(Value::as_str).unwrap_or("");
+            let record = self.registry.as_ref().and_then(|r| r.lookup(id))
+                .filter(|r| r.id == id && r.models.iter().any(|m| Some(m.as_str()) == model))
+                .ok_or_else(|| AgentError::Message("Image model unavailable".into()))?;
+            return registry_port(&record, true);
+        }
         // Never route a desktop observation through a model alias or env fallback.
         if let Some(id) = metadata.and_then(|v| v.get("computerProvider")).and_then(Value::as_str) {
             let record = self.registry.as_ref().and_then(|r| r.lookup(id))
@@ -625,7 +632,7 @@ impl AccountPort {
             return Err(invalid());
         }
         Ok(Some(Self {
-            vision: metadata.is_some_and(|v| v.get("computerProvider").is_some()),
+            vision: metadata.is_some_and(|v| v.get("computerProvider").is_some() || v["agentImage"].as_bool() == Some(true)),
             account: account.to_owned(),
             raw: raw.to_owned(),
         }))

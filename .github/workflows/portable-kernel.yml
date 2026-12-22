@@ -1,0 +1,52 @@
+name: Portable kernel
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'kernel/**'
+      - '.github/workflows/portable-kernel.yml'
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '32'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Build locked kernel
+        run: |
+          set -eu
+          test "$(node -p 'process.platform+"-"+process.arch')" = "${{ matrix.target }}"
+          rustc --version
+          node scripts/build.mjs
+          git rev-parse HEAD:kernel > runtime/kernel-tree
+          tar -czf "${{ matrix.target }}.tar.gz" -C runtime opencot-host-core platform.json kernel-tree
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kernel-${{ matrix.target }}
+          path: ${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Exercise sessions, persistence and cancellation
+        run: node --test --test-concurrency=2 test/standalone.test.mjs test/dispatch.test.mjs test/library.test.mjs

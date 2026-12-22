@@ -548,6 +548,27 @@ impl HostRuntime {
     }
 
     pub async fn start_run_with_id(&self, mut input: RunStart, run_id: RunId) -> Result<RunRecord> {
+        // The standalone console supplies bytes, never a path or fetch URL.
+        // Strip them from request metadata before hooks and history capture.
+        let inline = input.metadata.as_mut().and_then(|v| v.as_object_mut())
+            .and_then(|meta| meta.remove("agentInlineImage"));
+        let mut attachments = Vec::new();
+        if let Some(value) = inline {
+            use base64::Engine;
+            let item: opencot_protocol::commands::Attachment = serde_json::from_value(value)?;
+            item.validate().map_err(|_| anyhow!("Invalid image"))?;
+            let data = item.data.as_deref().ok_or_else(|| anyhow!("Expected image bytes"))?;
+            if item.path.is_some() || item.size_bytes == 0 || item.size_bytes > 1048576
+                || !matches!(item.mime_type.as_str(), "image/png" | "image/jpeg" | "image/webp")
+                || data.len() > 1398104
+                || base64::engine::general_purpose::STANDARD.decode(data)?.len() as u64 != item.size_bytes {
+                return Err(anyhow!("Invalid inline image"));
+            }
+            attachments.push(item);
+            if let Some(meta) = input.metadata.as_mut().and_then(|v| v.as_object_mut()) {
+                meta.insert("agentImage".into(), serde_json::Value::Bool(true));
+            }
+        }
         input
             .validate()
             .map_err(|error| anyhow!(error.to_string()))?;
@@ -779,7 +800,7 @@ impl HostRuntime {
             .map_err(|error| anyhow!(error.to_string()))?;
             (window.messages, window.through_message_id)
         };
-        messages.push(AgentMessage::user(input.prompt));
+        messages.push(AgentMessage::user_with_attachments(input.prompt, attachments));
         // Where this run's history ended. A summary produced during the run
         // stands for everything up to here, so this is what the fold records —
         // without it the next turn would re-summarise the same history forever.
