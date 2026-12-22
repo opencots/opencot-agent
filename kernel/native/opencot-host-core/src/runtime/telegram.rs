@@ -2,6 +2,7 @@
 // Copyright (C) 2026 OpenCoT Agent contributors
 // Modified 2026-12-21 by OpenCoT Agent contributors for scoped memory recall.
 // Modified 2026-12-21 by OpenCoT Agent contributors for channel isolation.
+// Modified 2026-12-22 by OpenCoT Agent contributors for paired adapter DMs.
 
 //! Only the local supervisor owns stdio. Its Bot API client supplies the
 //! platform envelope. Never accept an owner flag, session or run from a chat.
@@ -115,6 +116,21 @@ fn component_id(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
 }
 
+// A paired adapter is limited to its locally enrolled sender *and* DM.
+// Never grant group, topic, injected memory or approval access on this path.
+fn paired_dm(channel: &str, binding: &Value, msg: &ChannelMessage) -> bool {
+    let Some(name) = channel.strip_prefix("adapter-") else {
+        return false;
+    };
+    (2..=40).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && msg.conversation_kind == "dm"
+        && msg.topic.is_empty()
+        && binding["owner"].as_str() == Some(msg.sender_id.as_str())
+        && binding["conversation"].as_str() == Some(msg.conversation_id.as_str())
+}
+
 pub(super) async fn channel(runtime: &HostRuntime, method: &str, params: Value) -> Result<Value> {
     let binding = &params["binding"];
     let channel = binding["channel"].as_str().unwrap_or_default();
@@ -129,8 +145,9 @@ pub(super) async fn channel(runtime: &HostRuntime, method: &str, params: Value) 
         }),
         _ => false,
     };
+    let paired = paired_dm(channel, binding, &msg);
     if !allowed
-        || !matches!(channel, "feishu" | "wechat" | "wecom" | "dingtalk" | "loopback")
+        || !(paired || matches!(channel, "feishu" | "wechat" | "wecom" | "dingtalk" | "loopback"))
         || id.len() != 32
         || !id.bytes().all(|b| b.is_ascii_hexdigit())
         || binding["owner"].as_str() != Some(msg.sender_id.as_str())
@@ -164,7 +181,7 @@ pub(super) async fn channel(runtime: &HostRuntime, method: &str, params: Value) 
         prompt: msg.text,
         model: Some(params["model"].as_str().ok_or_else(|| anyhow!("missing model"))?.to_owned()),
         metadata: Some(json!({"workspaceId":"agent","providerId":params["providerId"],
-            "injectedContext": if msg.conversation_kind == "dm" { params["injectedContext"].clone() } else { Value::Null }})),
+            "injectedContext": if !paired && msg.conversation_kind == "dm" { params["injectedContext"].clone() } else { Value::Null }})),
     };
     Ok(serde_json::to_value(runtime.start_run_with_id(input, run).await?)?)
 }
@@ -276,4 +293,31 @@ pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) ->
         return Ok(json!({"status": "failed"}));
     }
     Ok(json!({"status": "approved"}))
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+
+    #[test]
+    fn adapters_are_bound_to_one_explicit_owner_dm() {
+        let mut message: ChannelMessage = serde_json::from_value(json!({
+            "messageId": "m1", "conversationId": "owner-inbox", "conversationKind": "dm",
+            "senderId": "alice", "text": "hello"
+        })).unwrap();
+        let binding = json!({"owner": "alice", "conversation": "owner-inbox"});
+        assert!(paired_dm("adapter-demo", &binding, &message));
+        for invalid in ["demo", "adapter-", "adapter-9x", "adapter-a/b", "adapter-\n"] {
+            assert!(!paired_dm(invalid, &binding, &message));
+        }
+        assert!(!paired_dm("adapter-demo", &json!({"owner": "alice"}), &message));
+        message.sender_id = "eve".into();
+        assert!(!paired_dm("adapter-demo", &binding, &message));
+        message.sender_id = "alice".into();
+        message.topic = "thread".into();
+        assert!(!paired_dm("adapter-demo", &binding, &message));
+        message.topic.clear();
+        message.conversation_kind = "group".into();
+        assert!(!paired_dm("adapter-demo", &binding, &message));
+    }
 }
