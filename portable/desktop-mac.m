@@ -192,7 +192,7 @@ static NSDictionary *handle(NSDictionary *q) {
         if(!catalog)return nil;
         NSMutableArray *windows=[NSMutableArray array],*displays=[NSMutableArray array];
         for(SCDisplay *d in catalog.displays)
-            [displays addObject:@{@"primary":@(CGDisplayIsMain(d.displayID)!=0),
+            [displays addObject:@{@"primary":(CGDisplayIsMain(d.displayID)?@YES:@NO),
                 @"bounds":@{@"width":@(d.width),@"height":@(d.height)}}];
         for(SCWindow *w in catalog.windows){
             pid_t pid=w.owningApplication.processID;
@@ -245,7 +245,7 @@ int main(void) {
             NSDictionary *q=[NSJSONSerialization JSONObjectWithData:input options:0 error:NULL];
             if(![q isKindOfClass:NSDictionary.class]||![q[@"id"] isKindOfClass:NSNumber.class])break;
             NSDictionary *body=handle(q);
-            NSDictionary *row=@{@"id":q[@"id"],@"ok":@(body!=nil),@"data":body?:@{}};
+            NSDictionary *row=@{@"id":q[@"id"],@"ok":(body?@YES:@NO),@"data":body?:@{}};
             NSData *json=[NSJSONSerialization dataWithJSONObject:row options:0 error:NULL];
             fwrite(json.bytes,1,json.length,stdout);fputc('\n',stdout);fflush(stdout);
         }
