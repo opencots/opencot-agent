@@ -50,6 +50,21 @@ namespace OpenCoT {
             }
         }
         static async Task Exercise() {
+            // Check hand and foot placement in all five characters and the
+            // offline pose. This also catches an outdated embedded atlas.
+            using(var stream=typeof(PetArt).Assembly.GetManifestResourceStream("OpenCoT.Ants.png"))
+            using(var atlas=new Bitmap(stream)){
+                int[,] points={
+                    {135,266,393,288,141,415,356,413,204,476,286,476},
+                    {625,271,886,297,639,412,853,414,686,477,778,477},
+                    {1123,271,1384,291,1135,419,1350,415,1194,476,1284,476},
+                    {120,764,390,782,125,907,356,903,201,982,286,982},
+                    {605,765,890,782,614,910,851,906,686,987,778,987},
+                    {1132,762,1334,759,1110,912,1346,912,1182,988,1266,988}
+                };
+                for(int i=0;i<6;i++)for(int j=0;j<12;j+=2)
+                    Require(atlas.GetPixel(points[i,j],points[i,j+1]).A>180,"limb "+i+"/"+j);
+            }
             foreach(string id in PetArt.Ids){
                 foreach(float scale in new[]{1f,1.5f,2f})using(var bmp=PetArt.Frame(scale,id,"测试","thinking",1.7,false,false,"新消息")){
                     Require(bmp.GetPixel(0,0).A==0,"transparency");

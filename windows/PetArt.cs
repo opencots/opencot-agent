@@ -13,7 +13,7 @@ namespace OpenCoT {
         internal static readonly string[] Ids = { "weite", "modou", "xiaohe", "huazhi", "mengdie" };
         internal static readonly string[] Names = { "维特", "墨豆", "小禾", "花知", "梦蝶" };
         static readonly int[] Accent = { 0x17ac9b, 0xffad52, 0x81be50, 0xf75d7e, 0x8860d7 };
-        static readonly int[] Center = { 253, 241, 223, 245, 224, 213 };
+        static readonly int[] Center = { 252, 238, 222, 242, 224, 211 };
         static Color C(int rgb) { return Color.FromArgb(unchecked((int)0xff000000)|rgb); }
         static Color A(int a,int rgb) { return Color.FromArgb(a,C(rgb)); }
         internal static int Index(string id) { return Math.Max(0, Array.IndexOf(Ids, id)); }
