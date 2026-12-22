@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {mkdtemp,realpath,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {Studio} from '../src/studio.mjs'
@@ -181,7 +181,8 @@ test('scheduled skills check pins, cap calls, suppress duplicate ticks and stop 
 })
 
 test('scheduled file must be explicit and remains filtered at every occurrence',async t=>{
-  const root=await mkdtemp(join(tmpdir(),'opencot-skill-'))
+  // Match profile.checkWorkspace even when macOS gives us an alias of /private/var.
+  const root=await realpath(await mkdtemp(join(tmpdir(),'opencot-skill-')))
   t.after(()=>rm(root,{recursive:true,force:true}))
   const {studio,core,invoke,calls,gather,trial,adopt}=fixture(t,root)
   const {id,version}=await adopt(await trial(await gather()))
