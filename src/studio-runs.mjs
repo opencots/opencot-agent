@@ -82,7 +82,7 @@ export class StudioRuns{
       name,goal:trial?(request.base.steps[i]??request.spec.steps.at(-1)):row.kind==='team'?request.tasks[i]?.goal??'综合各角色结果':request.spec.steps[i],
       result:outputs[i],state:outputs[i]!=null?'completed':this.current?.id===id&&this.current.pending.has(i)?'running':'pending'
     }))
-    return {...row,diagnosis:issue,comparison:trial?comparison(record):undefined,parts,input:request.input,done:outputs.filter(v=>v!=null).length,total:parts.length}
+    return {...row,diagnosis:issue,comparison:trial?comparison(record):undefined,outcome:this.studio.learning?.outcome(record),parts,input:request.input,done:outputs.filter(v=>v!=null).length,total:parts.length}
   }
   check(kind,request){
     if(kind==='team')return
@@ -95,12 +95,17 @@ export class StudioRuns{
       return
     }
     const row=this.studio.row(request.spec.id)
+    if(kind==='trial')ensure(request.trialKey&&this.db.prepare('SELECT 1 FROM skill_trials WHERE profile=? AND ticket=?').get(this.profile,request.trialKey),
+      '草稿已忽略或失效，请重新核对。')
     if(kind==='compare'){
       ensure(row?.source==='local'&&row.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.base),changed)
       this.studio.validateSave(request.spec,'local')
       return
     }
-    if(kind==='run')ensure(row?.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.spec),changed)
+    if(kind==='run'){
+      ensure(row?.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.spec),changed)
+      if(request.routine)ensure(this.studio.learning.routine(request.routine)?.state==='active','定时技能计划已暂停或结束。')
+    }
     else{
       ensure((row?.manifest??null)===request.before,changed)
       this.studio.validateSave(request.spec,'local')
@@ -221,6 +226,7 @@ export class StudioRuns{
   }
   tick(core,now=Date.now()){
     if(!core||this.current||this.closed)return
+    this.studio.learning?.tick(now)
     const next=this.db.prepare("SELECT id FROM studio_runs WHERE profile=? AND state='queued' AND "+
       "coalesce(json_extract(request,'$.retryAt'),0)<=? ORDER BY updated,rowid LIMIT 1").get(this.profile,now)
     if(!next)return
@@ -249,7 +255,10 @@ export class StudioRuns{
       ensure(text(goal,60000))
       job.pending.add(i)
       try{
-        const value=await this.studio.ask(core,role,goal,signal,undefined,false)
+        const selection=request.modelPin?await this.studio.learning.select(core,request.modelPin):undefined
+        signal.throwIfAborted()
+        this.check(kind,request)
+        const value=await this.studio.ask(core,role,goal,signal,selection,false)
         signal.throwIfAborted()
         ensure(text(value,10000))
         outputs[i]=value
@@ -265,7 +274,10 @@ export class StudioRuns{
         const ok=await executeGoal(this.studio,core,row,job,save,()=>this.check(kind,request))
         signal.throwIfAborted()
         if(ok==='approval')finish('approval')
-        else if(ok)finish('completed')
+        else if(ok){
+          finish('completed')
+          if(!request.follow)this.studio.learning?.observe(request.input)
+        }
         else finish('needs_review','修订后仍有未通过项，请查看复核意见。')
         return
       }

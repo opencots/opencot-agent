@@ -121,7 +121,7 @@ export class Tasks {
       schedule: task.cron || task.interval || 'once', zone: task.zone, next,
       nextLocal: next == null ? null : clock(task.zone).display(next), missed: task.missed,
       notify: task.notify, destination: task.channel || (task.binding ? 'telegram' : 'local'),
-      last: detail ? info : info?.state, delivery: info?.delivery,
+      last: detail ? info : info?.state, lastAt: info?.finished, delivery: info?.delivery,
       ...(detail ? { prompt: task.prompt, message: task.message, watch: task.watch, remote: task.remote,
         revision: task.revision, every: task.interval, cron: task.cron,
         quiet: task.quiet, limit: task.limit, workspace: task.workspace } : {}) }

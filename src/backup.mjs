@@ -185,6 +185,10 @@ async function quarantine(home, draft, m) {
       "UPDATE fleet_records SET body=json_set(body,'$.state','uncertain','$.reason','已从备份恢复，请人工核对。') "+
       "WHERE kind='job' AND json_extract(body,'$.state') NOT IN ('completed','failed','cancelled','paused','uncertain')")
     if(exists('goal_routes')) db.exec("UPDATE goal_routes SET enabled=0")
+    if(exists('external_packages'))db.exec("UPDATE external_packages SET enabled=0")
+    if(exists('skill_routines'))db.exec("UPDATE skill_routines SET state='paused' WHERE state='active'")
+    if(exists('skill_trials'))db.exec('DELETE FROM skill_trials')
+    if(exists('skill_learning'))db.exec('UPDATE skill_learning SET enabled=0')
     if(exists('skills')) db.exec("UPDATE skills SET enabled=0")
   })
   if (m.files['telegram.sqlite']) await database(join(draft, 'telegram.sqlite'), false, db => {

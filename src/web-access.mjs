@@ -22,6 +22,9 @@ const allowed = {
     'task.run','task.pause','task.resume','task.add','task.edit','task.cancel'],
 }
 const operations = new Set([
+  'conversation.progress','conversation.cancel',
+  ...['learning','workflow','offer','ignoreFlow','trial','adoptTrial','routine','stopRoutine','feedback'].map(x=>'studio.'+x),
+  ...['catalog','updates','list','review','install','enable','disable','rollback','uninstall','run','send'].map(x=>'plugin.external-'+x),
   ...['list','show','result','post','share','cancel','revoke','retry','resume'].map(a=>'dispatch.'+a),
   ...['list','show','edit','history','version','rollback','logs','search','sync','policy'].map(a=>'library.'+a),
   ...['learn','save','history','enable','disable','import','export','rollback','run','retry','schedule','unschedule','grant','revoke','join','leave','write','models','material','result'].map(a=>'fleet.'+a),

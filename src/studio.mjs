@@ -11,6 +11,7 @@ import {FollowUps} from './goal-follow.mjs'
 import {GoalNotices} from './goal-notices.mjs'
 import {Focus,candidate} from './studio-focus.mjs'
 import {improveMemory} from './reflection.mjs'
+import {SkillLearning} from './skill-learning.mjs'
 
 const text=(v,n)=>typeof v==='string'&&v.trim()&&v.length<=n
 const newer=(a,b)=>a.localeCompare(b,'en',{numeric:true})>0
@@ -39,6 +40,12 @@ export class Studio{
     this.catalog=skillCatalog(recipes)
     this.jobs=0
     this.runs=new StudioRuns(this)
+    this.learning=new SkillLearning(this)
+    const observe=this.observe
+    this.observe=(session,prompt,reply)=>{
+      observe(session,prompt,reply)
+      return this.learning.observe(prompt)
+    }
     this.focus=new Focus(this)
     this.notices=new GoalNotices(this)
     this.follows=new FollowUps(this)
@@ -154,6 +161,13 @@ export class Studio{
     return this.plugins.prepareExtension(action,args)
   }
   async goalPrompt(prompt,session){
+    if(/^(?:查看|有哪些|有什么)?(?:技能建议|可复用流程|可以自动化的任务)[？?。]?$/u.test(prompt.trim())){
+      const l=this.learning
+      if(!l.enabled)return '可在「技能与协作」打开技能建议。只在本机统计任务类别和次数。'
+      const ideas=l.suggestions()
+      return ideas.length?ideas.map(r=>r.name+' · 最近 45 天 '+r.seen+' 次').join('\n')+
+        '\n到「技能与协作」核对和试跑草稿。':'暂无建议。同类任务累计三次后可生成草稿。'
+    }
     const response=this.control(prompt,session)
     if(response)return response
     const todo=/^(?:\/todo(?:\s+|$)|(?:记个待办|添加待办)[：:]\s*)([\s\S]*)$/iu.exec(prompt.trim())
@@ -186,17 +200,18 @@ export class Studio{
     return '已提交后台文本任务，最多调用当前会话模型 7 次。在「插件与渠道 → 技能与协作」查看或取消。\n/goal show '+result.id
   }
   async command(core,action,id,options={},session){
+    if(['learning','workflow','offer','ignoreFlow','trial','adoptTrial','routine','stopRoutine','feedback'].includes(action))return this.learning.command(core,action,id,options)
     if(action==='follow')return this.follows.start(id,options)
     if(action==='tracks')return this.follows.list()
     if(['hold','unhold','end'].includes(action))return this.follows.change(id,action,options)
     if(action==='inbox')return this.focus.list()
-    if(action==='attention')return {count:this.focus.list().length}
+    if(action==='attention')return {count:this.focus.list().length+this.learning.suggestions().length}
     if(action==='dismiss'||action==='snooze')return this.focus.mark(action,id,options)
     if(action==='mute')return this.notices.mute(id)
     if(action==='models')return {...await goalModels(this.plugins.models,session),destinations:this.notices.choices()}
     if(action==='goal'||action==='preview')return this.runs.goal(options,session,action==='preview')
     if(['diagnose','improve','compare','adopt','files','submit','write','approve','share','lesson','enqueue','resume','cancel','show','draft'].includes(action))return this.runs.command(action,id,options)
-    if(action==='list')return {skills:this.list(),tracks:this.follows.list(),inbox:this.focus.list(),runs:this.runs.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}
+    if(action==='list')return {skills:this.list(),learning:this.learning.list(),tracks:this.follows.list(),inbox:this.focus.list(),runs:this.runs.list(),memory:this.memoryStatus(),jobs:this.db.prepare('SELECT * FROM specialists WHERE profile=? ORDER BY created DESC LIMIT 24').all(this.profile)}
     if(['auto','pause','reflect'].includes(action))return this.reflect(core,action)
     if(action==='team'){
       const {results,partial}=await this.team(core,options.tasks)

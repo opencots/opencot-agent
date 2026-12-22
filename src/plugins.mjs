@@ -11,6 +11,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { official, discover, location, stage, verify, vault } from './plugin-store.mjs'
 import { prepareSession, selectModel, answer } from './core.mjs'
 import { control, descriptor, heads, notices, NotSubmitted, sendFailed, upgradeMail } from './channel-queue.mjs'
+import { PluginMarket } from './plugin-market.mjs'
 
 const nonce=()=>randomBytes(16).toString('hex')
 const credentials={feishu:['appId','appSecret'],wecom:['botId','secret'],wechat:['token'],dingtalk:['clientId','clientSecret']}
@@ -80,6 +81,7 @@ export class Plugins {
     this.current=current
     this.telegram=telegram
     this.catalog=new Map(official)
+    this.market=new PluginMarket(this)
     this.workers=new Map()
     this.retries=new Map()
     this.locks=new Set()
@@ -168,20 +170,30 @@ export class Plugins {
     const label={disabled:'停用',blocked:'配置变化',offline:'离线',starting:'连接中',ready:'可用',available:'可安装'}
     return ['Telegram · '+(this.telegram()?'已绑定':'内置，待绑定'),...this.list().map(p=>p.name+' · '+label[p.state]),
       ...(this.studio?.list().map(s=>s.name+' · '+(s.enabled?'已启用技能':s.installed?'已停用技能':'可安装技能'))||[]),
-      '可在本机控制台的「插件与渠道」中安装或配置。'].join('\n')
+      ...(this.market?.list().map(p=>p.name+' · '+(p.enabled?'已启用':'已停用')+' · /plugin '+p.id)||[]),
+      '在本机控制台的「插件与渠道」配置官方适配器，在「插件市场」安装独立插件。'].join('\n')
   }
   async toolPrompt(text){
+    if(/^\/plugin(?:\s|$)/u.test(text.trim())){
+      const plugin=/^\/plugin\s+([a-z][a-z0-9-]{1,39})\s+(.+)$/su.exec(text.trim())
+      required(plugin,'用法为 /plugin 插件ID 输入文本')
+      const response=await this.command('external-run',plugin[1],{text:plugin[2],confirm:true})
+      if(response.channel)return '仅预览，未投递。请在本机插件页确认发送。\n'+response.result
+      return response.result?.trim()?response.result:'（插件未返回文本）'
+    }
     const found=/^\/(search|browser|tools)\s+(.+)$/s.exec(text.trim())
     if(found)return (await this.command('tool',found[1],{text:found[2]})).result
   }
   prepareExtension(action,args){return prepareExtension(this,action,args)}
   async command(action,id,options={}){
+    if(typeof action==='string'&&action.startsWith('external-'))return this.market.command(action.slice(9),id,options)
     if(action==='list'||action==='search')return {plugins:this.list().filter(p=>!id||p.id.includes(id)||p.name.includes(id))}
     if(action==='refresh'){
       const next=await discover()
       this.studio.sync(next.skills)
+      this.market.sync(next.packages)
       this.catalog=next
-      return {plugins:this.list()}
+      return {plugins:this.list(),packages:this.market.catalog}
     }
     if(id==='wechat'&&['pair','poll','bind'].includes(action))return this.pairing.command(this,action,options)
     required(official.has(id),'未知插件，请先查看官方目录。')

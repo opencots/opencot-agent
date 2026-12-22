@@ -21,6 +21,9 @@ import { checkSession } from './workspace.mjs'
 import { Models } from './models.mjs'
 
 const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
+  ['/workbench.js',['workbench.js','text/javascript']],
+  ['/chat-tools.js',['chat-tools.js','text/javascript']],
+  ['/market.js',['market.js','text/javascript']],
   ['/dispatch.js', ['dispatch.js','text/javascript']],
   ['/library.js', ['library.js','text/javascript']],
   ['/fleet.js', ['fleet.js','text/javascript']],
@@ -157,9 +160,14 @@ async function action(home, route, body, initial, remote) {
       allow(body,['action','session'])
       return request(home,'conversation',{action,session,remote})
     }
+    if(['progress','cancel'].includes(action)){
+      requireInput(!remote,'请使用本机控制台。',403)
+      allow(body,['action','session','requestId'])
+      return request(home,'progress',{session,action,requestId:body.requestId})
+    }
     requireInput(action==='send')
-    allow(body,['action','session','prompt'])
-    return request(home,'chat',{session,prompt:text(body.prompt,12000,true),remote})
+    allow(body,remote?['action','session','prompt']:['action','session','prompt','requestId','attachment'])
+    return request(home,'chat',{session,prompt:text(body.prompt,12000,true),remote,requestId:body.requestId,attachment:body.attachment})
   }
   if (route==='notes') {
     requireInput(['list','add'].includes(body.action))
@@ -277,6 +285,9 @@ export async function openConsole(home, port, flags = {}) {
   const remote = await remoteOptions(flags, initial)
   const store = new AccessStore(home,!!initial)
   const models = remote?null:new Models(home)
+  const pageHeaders=remote?headers:{...headers,
+    'Content-Security-Policy':headers['Content-Security-Policy'].replace("img-src 'self' data:","img-src 'self' data: blob:"),
+    'Permissions-Policy':headers['Permissions-Policy'].replace('microphone=()','microphone=(self)')}
   const options = { requestTimeout:15000, headersTimeout:10000, maxHeaderSize:16384 }
   const server = remote ? createSecureServer({...options,...remote.tls}) : createServer(options)
   server.maxConnections=128
@@ -298,7 +309,7 @@ export async function openConsole(home, port, flags = {}) {
       if (req.method==='GET' && assets.has(req.url)) {
         const [name,type]=assets.get(req.url)
         const file=await readFile(new URL('./web/'+name,import.meta.url))
-        res.writeHead(200,{...headers,'Content-Type':type+'; charset=utf-8'})
+        res.writeHead(200,{...pageHeaders,'Content-Type':type+'; charset=utf-8'})
         return res.end(file)
       }
       requireInput(req.method==='POST' && /^\/api\/[a-z]+$/.test(req.url),'Not found',404)
@@ -321,7 +332,7 @@ export async function openConsole(home, port, flags = {}) {
         requireInput(reply,'节点或任务授权已失效。',403)
         return json(200,reply)
       }
-      const body=await readBody(req)
+      const body=await readBody(req,!remote&&route==='conversation'?1600000:!remote&&route==='plugin'?360000:65536)
       op=operation(route,body)
       if (remote && (changed || revision(await load(home))!==remote.scope)) {
         changed=true
@@ -362,17 +373,17 @@ export async function openConsole(home, port, flags = {}) {
       if(route==='fleet')requireInput(fleet,'未开放电脑调度。',403)
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
-      const read=['dispatch.list','dispatch.result','dispatch.show','library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
+      const read=['studio.learning','studio.workflow','plugin.external-list','plugin.external-catalog','plugin.external-updates','conversation.progress','dispatch.list','dispatch.result','dispatch.show','library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
       // or an unrelated task while waiting for a model response.
-      const exclusive=!read && op!=='computer.stop' && op!=='conversation.send' && op!=='work.run'
+      const exclusive=!read && op!=='conversation.cancel' && op!=='computer.stop' && op!=='conversation.send' && op!=='work.run'
       requireInput(!exclusive || !writing,'正在处理其他操作，请稍后再试。',409)
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
-      const skipped=['dispatch.list','fleet.list','computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
+      const skipped=(!remote&&['studio.inbox','conversation.list','plugin.external-list','plugin.external-catalog'].includes(op))||['conversation.progress','studio.learning','dispatch.list','fleet.list','computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
         if (exclusive) writing=true

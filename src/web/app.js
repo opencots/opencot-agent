@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
+import { marketPanel } from './market.js'
 import { dispatchPanel } from './dispatch.js'
+import { workbench } from './workbench.js'
+import { chatTools,markdown,userText } from './chat-tools.js'
 import { memoryPanel } from './library.js'
 import { fleetPanel } from './fleet.js'
 import { extensions } from './extensions.js'
@@ -41,10 +44,15 @@ function icon(name, size = 18) {
 }
 icons.security=icons.shield
 icons.plugins='M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6'
+icons.market='M4 10v10h16V10M3 10l2-6h14l2 6M3 10a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0M9 10l1-6m5 6-1-6M9 20v-5h6v5'
 icons.dispatch=icons.tasks
 icons.library=icons.layers
 icons.fleet='M3 4h18v11H3zM12 15v5M7 20h10M6 8h5M6 11h8'
-const pages = { overview: '运行概览', conversation:'智能对话', notes:'长期记忆', library:'记忆中心', dispatch:'调度中心', tasks: '任务管理', plugins:'插件与渠道', fleet:'电脑调度', health: '健康监控', maintenance: '备份与升级', models:'账号与模型', settings: '实例配置', security:'访问与审计' }
+icons.workbench='M3 10l9-7 9 7v11h-6v-7H9v7H3z'
+icons.mic='M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4 M9 22h6'
+icons.speaker='M3 9h4l5-5v16l-5-5H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14'
+icons.paperclip='M21 11 12 20a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9'
+const pages = { workbench:'工作台', conversation:'智能对话', library:'记忆中心', notes:'长期记忆', tasks:'任务管理', dispatch:'调度中心', plugins:'插件与渠道', market:'插件市场', fleet:'电脑调度', overview:'运行概览', health:'健康监控', maintenance:'备份与升级', models:'账号与模型', settings:'实例配置', security:'访问与审计' }
 const labels = { valid:'有效', revoked:'已撤销', expired:'已过期', success:'成功', denied:'已拒绝', started:'待确认', ready: '运行中', stopped: '已停止', recovering: '恢复中', updating: '升级中', stopping: '停止中',
   healthy: '健康', degraded: '需关注', down: '不可用', active: '已启用', paused: '已暂停', finished: '已结束',
   queued: '排队中', running: '执行中', completed: '执行成功', failed: '失败', skipped: '已跳过', interrupted: '已中断',
@@ -88,7 +96,7 @@ const events = {
   'cloud.wallet':'账户用量','cloud.status':'查看账号','cloud.login':'发起登录','cloud.logout':'退出账号','cloud.cancel':'取消授权','cloud.poll':'授权结果',
   'cloud.bind':'绑定账号设备','cloud.revoke':'撤销账号设备','models.list':'查看模型配置','models.add':'添加模型',
   'models.use':'切换模型','models.fallback':'更改备用模型','models.remove':'移除模型','models.discover':'读取平台模型','models.wallet':'查看用量',
-  'conversation.list':'列出会话','conversation.history':'查看对话','conversation.send':'发送消息',
+  'conversation.list':'列出会话','conversation.history':'查看对话','conversation.send':'发送消息','conversation.cancel':'停止生成','conversation.progress':'读取生成进度',
   'work.run':'本机执行','work.approve':'批准一次操作','work.deny':'拒绝操作','work.cancel':'停止执行','work.status':'查看执行进度',
   'notes.list':'查看记忆','notes.add':'新增记忆',
   login:'登录',logout:'退出',grant:'签发设备',revoke:'撤销设备',devices:'查看设备',audit:'查看审计',
@@ -104,7 +112,7 @@ const owner=()=>data.access.role==='owner'
 const viewer=()=>data.access.role==='viewer'
 let devices=[], audit=[], before, auditStack=[], selectedOutcome=''
 const dateTime=value=>value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '—'
-const visiblePage=key=>key==='fleet'?owner()&&(!remote||data.access.fleet===true):['plugins','models','library','dispatch'].includes(key)?!remote&&owner():workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
+const visiblePage=key=>key==='fleet'?owner()&&(!remote||data.access.fleet===true):['workbench','plugins','market','models','library','dispatch'].includes(key)?!remote&&owner():workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
 function signIn() {
   $('#main').innerHTML=`<div class="login"><section>
     <div class="login-brand"><span>${icon('shield',26)}</span> OpenCoT Agent</div>
@@ -206,6 +214,8 @@ const errors = [
 const explain = error => errors.find(([regex]) => regex.test(error.message))?.[1] || error.message
 
 function disconnected() {
+  board.clear()
+  chatUI.reset()
   modelPanel.reset()
   clearInterval(timer)
   drafts.clear()
@@ -250,7 +260,7 @@ function notify(text, bad = false) {
 function navigation() {
   $('#rail').hidden = $('#bar').hidden = false
   $('#nav').innerHTML = Object.entries(pages).filter(([key])=>visiblePage(key)).map(([key, title]) =>
-    (key === 'overview' ? '<small>工作台</small>' : key === 'maintenance' ? '<small>系统管理</small>' : '') +
+    (key === 'overview' ? '<small>系统管理</small>' : key === 'tasks' ? '<small>任务与工具</small>' : '') +
     `<button data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key,19)}${title}${key==='tasks' ? '<span id="nav-total"></span>' : ''}</button>`).join('')
   $('#footer').innerHTML = `<div class="foot-info">${icon('shield')}<div>${remote?'远程 · '+roleLabels[data.access.role]:'仅本机访问'}<small>控制台 v${esc(data.version)}</small></div>${tool('logout','退出控制台','logout')}</div>`
   $('#bar').innerHTML = `<div class="row trail">${tool('menu','打开菜单','menu')}${icon('terminal',17)} ${remote?'远程实例':'本机实例'} ${icon('right',14)} <strong>${pages[page]}</strong></div>
@@ -529,6 +539,7 @@ function taskInput(form,d) {
   return {action:id?'edit':'add',id,revision,options,prompt}
 }
 
+const market=marketPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close:()=>dialogs.close()})
 const queue=dispatchPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,dateTime,labels,close:()=>dialogs.close()})
 const library=memoryPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,dateTime,close:()=>dialogs.close()})
 const fleet=fleetPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close:()=>dialogs.close()})
@@ -538,6 +549,9 @@ let thread='main', noteDraft='', workspaceEpoch=0, sending=false
 const drafts=new Map()
 const modelNotices=new Map()
 const watchWork=workPanel({api,esc,showError})
+const board=workbench({api,esc,icon,btn,label,badge,stamp,power})
+const chatUI=chatTools({api,btn,icon,notify,confirmAction,showError,close:()=>dialogs.close(),thread:()=>thread,
+  active:()=>!remote&&!!session&&page==='conversation'&&ready(),remember:value=>drafts.set(thread,value)})
 
 function workspacePageHtml() {
   const chat=page==='conversation'
@@ -552,11 +566,13 @@ function workspacePageHtml() {
       ${remote?'':'<label class="thread-choice" hidden>会话模型<select id="thread-model" aria-label="会话模型" disabled></select></label>'}</form>`:''}
     <div class="stream" role="log" aria-live="polite">正在读取…</div>
     ${chat&&!remote&&!data.instance.service?'<section id="work-log" hidden aria-live="polite"></section>':''}
-    <form id="compose">
+    ${chat&&!remote?chatUI.preview():''}
+    <form id="compose" class="${chat&&!remote?'local-compose':''}">
       ${chat&&!remote&&!data.instance.service?'<label class="work-mode"><input id="work-once" type="checkbox">本次执行任务 <small>可自动选工具，写文件、运行命令和联网逐次审批</small></label>':''}
       <textarea name="text" required rows="3" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?'向智能体发送消息…':'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
       <div class="panel-top"><small>${chat?(!remote&&!data.instance.service?'Ctrl + Enter 发送 · /goal 加目标可后台处理文本，最多调用模型 7 次':'Ctrl + Enter 发送 · 点击刷新同步其他设备的消息'):'展示最近 100 条 · Telegram 私聊记忆单独存储'}</small>
       <button class="btn primary">${icon(chat?'arrow':'plus',16)}${chat?'发送':'保存记忆'}</button></div>
+      ${chat&&!remote?chatUI.tools():''}
     </form></section>`
 }
 
@@ -583,8 +599,9 @@ async function loadWorkspace() {
   const bottom=()=>{ if (chat) stream.scrollTop=stream.scrollHeight }
   const composer=$('#compose')
   const waiting=chat && sending
-  composer.text.disabled=composer.querySelector('button').disabled=!!waiting
+  composer.text.disabled=composer.querySelector('.primary').disabled=!!waiting
   if($('#work-once'))$('#work-once').disabled=!!waiting
+  if(chat&&!remote)chatUI.mount(waiting)
   try {
     if (chat) {
       const [list,result]=await Promise.all([api('conversation',{action:'list'}),
@@ -593,11 +610,15 @@ async function loadWorkspace() {
       $('#threads').innerHTML=list.sessions.map(s=>`<option value="${esc(s.name)}"></option>`).join('')
       fillModelPicker($('#thread-model'),result)
       const notice=modelNotices.get(thread)
-      const messages=result.messages.map(m=>`<article class="${m.role==='user'?'mine':''}"><small>${m.role==='user'?'你':'智能体'} · ${stamp(m.at)}</small><p>${esc(m.text)}</p></article>`).join('')
+      const messages=result.messages.map(m=>m.role==='user'?
+        '<article class="mine"><small>你 · '+stamp(m.at)+'</small>'+userText(m.text)+'</article>':
+        '<article class="md-reply"><small>智能体 · '+stamp(m.at)+'</small><div class="md-body">'+markdown(m.text)+'</div>'+
+          (remote?'':chatUI.articleControls())+'</article>').join('')
       stream.innerHTML=(result.truncated?'<small>仅展示最近的消息</small>':'')+
         (messages||(notice?'':blank('conversation','在这里开始对话')))+
         (notice?'<article class="model-notice"><small>'+esc(({computer:'电脑操作',goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'):!remote&&notice.kind==='computer'?btn('see-computer','打开电脑操作'): '')+'</article>':'')+
-        (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')
+        (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')+(waiting&&!remote?chatUI.timeline():'')
+      if(waiting&&!remote)chatUI.mount(true)
       bottom()
     } else {
       const {items}=await api('notes',{action:'list'})
@@ -608,7 +629,7 @@ async function loadWorkspace() {
   }
 }
 
-async function compose(value,fromPicker=false) {
+async function compose(value,fromPicker=false,confirmed=false) {
   const chat=page==='conversation', name=thread, epoch=workspaceEpoch
   if (!value.trim() || (chat && sending)) return
   if (!chat) {
@@ -619,19 +640,35 @@ async function compose(value,fromPicker=false) {
     notify('记忆已保存')
     return
   }
+  if(!remote&&chatUI.pending())return notify('请等待附件就绪或停止听写。',true)
+  const attachment=!fromPicker&&!remote?chatUI.payload():undefined
+  if(attachment&&!confirmed)return confirmAction('发送附件','将“'+attachment.name+'”与消息一起发送给当前会话模型。内容可能留存在对话、备份及模型提供方。请核对文件与模型，避免发送敏感信息。',()=>{
+    dialogs.close()
+    if(name===thread&&attachment===chatUI.payload()&&page==='conversation')void compose(value,false,true)
+  })
   sending=true
   const form=$('#compose')
   if ($('#thread-model')) $('#thread-model').disabled=true
   form.text.disabled=true
-  form.querySelector('button').disabled=true
+  form.querySelector('.primary').disabled=true
+  if(!remote)chatUI.setBusy(true)
   $('.stream .blank')?.remove()
   $('.stream').insertAdjacentHTML('beforeend',`<article class="mine"><small>你</small><p>${esc(value)}</p></article><small>智能体正在处理消息…</small>`)
   $('.stream').scrollTop=$('.stream').scrollHeight
   try {
     const execute=!fromPicker&&!remote&&Boolean($('#work-once')?.checked)
     if($('#work-once')) { $('#work-once').checked=false; $('#work-once').disabled=true }
-    const result=await api(execute?'work':'conversation',{action:execute?'run':'send',session:name,prompt:value})
+    const requestId=!remote&&!execute?crypto.randomUUID():undefined
+    if(requestId){
+      $('.stream > small:last-child')?.remove()
+      $('.stream').insertAdjacentHTML('beforeend',chatUI.timeline())
+      chatUI.start(name,requestId)
+      $('.stream').scrollTop=$('.stream').scrollHeight
+    }
+    const result=await api(execute?'work':'conversation',{action:execute?'run':'send',session:name,prompt:value,requestId,attachment})
     if (epoch===workspaceEpoch) {
+      if(result.hint&&!remote)notify(result.hint)
+      if(attachment&&attachment===chatUI.payload())chatUI.discard()
       if (!fromPicker) drafts.delete(name)
       if (result.control) modelNotices.set(name,{kind:result.control,text:result.reply,draft:result.draft})
       else modelNotices.delete(name)
@@ -641,6 +678,7 @@ async function compose(value,fromPicker=false) {
   } finally {
     if (epoch===workspaceEpoch) {
       sending=false
+      chatUI.finish()
       if (page==='conversation') render()
     }
   }
@@ -663,13 +701,14 @@ document.addEventListener('keydown',e=>{
 })
 
 function render() {
+  chatUI.detach()
   if (workspacePage(page)) {
     $('#main').innerHTML=workspacePageHtml()
     watchWork($('#work-log'),thread)
     void loadWorkspace()
     return
   }
-  $('#main').innerHTML = ({overview,dispatch:queue.page,library:library.page,fleet:fleet.page,plugins:ext.page,models:()=>modelPanel.page(data,service), tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
+  $('#main').innerHTML = ({workbench:()=>board.page(data),overview,market:market.page,dispatch:queue.page,library:library.page,fleet:fleet.page,plugins:ext.page,models:()=>modelPanel.page(data,service), tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
   fitChart()
 }
 function fitChart() {
@@ -701,10 +740,15 @@ async function sync(force=false) {
     }
     if (prev && latest.access.actor!==prev.access.actor) { disconnected(); location.reload(); return }
     if (page==='models' && (force || prev?.instance.state!==latest.instance.state)) await modelPanel.load(latest.instance)
+    if(page==='market'&&latest.instance.state==='ready'&&!dialogs.open&&!remote)await market.load()
     if(page==='dispatch'&&latest.instance.state==='ready'&&!dialogs.open&&!remote)await queue.load()
     if(page==='library'&&latest.instance.state==='ready'&&!dialogs.open&&(force||prev?.instance.state!=='ready'))await library.load()
     if(page==='fleet'&&latest.instance.state==='ready'&&!dialogs.open)await fleet.load()
     let updatedInbox=false
+    if(!remote&&latest.access.role==='owner'&&latest.config&&(!prev||page==='workbench')&&!dialogs.open){
+      const count=await board.load(latest)
+      if(count!=null){attention=count;updatedInbox=true}
+    }
     if (page==='plugins' && latest.instance.state==='ready' && prev?.instance.state==='ready' && !remote && !dialogs.open) updatedInbox=await ext.load()
     if(remote||latest.access.role!=='owner'||latest.instance.state!=='ready'||latest.instance.service)attention=0
     else if(!updatedInbox){
@@ -720,7 +764,7 @@ async function sync(force=false) {
     live=[...new Map(points.map(x=>[x.at,x])).values()].filter(x=>Date.parse(x.at)>=lastSync-7200000)
       .sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).slice(-1800)
     $('#notice').hidden=true
-    if (!prev) return go(data.config?'overview':'settings')
+    if (!prev) return go(data.config?(remote?'overview':'workbench'):'settings')
     bar()
     if (force || prev.instance.state!==data.instance.state || !$('#main').children.length) render()
     else if (page==='tasks') table()
@@ -769,6 +813,7 @@ document.addEventListener('submit', e=>{
   const form=e.target, d=Object.fromEntries(new FormData(form))
   if (form.id==='login') return loginRemote(form,d.credential.trim())
   run(async()=>{
+    if (form.id==='mk-form'&&page==='market'&&!remote)return market.submit(form,d)
     if (form.id==='dq-form'&&page==='dispatch'&&!remote)return queue.submit(form,d)
     if (form.id==='lib-form'&&page==='library'&&!remote)return library.submit(form,d)
     if (form.id==='fleet-form'&&page==='fleet')return fleet.submit(form,d)
@@ -803,6 +848,8 @@ document.addEventListener('input',e=>{
 })
 document.addEventListener('change',e=>{
   const el=e.target
+  if(el.id==='ct-file'&&!remote&&page==='conversation')void chatUI.choose(el.files[0])
+  if(el.id==='work-once'&&!remote&&page==='conversation')chatUI.setBusy(sending)
   if (['storage','sourceType'].includes(el.name)) modelPanel.fields(el.name==='sourceType')
   if (el.name==='role') explainRole()
   if (el.id==='outcome') { selectedOutcome=el.value; $('#audit-table').innerHTML=auditTable() }
@@ -819,9 +866,29 @@ document.addEventListener('change',e=>{
 })
 
 async function click(action,id,target) {
+  if(action?.startsWith('wb-')&&page==='workbench'&&!remote){
+    if(action==='wb-chat'){
+      if(!visiblePage('conversation')||!/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.test(id))return
+      thread=id
+      return go('conversation')
+    }
+    if(action==='wb-run'){
+      await ext.openStudio()
+      if(session){go('plugins');await ext.click('x-openRun',id)}
+      return
+    }
+    if(action==='wb-show'||action==='wb-result'){
+      await queue.load()
+      if(session){go('dispatch');await queue.click(action.slice(3),id)}
+      return
+    }
+    target=action.slice(3)
+  }
   target ||= ({seehealth:'health',seeTasks:'tasks',setup:'settings'})[action]
   if (target) {
     if (!visiblePage(target)) return
+    if(target==='workbench')await board.load(data)
+    if(target==='market'&&ready())await market.load()
     if(target==='dispatch'&&ready())await queue.load()
     if(target==='library'&&ready())await library.load()
     if (target==='fleet'&&ready())await fleet.load()
@@ -843,6 +910,7 @@ async function click(action,id,target) {
     if(session)go('plugins')
     return
   }
+  if(action?.startsWith('mk-')&&page==='market'&&!remote)return market.click(action.slice(3),id)
   if(action?.startsWith('dq-')&&page==='dispatch'&&!remote)return queue.click(action.slice(3),id)
   if(action?.startsWith('lib-')&&page==='library'&&!remote)return library.click(action.slice(4),id)
   if(action?.startsWith('fleet-')&&page==='fleet')return fleet.click(action.slice(6),id)
@@ -894,6 +962,10 @@ async function click(action,id,target) {
 }
 document.addEventListener('click',e=>{
   const button=e.target.closest('button[data-page], button[data-do]')
+  if(button?.dataset.do?.startsWith('ct-')&&page==='conversation'&&!remote){
+    run(()=>chatUI.click(button.dataset.do.slice(3),button))
+    return
+  }
   if(button?.dataset.do==='x-pc-stop'&&!remote&&page==='plugins'){
     void ext.click('x-pc-stop','').catch(showError)
     return
@@ -945,6 +1017,8 @@ async function connect(signedIn=false) {
   if (session) timer=setInterval(()=>{ if (!locked&&!pending&&!document.hidden) sync() },5000)
 }
 document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)chatUI.quiet()
   if (!document.hidden && remote && session && !locked && !pending) sync()
 })
+window.addEventListener('pagehide',()=>chatUI.quiet())
 connect()

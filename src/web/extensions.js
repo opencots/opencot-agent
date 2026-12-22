@@ -75,7 +75,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     const result=await api(tab,{action:tab==='thread'?'status':'list',session:thread()})
     if(target!==tab)return
     items=result
-    if(items.inbox)updateCount(items.inbox.length)
+    if(items.inbox)updateCount(items.inbox.length+(items.learning?.suggestions.length||0))
     return !!items.inbox
   }
   function pluginCard(p){
@@ -99,7 +99,34 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     return panel(p.name,status,esc(info[p.id])+'<small>'+esc(p.permissions.join(' · ')||'仅本机')+
       (p.pending?' · 待处理 '+p.pending:'')+(p.review?' · 待复核 '+p.review:'')+'</small>',buttons.join(''))
   }
-  const kindName={compare:'技能对照',goal:'自主目标',run:'运行技能',save:'技能试跑',team:'多角色协作'}
+  const kindName={trial:'草稿试跑',compare:'技能对照',goal:'自主目标',run:'运行技能',save:'技能试跑',team:'多角色协作'}
+  function learning(l){
+    if(!l)return ''
+    const offers=l.suggestions.map(s=>'<div class="focus-entry"><div><strong>'+esc(s.name)+'</strong>'+
+      '<small>'+(s.revise?'收到至少两次需改进评价，建议补上复核步骤':'最近 45 天已重复 '+s.seen+' 次')+' · 草稿仅处理文本</small></div><div class="row">'+
+      action('workflow','核对草稿',s.id,true)+action('ignoreFlow','忽略建议',s.id)+'</div></div>').join('')
+    const routines=l.routines.map(r=>'<div class="focus-entry"><div><strong>'+esc(r.name)+' · v'+esc(r.version)+'</strong>'+
+      '<small>'+esc(({active:'运行中',done:'已完成',paused:'已暂停',ended:'已结束'})[r.state])+' · 已提交 '+r.issued+' / '+r.rounds+' 轮 · '+
+      esc(r.cron+' · '+r.zone)+(r.file?' · '+esc(r.file):'')+(r.state==='active'&&r.due?' · 下次 '+esc(new Date(r.due).toLocaleString()):'')+
+      (r.reason?' · '+esc(r.reason):'')+'</small></div><div class="row">'+(r.latest?action('openRun','最近结果',r.latest):'')+
+      (['active','paused'].includes(r.state)?action('stopRoutine','结束计划',r.id):'')+'</div></div>').join('')
+    return '<section class="panel focus-list"><div class="panel-top"><h2>技能建议</h2>'+
+      action('offer',l.enabled?'关闭建议':'开启建议')+'</div><small>'+esc(l.problem||(l.enabled?
+        '同类本机任务达到三次时提供建议。查看草稿不调用模型。':'可选择在本机识别重复的任务，生成可编辑草稿。默认关闭。'))+
+      '</small>'+offers+'</section>'+(routines?'<section class="panel focus-list"><h2>定时技能</h2>'+routines+'</section>':'')
+  }
+  function evaluation(r){
+    const x=r.outcome
+    if(!x)return ''
+    return '<section class="goal-summary"><strong>结果核对 · v'+esc(x.version)+'</strong><p>输出 '+x.characters+
+      ' 字 · '+esc(x.warnings.join(' ')||'未发现原样返回或遗留占位符，内容质量请自行判断。')+'</p><div class="row">'+
+      (x.ticket?action('adoptTrial','结果合适，采用并停用',r.id+':'+x.ticket,true):'')+
+      action('useful',x.helpful===true?'已评为有用':'有用',r.id)+action('poor',x.helpful===false?'已评为需改进':'需改进',r.id)+'</div></section>'
+  }
+  function scorecard(s){
+    const scores=items.learning?.reports.filter(r=>r.skill===s.id)||[]
+    return scores.length?'<small>结果评价 · '+scores.map(r=>'v'+esc(r.version)+' 有用 '+r.helpful+' / '+r.votes).join(' · ')+'</small>':''
+  }
   function tracking(rows){
     if(!rows?.length)return ''
     const active=rows.filter(f=>f.state==='active').length
@@ -219,7 +246,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         (r.follow.proof?'<strong>已满足停止条件 · 成果原文</strong>'+code(r.follow.proof):'')+action('openRun','查看上一轮',r.follow.from):'')+
       (r.diagnosis?'<div class="warning run-diagnosis"><strong>自动诊断 · '+esc(r.diagnosis.title)+'</strong>'+
         '<p>'+(r.diagnosis.step?'第 '+r.diagnosis.step+' 步未完成。':'')+esc(r.diagnosis.action)+'</p></div>':
-        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+output+coordination(r)+toolCard(r)+usage+steps+
+        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+output+evaluation(r)+coordination(r)+toolCard(r)+usage+steps+
       (r.memories?.length?'<details class="studio-part"><summary>本次引用的记忆 · '+r.memories.length+' 条</summary>'+r.memories.map(code).join('')+'</details>':'')+
       (r.lesson?action('lesson','保存复核经验',id):'')+
       (r.canImprove?action('improve','改进原技能',id):'')+
@@ -237,13 +264,14 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       panel('Telegram',bound()?'内置 · 已绑定':'内置 · 待绑定','保留已有主人私聊、远程审批和任务推送。请用本机命令行管理绑定。','<code>telegram queue</code>')
     if(tab==='studio'&&items.memory){
       const {memory,skills,jobs}=items
-      extra=inbox(items.inbox)+tracking(items.tracks)+history(items.runs)
+      extra=inbox(items.inbox)+learning(items.learning)+tracking(items.tracks)+history(items.runs)
       cards=panel('自主目标','规划 · 执行 · 复核','输入目标和材料，自动拆解任务并检查成果。可以给复杂步骤指定模型，设置调用上限。',action('goal','新建目标','',true))+
         panel('多角色协作','2 至 4 个角色','独立会话并行分析，再汇总结果。每个角色和汇总会各调用一次模型。',action('team','拆分任务','',true))+
         panel('创建技能','最多 5 步','编辑提示词和样例。逐步试跑通过后保存，默认停用。每步调用一次模型。',action('save','编辑并试跑'))+
         panel('整理本机对话',memory.processing?'整理中':memory.enabled?'已开启':'已关闭','待整理 '+memory.pending+' 轮。候选项目事实、决策和纠正可在「记忆审核」核对。',memory.enabled?action('reflect','立即整理')+action('pause','关闭并清空待整理内容'):action('auto','开启整理'))+
         skills.map(s=>panel(s.name,s.installed?'v'+esc(s.installed)+' · '+(s.enabled?'已启用':'已停用'):'可安装',
-          esc(s.description)+'<small>'+esc(s.id)+' · '+(s.source==='local'?'本机创建':'官方目录')+'</small>',
+          esc(s.description)+'<small>'+esc(s.id)+' · '+(s.source==='local'?'本机创建':'官方目录')+'</small>'+scorecard(s),
+          (s.enabled?action('routine','定时运行',s.id):'')+
           (!s.installed||s.upgrade?action('inspect','查看并'+(s.upgrade?'更新':'安装'),s.id,true):'')+
           (s.installed?action('view','步骤',s.id)+(s.enabled?action('run','运行',s.id,true)+action('disable','停用',s.id):action('enable','启用',s.id,true))+
             (s.source==='local'?action('save','编辑',s.id):'')+(s.rollback?action('rollback','回退',s.id):'')+action('remove','移除',s.id):''))).join('')+
@@ -273,6 +301,9 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     if(action==='approve'||action==='mute')return detail(id)
     if(action==='follow')return notify('已设置长期跟进，首次运行时间见计划。')
     if(action==='compare')return notify('已提交原版与候选版对照试跑。')
+    if(action==='trial')return notify('草稿试跑已加入后台任务，核对结果后可采用。')
+    if(action==='adoptTrial')return notify('技能已保存，默认停用。确认用途后可启用。')
+    if(action==='routine')return notify('已设置定时技能，最多调用模型 '+result.maxCalls+' 次。')
     if(action==='adopt')return notify('候选版已保存并停用，核对后可启用或回退。')
     if(action==='lesson')return notify('已存为候选经验，请在「记忆审核」中确认。')
     if(action==='write')return open('已新建并校验文件',code(result.path)+'<p>'+result.bytes+' 字节 · SHA-256</p>'+code(result.sha256))
@@ -291,6 +322,52 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     }
     if(a.startsWith('pc-'))return pc.click(a.slice(3),id)
     if(tab==='studio'){
+      if(a==='offer'){
+        const enabled=!items.learning.enabled
+        return confirmAction(enabled?'开启技能建议':'关闭技能建议',enabled?
+          '统计本机普通对话和已通过模型复核的目标。另存任务类别、时间、渠道提示及分类摘要，不另存对话原文。不自动调用模型或启用技能。':
+          '清空分类统计和未采用的建议授权，已保存的技能及其定时计划不受影响。',()=>change('offer','',{enabled,confirm:true}),!enabled)
+      }
+      if(a==='workflow'){
+        const x=await api('studio',{action:a,id})
+        const s=x.spec
+        if(!x.model)return open('模型不可用','<p>请先检查主模型配置和账号登录状态。</p>')
+        return open('审查技能建议','<p>'+(x.revise?'原版收到两次以上需改进评价，建议增加复核。请使用新的测试材料。':'来自 '+x.seen+' 次同类任务。')+'仅处理文本，无工具和脚本权限。示例和步骤会发到主模型 '+
+          esc(x.model.model)+'，试跑调用 '+s.steps.length+' 次，可能产生费用。试跑后需另行确认采用。</p>'+
+          (x.channels.length?'<p>'+esc(x.channels.map(c=>c.id+' · '+(c.ready?'已连接':'未就绪')).join('，'))+'。渠道仅供参考，不会发送消息。</p>':'')+
+          form('trial',id,'<input type="hidden" name="revision" value="'+esc(x.revision)+'">'+
+          '<input type="hidden" name="key" value="'+esc(s.id)+'"><input type="hidden" name="version" value="'+esc(s.version)+'">'+
+          input('name','技能名称',s.name)+input('description','说明',s.description)+
+          s.steps.map((step,i)=>'<label>第 '+(i+1)+' 步<textarea required name="step'+i+'" rows="3" maxlength="1200">'+esc(step)+'</textarea></label>').join('')+
+          '<label>独立试跑样例<textarea required name="example" rows="3" maxlength="500">'+esc(s.example)+'</textarea></label>','确认试跑'))
+      }
+      if(a==='ignoreFlow')return confirmAction('忽略此建议','不再建议此类任务，已有草稿试跑不能继续采用。',()=>change(a,id,{confirm:true}))
+      if(a==='adoptTrial'){
+        const [key,ticket]=id.split(':')
+        return confirmAction('采用已试跑草稿','将本次结果评为有用，保存为停用技能。如有旧版可手动回退。',()=>change(a,key,{ticket,confirm:true}))
+      }
+      if(a==='useful'||a==='poor')return change('feedback',id,{helpful:a==='useful',confirm:true})
+      if(a==='stopRoutine')return confirmAction('结束定时技能','停止后续调用，已提交的请求仍可能计费。',()=>change(a,id,{confirm:true}),true)
+      if(a==='routine'){
+        const spec=items.skills.find(s=>s.id===id)?.active
+        const model=items.learning.model
+        if(!spec||!model)throw Error('请检查技能及主模型。')
+        open('定时运行 · '+spec.name,'<p>固定 v'+esc(spec.version)+' · 主模型 '+esc(model.model)+'。仅执行文本步骤，不会外发。'+
+          '错过当分钟将跳过，停用或更新技能会暂停计划。</p>'+
+          '<details><summary>核对技能步骤</summary>'+code(spec.steps.join('\n\n'))+'</details>'+
+          form(a,id,input('cron','Cron 表达式（示例为每周五 09:00）','0 9 * * 5')+
+          input('zone','时区',Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC')+
+          '<label>计划轮数<input type="number" min="1" max="12" name="rounds" value="3" required></label>'+
+          '<label>固定材料，可用 {{date}} 表示运行日期<textarea name="input" rows="3" maxlength="8000"></textarea></label>'+
+          input('file','或填写工作区文件路径，例如 reports/week.md','',false,true)+
+          '<p>材料与文件二选一。确认后每轮会重新读取该路径，将最新全文发送给上方模型并存入运行记录。请避免共享目录和敏感文件。</p>'+
+          '<strong id="routine-cap"></strong>','确认开启定时运行'))
+        const f=document.getElementById('ext-form')
+        f.review={spec,model}
+        const cap=()=>document.getElementById('routine-cap').textContent='最多自动调用 '+Number(f.elements.rounds.value)*spec.steps.length+' 次，可能产生费用。'
+        f.addEventListener('input',cap)
+        return cap()
+      }
       if(a==='expand'){expanded=!expanded;return render()}
       if(a==='follow'){
         const r=await api('studio',{action:'show',id})
@@ -524,6 +601,14 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   }
   async function submit(form,d){
     const {action,id}=form.dataset
+    if(action==='trial'){
+      const steps=Object.keys(d).filter(k=>/^step\d$/.test(k)).map(k=>d[k])
+      return change(action,id,{confirm:true,revision:d.revision,spec:{id:d.key,version:d.version,name:d.name,description:d.description,steps,example:d.example}})
+    }
+    if(action==='routine'){
+      const {spec,model}=form.review
+      return change(action,id,{...d,rounds:Number(d.rounds),model,version:spec.version,review:JSON.stringify(spec),confirm:true})
+    }
     if(action.startsWith('pc-'))return pc.submit(action,id,d)
     if(['follow','compare','write'].includes(action))d.confirm=true
     if(action==='follow')for(const key of ['hours','rounds','limit'])d[key]=Number(d[key])

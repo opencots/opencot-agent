@@ -42,6 +42,11 @@ const help = 'opencot-agent ' + version + '\n' + [
   '    install starts at boot. disable switches to manual startup.',
   '    On install/refresh supply required model and bot credentials via environment.',
   '  plugin refresh|search|list|install|configure|enable|disable|update|rollback|uninstall|probe|queue|retry|tool|inject|attachment ID [TEXT]',
+  '  plugin catalog | plugin review [github:owner/repository@ref] | plugin external-list | plugin external-updates',
+  '  plugin external-install|external-send ID --confirm (JSON stdin) | plugin external-run ID TEXT --confirm',
+  '  plugin external-enable|external-disable|external-rollback|external-uninstall ID --confirm',
+  '  studio learning | studio workflow ID | studio offer --confirm (JSON stdin)',
+  '  studio trial|adoptTrial|routine|feedback ID --confirm (JSON stdin) | studio ignoreFlow|stopRoutine ID --confirm',
   '  studio list|auto|pause|reflect|install|enable|disable|rollback|remove|run|save|team [ID] [INPUT]',
   '  studio enqueue run ID INPUT | studio enqueue team|save (JSON stdin)',
   '  studio goal "text goal" | studio goal (JSON stdin) | studio models',
@@ -102,7 +107,7 @@ const allowed = {
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
-  dispatch:['confirm'], library:['confirm'], fleet:['confirm'], plugin: [], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
+  dispatch:['confirm'], library:['confirm'], fleet:['confirm'], plugin: ['confirm'], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
@@ -225,6 +230,31 @@ async function main() {
     const result=await request(home,cmd,{action,id,options})
     return console.log(JSON.stringify(result,null,flags.json?0:2))
   }
+  if(cmd==='studio'&&['learning','workflow','offer','ignoreFlow','trial','adoptTrial','routine','stopRoutine','feedback'].includes(args[0])){
+    const [action,id,...extra]=args
+    const read=['learning','workflow'].includes(action)
+    if(extra.length||Boolean(id)===['learning','offer'].includes(action)||Boolean(flags.confirm)===read)
+      throw Error('请核对技能建议命令编号和 --confirm。')
+    const options=read||['ignoreFlow','stopRoutine'].includes(action)?{}:JSON.parse(await input(64000))
+    options.confirm=!!flags.confirm
+    return console.log(JSON.stringify(await request(home,cmd,{action,id,options}),null,flags.json?0:2))
+  }
+  if(cmd==='plugin'&&(args[0]?.startsWith('external-')||['catalog','review'].includes(args[0]))){
+    const [verb,id,...tail]=args
+    const action=verb.startsWith('external-')?verb:'external-'+verb
+    const read=['external-catalog','external-review','external-list','external-updates'].includes(action)
+    if(Boolean(flags.confirm)===read||(!read&&!id)||(read&&id&&action!=='external-review')||(tail.length&&action!=='external-run'))
+      throw Error('请核对插件命令和 --confirm。')
+    let options={}
+    if(action==='external-review'){
+      if(!id&&process.stdin.isTTY)throw Error('提供插件来源或从标准输入传入签名包。')
+      options=id?{ref:id}:{bundle:JSON.parse(await input(280000))}
+    }else if(['external-install','external-send'].includes(action))options=JSON.parse(await input(32768))
+    else if(action==='external-run')options={text:tail.join(' ')}
+    options.confirm=!!flags.confirm
+    return console.log(JSON.stringify(await request(home,cmd,{action,id:read?undefined:id,options}),null,flags.json?0:2))
+  }
+  if(cmd==='plugin'&&flags.confirm)throw Error('该指令不接受 --confirm。')
   if(cmd==='studio'){
     const queued=args[0]==='enqueue'
     const [action,id,...tail]=queued?args.slice(1):args

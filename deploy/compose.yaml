@@ -1,0 +1,24 @@
+services:
+  agent:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 60s
+    volumes:
+      - agent-data:/data
+    environment:
+      OPENCOT_MODEL: ${OPENCOT_MODEL:?set OPENCOT_MODEL}
+      OPENCOT_BASE_URL: ${OPENCOT_BASE_URL:?set OPENCOT_BASE_URL}
+      OPENCOT_AGENT_API_KEY_FILE: /run/secrets/model_key
+    secrets:
+      - model_key
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+secrets:
+  model_key:
+    file: ${OPENCOT_KEY_PATH:?set OPENCOT_KEY_PATH}
+volumes:
+  agent-data:

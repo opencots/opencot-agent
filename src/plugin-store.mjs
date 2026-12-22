@@ -44,6 +44,7 @@ export async function discover(){
     if(newer(meta.version,catalog.get(item.id).version))catalog.set(item.id,meta)
   }
   catalog.skills=data.skills??[]
+  catalog.packages=data.packages??[]
   return catalog
 }
 

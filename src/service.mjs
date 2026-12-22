@@ -1,3 +1,4 @@
+import { LiveChat,readUpload } from './live-chat.mjs'
 import { Dispatch } from './dispatch.mjs'
 import { Supervision } from './supervision.mjs'
 import { randomUUID } from 'node:crypto'
@@ -47,6 +48,7 @@ export async function serve(home, report, transport, host, system) {
   let health, accepting = false, mutations = 0
   let state = 'starting', lastError, restarts = 0, failures = 0, since
   const busy = new Set()
+  const streams=new LiveChat()
   const identity=new Identity(home,!!host)
   let chatModels, continuity, plugins, work
   const snapshot = () => ({
@@ -131,7 +133,7 @@ export async function serve(home, report, transport, host, system) {
     }
   }
 
-  const handle = async ({ method, session, prompt, id, action, text, options, loginOptions, remote, execute }, postId) => {
+  const handle = async ({ method, session, prompt, id, action, text, options, loginOptions, remote, execute, requestId, attachment }, postId) => {
     if (!accepting) throw new Error('Service is starting.')
     if (method === 'status') return snapshot()
     if (method === 'health') return health.sample()
@@ -156,6 +158,10 @@ export async function serve(home, report, transport, host, system) {
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
     if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
+    if(method==='progress'){
+      if(remote)throw Error('仅限本机对话。')
+      return streams.command(session,requestId,action)
+    }
     if(method==='dispatch'){
       if(remote)throw Error('调度中心仅限本机主人。')
       mutations++
@@ -234,15 +240,22 @@ export async function serve(home, report, transport, host, system) {
       throw new Error('Provide a nonempty prompt of at most 100000 bytes.')
     }
     if (busy.has(session)) throw new Error('This session is already running. Wait or choose another --session.')
+    if((requestId||attachment)&&(remote||postId||execute||session.startsWith('probe-')))throw Error('仅限本机普通对话。')
+    const upload=attachment===undefined?null:readUpload(attachment)
+    const live=requestId===undefined?null:streams.begin(session,requestId)
     busy.add(session)
     try {
       const source=postId?'post':remote?'remote':'local'
       return await tasks.dispatch.turn({source,id:postId,key:randomUUID(),lane:session,cancellable:!execute&&!remote},async ticket=>{
         const thread='agent-'+session
         const instance=core
+        if(live?.signal.aborted)ticket.controller.abort(live.signal.reason)
+        else live?.signal.addEventListener('abort',()=>ticket.controller.abort(live.signal.reason),{once:true})
+        const signal=ticket.signal
+        signal.throwIfAborted()
         if(!instance||state!=='ready'||ops?.copying||shuttingDown)throw Error('实例当前不可用。')
         if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
-        if (!remote && !postId && !session.startsWith('probe-')) {
+        if (!remote && !postId && !upload && !session.startsWith('probe-')) {
           if(!execute){
             const fleet=plugins.fleet.localPrompt(prompt)
             if(fleet)return {session,reply:fleet,control:'fleet'}
@@ -264,7 +277,7 @@ export async function serve(home, report, transport, host, system) {
           const reply=await chatModels.handle(instance,thread,prompt)
           if (reply) return {session,reply,control:'model',chatModel:chatModels.view(thread)}
         }
-        ticket.signal.throwIfAborted()
+        signal.throwIfAborted()
         const selection=await chatModels.route(instance,thread).catch(error=>{
           if(postId)error.beforeSubmission=true
           throw error
@@ -274,13 +287,16 @@ export async function serve(home, report, transport, host, system) {
         const turn=execute?work.start(instance,session,cursor.target,prompt,selection):null
         let executionState='interrupted'
         try{
-          const result=await chat(instance,session,prompt,300_000,selection,{target:cursor.target,context:continuity.context('local',false,!remote),ownerMemory:remote?undefined:
+          const result=await chat(instance,session,prompt+(upload?.suffix||''),300_000,selection,{target:cursor.target,context:continuity.context('local',false,!remote),ownerMemory:remote?undefined:
             [tasks.supervision.context(prompt,session),tasks.library.context(prompt,session)].filter(Boolean).join('\n')||undefined,
-            signal:ticket.signal,ticket,work:turn})
+            signal,ticket,live,image:upload?.image,work:turn})
           if(!remote){
             continuity.record(thread,prompt,result.reply)
             try{tasks.library.turn(session,prompt,result.reply)}catch{tasks.library.problem='同步未完成，请检查本机存储。'}
-            if(!host&&!execute)plugins.studio.observe(session,prompt,result.reply)
+            if(!host&&!execute&&!postId&&!upload){
+              const hint=plugins.studio.observe(session,prompt,result.reply)
+              if(typeof hint==='string'&&hint){result.hint=hint;result.reply+='\n\n'+hint}
+            }
           }
           executionState=turn?.events.some(e=>e.status==='failed')?'issues':
             turn?.events.some(e=>['completed','verified'].includes(e.status))?'completed':'no_action'
@@ -289,7 +305,7 @@ export async function serve(home, report, transport, host, system) {
         }finally{if(turn)work.finish(turn,executionState)}
       })
     }
-    finally { busy.delete(session) }
+    finally { live?.close();busy.delete(session) }
   }
   try {
     await launch()

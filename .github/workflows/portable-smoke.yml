@@ -1,0 +1,53 @@
+name: Verify portable package
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run:
+        description: Portable kernel run for this kernel tree on main
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Check provenance and load matching kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ inputs.kernel_run }}
+        run: |
+          set -eu
+          [[ "$BUILD" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" > "$RUNNER_TEMP/kernel.json"
+          node -e 'const r=require(process.argv[1]);if(r.path!==".github/workflows/portable-kernel.yml"||r.head_repository.full_name!==process.env.GITHUB_REPOSITORY||r.head_branch!=="main"||r.conclusion!=="success"||!["push","workflow_dispatch"].includes(r.event)) process.exit(1)' "$RUNNER_TEMP/kernel.json"
+          gh run download "$BUILD" -n "kernel-${{ matrix.target }}" -D "$RUNNER_TEMP"
+          mkdir -p runtime
+          tar -xzf "$RUNNER_TEMP/${{ matrix.target }}.tar.gz" -C runtime opencot-host-core platform.json kernel-tree
+          test "$(git rev-parse HEAD:kernel)" = "$(cat runtime/kernel-tree)"
+      - name: Install package to private prefix and exercise runtime
+        run: |
+          set -eu
+          npm pack --silent --pack-destination "$RUNNER_TEMP"
+          npm install --prefix "$RUNNER_TEMP/app" --offline --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/opencot-agent-*.tgz
+          export TEST_AGENT_CLI="$RUNNER_TEMP/app/node_modules/opencot-agent/src/cli.mjs"
+          node "$TEST_AGENT_CLI" --version
+          node --test --test-concurrency=2 test/standalone.test.mjs test/dispatch.test.mjs test/library.test.mjs test/live-chat.test.mjs test/plugin-market.test.mjs test/skill-learning.test.mjs
