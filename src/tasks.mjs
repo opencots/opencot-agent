@@ -130,7 +130,7 @@ export class Tasks {
   snapshot() {
     const active = this.db.prepare(`SELECT count(*) n FROM occurrences WHERE state IN ` + live).get().n
     const due = this.db.prepare("SELECT min(due) due FROM tasks WHERE state='active'").get().due
-    return { active, next: due, error: this.error, memory: this.memory.timer(this.memory.scopes[0]) }
+    return { active, next: due, error: this.error, ...(this.dispatch?{dispatch:this.dispatch.summary(),work:this.supervision?.summary?.()}:{}), memory: this.memory.timer(this.memory.scopes[0]) }
   }
 
   async add(options, text, remoteKey, now, editing) {
@@ -355,6 +355,10 @@ export class Tasks {
   async tick(now = Date.now()) {
     const core = this.current()
     if (!core) return
+    this.supervision?.tick(now)
+    await this.dispatch?.reconcile(core)
+    if(this.current()!==core)return
+    this.tickDispatch?.()
     await this.memory.tick(core, now)
     if(this.library?.next<=now)this.library.safeSync(now)
     await this.continuity.tick(core,now)
@@ -369,7 +373,15 @@ export class Tasks {
         if (row.trigger !== 'manual' && this.get(row.task).state === 'paused') continue
         if (capacity-- <= 0) continue
       }
-      try { await this.execute(core, row, now) }
+      const desc={source:'schedule',lane:row.task,key:row.dispatch,priority:row.state==='cancelling'?0:row.trigger==='manual'?1:3,state:row.state,cancellable:false}
+      try {
+        if(!this.dispatch)await this.execute(core,row,now)
+        else await this.dispatch.run(desc,async ticket=>{
+          const fresh=this.db.prepare('SELECT * FROM occurrences WHERE seq=?').get(row.seq)
+          if(this.current()===core&&fresh?.state===row.state)await this.execute(core,fresh,now)
+          ticket.mark(this.db.prepare('SELECT state FROM occurrences WHERE seq=?').get(row.seq)?.state||'revoked')
+        })
+      }
       catch (e) {
         if (this.current() !== core) return
         // A lost start reply is retried with the same key. Never automatically
@@ -377,6 +389,7 @@ export class Tasks {
         if (e.message.endsWith('timed out.') && row.state === 'queued') continue
         if (row.state === 'running') await core.call('run.cancel', { runId: 'scheduled-' + row.dispatch }).catch(() => {})
         this.finish(this.get(row.task), row, 'failed', 'Task execution failed. Check the provider and workspace.', now)
+        if(this.dispatch)this.dispatch.mark(this.dispatch.note(desc),'failed','请核对模型及工作区。')
       }
     }
     this.notify(now)

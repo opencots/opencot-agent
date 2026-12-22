@@ -21,6 +21,7 @@ import { checkSession } from './workspace.mjs'
 import { Models } from './models.mjs'
 
 const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
+  ['/dispatch.js', ['dispatch.js','text/javascript']],
   ['/library.js', ['library.js','text/javascript']],
   ['/fleet.js', ['fleet.js','text/javascript']],
   ['/computer.js', ['computer.js', 'text/javascript']],
@@ -138,7 +139,7 @@ async function action(home, route, body, initial, remote) {
     allow(body,['action','id','options'])
     return request(home,'fleet',{action:body.action,id:body.id,options:body.options,remote:!!remote})
   }
-  if(['library','computer','studio','plugin','plan','fact','thread'].includes(route)){
+  if(['dispatch','library','computer','studio','plugin','plan','fact','thread'].includes(route)){
     if(route==='computer')requireInput(body.action!=='connect','请通过本机命令行传入凭据。',403)
     requireInput(!remote,'仅本机主人可使用。',403)
     allow(body,['action','id','options','session'])
@@ -354,13 +355,14 @@ export async function openConsole(home, port, flags = {}) {
         Object.assign(ctx,identity,{expires})
       }
       const {source,role,actor}=ctx
-      target=['fleet','task','verify','revoke'].includes(route) ? body.id : null
+      target=['fleet','task','verify','revoke'].includes(route) ? body.id :
+        route==='dispatch' && typeof body.id==='string' && /^[a-f0-9-]{8,36}$/.test(body.id) ? body.id : null
       if (remote) requireInput(permitted(role,op),'当前设备无权执行此操作。',403)
       const fleet=role==='owner'&&(!remote||flags['allow-fleet']===true)
       if(route==='fleet')requireInput(fleet,'未开放电脑调度。',403)
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
-      const read=['library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
+      const read=['dispatch.list','dispatch.result','dispatch.show','library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
@@ -370,7 +372,7 @@ export async function openConsole(home, port, flags = {}) {
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
-      const skipped=['fleet.list','computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
+      const skipped=['dispatch.list','fleet.list','computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
         if (exclusive) writing=true

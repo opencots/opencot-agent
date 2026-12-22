@@ -10,6 +10,7 @@ import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
 import { official, discover, location, stage, verify, vault } from './plugin-store.mjs'
 import { prepareSession, selectModel, answer } from './core.mjs'
+import { control, descriptor, heads, notices, NotSubmitted, sendFailed, upgradeMail } from './channel-queue.mjs'
 
 const nonce=()=>randomBytes(16).toString('hex')
 const credentials={feishu:['appId','appSecret'],wecom:['botId','secret'],wechat:['token'],dingtalk:['clientId','clientSecret']}
@@ -56,7 +57,7 @@ class Process {
       }catch{this.stop()}
     })
     this.request=async(type,value)=>{
-      if(!await this.ready.promise||this.state!=='ready')throw Error(error)
+      if(!await this.ready.promise||this.state!=='ready'||!this.child.connected)throw new NotSubmitted(error)
       return new Promise((resolve,reject)=>{
         const id=nonce()
         const finish=(fn,data)=>{clearTimeout(timer);pending.delete(id);fn(data)}
@@ -82,7 +83,7 @@ export class Plugins {
     this.workers=new Map()
     this.retries=new Map()
     this.locks=new Set()
-    this.jobs=new Set()
+    this.jobs=new Map()
     this.vault=vault(home)
     this.pairing=new Pairing()
     const db=this.db=new DatabaseSync(join(home,'channels.sqlite'))
@@ -91,10 +92,32 @@ export class Plugins {
       "CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY,binding TEXT,run TEXT UNIQUE,session TEXT,payload TEXT,route TEXT,state TEXT,body TEXT,receipt TEXT,started INTEGER,dispatch TEXT UNIQUE,part INTEGER DEFAULT 0,attachment INTEGER DEFAULT 0);"+
       "CREATE INDEX IF NOT EXISTS mail_state ON mail(binding,state,seq);"+
       "UPDATE mail SET state='uncertain' WHERE state='sending'")
+    upgradeMail(db)
     for(const row of db.prepare('SELECT id FROM installed WHERE enabled=1').all())this.launch(row.id)
     this.timer=setInterval(()=>this.tick(),300)
   }
   row(id){return this.db.prepare('SELECT * FROM installed WHERE id=?').get(id)}
+  note(seq,channel){
+    if(!this.tasks.dispatch)return
+    const row=this.db.prepare('SELECT * FROM mail WHERE seq=?').get(seq)
+    const id=this.tasks.dispatch.note(descriptor(row,channel))
+    if(id!==row.tracker)this.db.prepare('UPDATE mail SET tracker=? WHERE seq=?').run(id,seq)
+    this.tasks.dispatch.mark(id,row.state)
+    this.settled(seq,row.state)
+  }
+  settled(seq,state){
+    // Keep the tracker until the dispatch journal has seen the terminal
+    // state, including after a crash between the two database commits.
+    if(['sent','revoked','cancelled','uncertain'].includes(state))
+      this.db.prepare('UPDATE mail SET tracker=NULL WHERE seq=?').run(seq)
+  }
+  cancelQueued(id){
+    const row=this.db.prepare("SELECT seq FROM mail WHERE tracker=? AND state='queued' AND dispatch IS NULL").get(id)
+    if(!row||[...this.jobs.values()].some(jobs=>jobs.has(row.seq)))return
+    this.db.prepare("UPDATE mail SET state='cancelled' WHERE seq=?").run(row.seq)
+    this.tasks.dispatch.mark(id,'cancelled')
+    this.settled(row.seq,'cancelled')
+  }
   get active(){return this.jobs.size>0||this.locks.size>0||!!this.db.prepare("SELECT 1 FROM mail WHERE state IN ('running','sending')").get()}
   summary(){
     return this.db.prepare('SELECT id,enabled,binding,profile FROM installed WHERE meta IS NOT NULL').all().map(r=>{
@@ -127,8 +150,9 @@ export class Plugins {
     const route=this.vault.open(dest.route,binding)
     delete route.replyTo
     delete route.resource
-    this.db.prepare("INSERT OR IGNORE INTO mail(binding,dispatch,run,payload,route,state,body) VALUES(?,?,?,?,?,'reply',?)")
+    const result=this.db.prepare("INSERT OR IGNORE INTO mail(binding,dispatch,run,payload,route,state,body) VALUES(?,?,?,?,?,'reply',?)")
       .run(binding,dispatch,'notice-'+dispatch,JSON.stringify(message),this.vault.seal(route,binding),body)
+    if(result.changes)this.note(result.lastInsertRowid,id)
     return true
   }
   list(){
@@ -164,7 +188,7 @@ export class Plugins {
     const row=this.row(id)
     const meta=this.catalog.get(id)
     const binding=row?.binding
-    if(action==='queue')return {messages:this.db.prepare("SELECT seq,state,receipt,attachment,substr(body,1,600) AS reply FROM mail WHERE binding=? ORDER BY seq DESC LIMIT 40").all(binding??null)}
+    if(action==='queue')return {messages:this.db.prepare("SELECT seq,state,receipt,attachment,session,retries,nextRetry,substr(body,1,600) AS reply FROM mail WHERE binding=? ORDER BY seq DESC LIMIT 40").all(binding??null)}
     if(action==='attachment'){
       const worker=this.workers.get(id)
       required(id==='feishu'&&worker?.state==='ready'&&binding)
@@ -180,7 +204,8 @@ export class Plugins {
       return {file,size:bytes.length}
     }
     if(action==='retry'){
-      required(this.db.prepare("UPDATE mail SET state='reply' WHERE binding=? AND seq=? AND state='uncertain'").run(binding,Number(options.text)).changes,'没有待复核的投递。')
+      required(this.db.prepare("UPDATE mail SET state='reply',retries=0,nextRetry=0 WHERE binding=? AND seq=? AND state='uncertain'").run(binding,Number(options.text)).changes,'没有待复核的投递。')
+      this.note(Number(options.text),id)
       return {ok:true}
     }
     if(action==='tool'||action==='inject'||action==='probe'){
@@ -190,7 +215,7 @@ export class Plugins {
       if(action==='inject'){
         required(id==='loopback'&&options.text?.trim())
         await worker.request('inject',{messageId:options.messageId||nonce(),conversationId:options.conversationId||'demo',conversationKind:options.group?'group':'dm',
-          senderId:options.senderId||'demo-user',text:options.text})
+          senderId:options.senderId||'demo-user',topic:options.topic||'',text:options.text})
         return {ok:true}
       }
       required(id!=='computer','请使用电脑操作面板，逐次核对授权。')
@@ -238,11 +263,13 @@ export class Plugins {
           const next=nonce(),sealed=this.vault.seal(config,next)
           await this.stop(id)
           this.db.exec('BEGIN IMMEDIATE')
+          let revoked
           try{
-            this.db.prepare("UPDATE mail SET state='revoked' WHERE binding=? AND state!='sent'").run(binding)
+            revoked=this.db.prepare("UPDATE mail SET state='revoked' WHERE binding=? AND state IN ('running','queued','sending','reply','uncertain') RETURNING seq").all(binding)
             this.db.prepare('UPDATE installed SET enabled=0,binding=?,config=?,cursor=NULL,profile=? WHERE id=?').run(next,sealed,this.tasks.profile,id)
             this.db.exec('COMMIT')
           }catch(e){this.db.exec('ROLLBACK');throw e}
+          for(const mail of revoked)this.note(mail.seq,id)
         }else if(action==='enable'){
           if(meta.kind==='channel')required(row.config&&row.profile===this.tasks.profile,'请先配置渠道并绑定主人。')
           this.db.prepare('UPDATE installed SET enabled=1,profile=? WHERE id=?').run(this.tasks.profile,id)
@@ -269,6 +296,10 @@ export class Plugins {
     try{
       const {owner,groups,...config}=row.config?this.vault.open(row.config,row.binding):{}
       const binding={id:row.binding,channel:id,owner,groups}
+      if(this.tasks.dispatch&&row.binding){
+        for(const mail of this.db.prepare("SELECT seq FROM mail WHERE binding=? AND (tracker IS NOT NULL OR state IN ('queued','running','reply','uncertain')) ORDER BY seq").all(row.binding))
+          this.note(mail.seq,id)
+      }
       const worker=new Process(this.home,JSON.parse(row.meta),config,row.cursor||'',async packet=>{
         if(this.workers.get(id)!==worker||!this.current())throw Error('stopped')
         if(packet.type==='cursor'){
@@ -281,8 +312,9 @@ export class Plugins {
         const identity=await this.current().call('channel.inspect',{binding,message})
         if(this.workers.get(id)!==worker)throw Error('stopped')
         if(!identity.authorized)return
-        this.db.prepare("INSERT OR IGNORE INTO mail(binding,run,session,payload,route,state,attachment) VALUES(?,?,?,?,?,'queued',?)")
-          .run(row.binding,identity.runId,identity.sessionId,JSON.stringify(message),this.vault.seal(packet.route||{},row.binding),Number(!!packet.route?.resource))
+        const result=this.db.prepare("INSERT OR IGNORE INTO mail(binding,run,session,payload,route,state,attachment,urgent) VALUES(?,?,?,?,?,'queued',?,?)")
+          .run(row.binding,identity.runId,identity.sessionId,JSON.stringify(message),this.vault.seal(packet.route||{},row.binding),Number(!!packet.route?.resource),control(message))
+        if(result.changes)this.note(result.lastInsertRowid,id)
       },child=>{
         if(this.workers.get(id)!==child)return
         this.workers.delete(id)
@@ -302,19 +334,47 @@ export class Plugins {
     const core=this.current()
     if(this.closed||!core)return
     for(const [id,worker] of this.workers){
-      if(worker.state!=='ready'||!worker.binding.id||this.jobs.has(id)||this.locks.has(id))continue
-      const job=this.pump(core,worker).catch(()=>{worker.stop()}).finally(()=>this.jobs.delete(id))
-      this.jobs.add(id)
-      worker.pending=job
+      if(worker.state!=='ready'||!worker.binding.id||this.locks.has(id))continue
+      const jobs=this.jobs.get(id)||new Map()
+      const now=Date.now(),binding=worker.binding.id
+      let rows
+      try{
+        rows=[...notices(this.db,binding,this.tasks,now),...heads(this.db,binding,now)]
+      }catch{worker.stop();continue}
+      for(const row of rows){
+        if(jobs.has(row.seq))continue
+        const job=this.processRow(core,worker,row).catch(()=>{
+          // Keep a failed inspection on its own lane. It must not take down
+          // other sessions using the same plugin or start a second send.
+          if(!this.closed&&worker===this.workers.get(id))
+            try{this.db.prepare("UPDATE mail SET nextRetry=? WHERE seq=? AND state IN ('running','reply','queued')").run(Date.now()+3000,row.seq)}
+            catch{worker.stop()}
+        }).finally(()=>{
+          jobs.delete(row.seq)
+          if(!jobs.size)this.jobs.delete(id)
+        })
+        jobs.set(row.seq,job)
+        this.jobs.set(id,jobs)
+      }
     }
   }
-  async pump(core,worker){
-    const binding=worker.binding
-    let row=this.db.prepare("SELECT * FROM mail WHERE binding=? AND state IN ('queued','running','reply') ORDER BY dispatch IS NOT NULL,seq LIMIT 1").get(binding.id)
-    // A quiet window on one notification must not delay another goal or approval.
-    while(row?.dispatch&&!/^(approval|owner|fleet)-/.test(row.dispatch)&&this.tasks.pushPolicy(row.dispatch)==='hold'){
-      row=this.db.prepare("SELECT * FROM mail WHERE binding=? AND state='reply' AND dispatch IS NOT NULL AND seq>? ORDER BY seq LIMIT 1").get(binding.id,row.seq)
+  async processRow(core,worker,row){
+    const step=async ticket=>{
+      if(this.closed||this.current()!==core||this.workers.get(worker.binding.channel)!==worker)return
+      try{
+        await this.pump(core,worker,row,ticket)
+      }finally{
+        const state=this.db.prepare('SELECT state FROM mail WHERE seq=?').get(row.seq).state
+        ticket?.mark(state)
+        if(ticket)this.settled(row.seq,state)
+      }
     }
+    const dispatch=this.tasks.dispatch
+    return dispatch?dispatch.run(descriptor(row,worker.binding.channel),step):step()
+  }
+  async pump(core,worker,row,ticket){
+    const binding=worker.binding
+    row??=notices(this.db,binding.id,this.tasks,Date.now())[0]??heads(this.db,binding.id,Date.now())[0]
     if(!row)return
     const message=JSON.parse(row.payload)
     const finish=body=>this.db.prepare("UPDATE mail SET state='reply',body=? WHERE seq=?").run(body.slice(0,100000),row.seq)
@@ -323,8 +383,10 @@ export class Plugins {
       this.db.prepare("UPDATE mail SET state='revoked' WHERE seq=?").run(row.seq)
       return
     }
+    if(this.closed||this.workers.get(binding.channel)!==worker)return
+    const cancel=()=>this.db.prepare("UPDATE mail SET state='cancelled' WHERE seq=? AND state IN ('queued','running')").run(row.seq)
+    if(row.state==='queued'&&await ticket?.stopRequested())return cancel()
     if(row.state==='reply'){
-      if(this.workers.get(binding.channel)!==worker)return
       if(row.dispatch?.startsWith('fleet-')){
         if(!this.fleet?.mayDeliver(binding.id,row.dispatch))return this.db.prepare("UPDATE mail SET state='revoked' WHERE seq=?").run(row.seq)
       }else if(row.dispatch?.startsWith('approval-')){
@@ -335,26 +397,37 @@ export class Plugins {
         if(policy!=='send')return this.db.prepare("UPDATE mail SET state='revoked' WHERE seq=?").run(row.seq)
       }
       const chunks=row.body.match(/[\s\S]{1,1200}/gu)||['（空）']
+      ticket?.mark('sending')
       this.db.prepare("UPDATE mail SET state='sending' WHERE seq=?").run(row.seq)
       try{
         const receipt=await worker.request('send',{deliveryId:row.run.slice(-24)+'-'+row.part,route:this.vault.open(row.route,binding.id),
           message:{conversationId:message.conversationId,text:chunks[row.part]}})
+        if(binding.channel==='feishu'&&receipt?.undelivered==='authorization'&&Object.keys(receipt).length===1)
+          return sendFailed(this.db,row,true)
         required(valid(receipt))
-        this.db.prepare("UPDATE mail SET state=?,receipt=?,part=part+1 WHERE seq=?").run(row.part+1>=chunks.length?'sent':'reply',receipt,row.seq)
-      }catch{this.db.prepare("UPDATE mail SET state='uncertain' WHERE seq=?").run(row.seq)}
+        const state=row.part+1>=chunks.length?'sent':'reply'
+        if(row.retries||row.nextRetry)this.db.prepare("UPDATE mail SET state=?,receipt=?,part=part+1,retries=0,nextRetry=0 WHERE seq=?").run(state,receipt,row.seq)
+        else this.db.prepare("UPDATE mail SET state=?,receipt=?,part=part+1 WHERE seq=?").run(state,receipt,row.seq)
+      }catch(e){sendFailed(this.db,row,e instanceof NotSubmitted)}
       return
     }
     const group=message.conversationKind==='group'
     if(row.state==='queued'){
       try{
         if(!group){
-          const response=await this.fleet?.chat(binding,row.session,message.text,row.run)||this.work?.answer(binding.id,row.session,message.text)||this.query(message.text)||await this.models.handle(core,row.session,message.text,row.run)
+          const response=await this.fleet?.chat(binding,row.session,message.text,row.run)||this.work?.answer(binding.id,row.session,message.text)
           if(response)return finish(response)
+          if(row.urgent)return finish('操作已结束或未授权。')
+          const local=this.query(message.text)||await this.models.handle(core,row.session,message.text,row.run)
+          if(local)return finish(local)
         }
         await prepareSession(core,row.session,false,true)
         const selected=group?undefined:await this.models.route(core,row.session)
         const route=await selectModel(core,selected)
-        const injectedContext=this.tasks.continuity.context(binding.channel+':'+binding.id,group)
+        const scope=binding.channel+':'+binding.id
+        const injectedContext=[this.tasks.continuity.context(scope,group),!group&&this.tasks.dispatch?.handoff(scope)].filter(Boolean).join('\n')||undefined
+        if(await ticket?.stopRequested())return cancel()
+        if(this.closed||this.workers.get(binding.channel)!==worker||this.current()!==core)return
         const start=await core.call('channel.start',{binding,message,...route,injectedContext})
         required(start.id===row.run&&start.sessionId===row.session)
         this.db.prepare("UPDATE mail SET state='running',started=? WHERE seq=?").run(Date.now(),row.seq)
@@ -369,6 +442,10 @@ export class Plugins {
       return finish(text||'本轮没有文本回复。')
     }
     if(['cancelled','failed','interrupted'].includes(state.status))return finish('任务已中断，请核对后重新发起。')
+    if(await ticket?.stopRequested()){
+      await core.call('run.cancel',{runId:row.run})
+      return cancel()
+    }
     if(state.status.startsWith('waiting')||Date.now()-row.started>300000){
       await core.call('run.cancel',{runId:row.run})
       finish('此渠道无法处理审批或任务已超时。')
@@ -380,7 +457,7 @@ export class Plugins {
     for(const timer of this.retries.values())clearTimeout(timer)
     const workers=[...this.workers.values()]
     this.workers.clear()
-    await Promise.allSettled(workers.flatMap(w=>[w.stop(),w.pending]))
+    await Promise.allSettled([...workers.map(w=>w.stop()),...[...this.jobs.values()].flatMap(jobs=>[...jobs.values()])])
     this.db.close()
   }
 }

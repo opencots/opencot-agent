@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {draftGoal,goalRequest,executeGoal,goalDetail,extendBudget,isGoalError} from './goals.mjs'
+import {draftGoal,goalRequest,executeGoal,goalDetail,extendBudget,isGoalError,goalProblem} from './goals.mjs'
 import {diagnosis} from './studio-control.mjs'
 import {canImprove,improvement,compare,comparison,adopt} from './skill-evolution.mjs'
 import {suggestMemory,checkMemory,candidate} from './studio-focus.mjs'
@@ -12,6 +12,17 @@ import {ensure} from './work-files.mjs'
 const restart='实例已重启。请核对已有结果后继续。'
 const changed='技能已停用或版本发生变化，请核对技能后再运行。'
 const failed='未取得完整结果。请检查模型、登录状态和网络后继续。'
+const delayed='固定模型暂不可用，稍后自动复查。尚未向该模型提交本步骤。'
+const paused='超过三分钟未保存进展。已请求中止模型调用，请检查账号和网络后再继续。'
+const retryBackoff=[15000,60000,180000]
+// The status of every previously charged attempt must be known. A call can
+// finish in memory before another parallel worker commits its checkpoint.
+function cleanCheckpoint(r,saved){
+  if(r?.continuous!==true||r.approved&&!r.shared||r.toolTicket&&!r.shared)return false
+  return Array.isArray(r.calls)&&r.calls.length<=r.limit&&r.calls.every(c=>c.status==='completed'&&
+    (c.phase==='role'?r.contributions?.[c.role]!=null:c.phase==='coordinate'?
+      !!(r.toolsDone||r.toolHistory?.length):saved[c.step]!=null))
+}
 const text=(v,n)=>typeof v==='string'&&v.trim()&&v.length<=n
 export function roles(tasks){
   ensure(Array.isArray(tasks)&&tasks.length>=2&&tasks.length<=4&&
@@ -39,11 +50,8 @@ export class StudioRuns{
     for(const {id,kind,request,outputs} of pending){
       const r=kind==='goal'&&JSON.parse(request)
       const saved=JSON.parse(outputs)
-      // A parallel worker can checkpoint while a peer's reply is still in memory.
-      const safe=r.continuous===true&&r.calls.every(c=>c.status==='completed'&&
-        (c.phase==='role'?r.contributions?.[c.role]!=null:c.phase==='coordinate'?
-          !!(r.toolsDone||r.toolHistory?.length):saved[c.step]!=null))
-      recover.run(safe?'queued':'interrupted',safe?null:restart,id)
+      const safe=cleanCheckpoint(r,saved)
+      recover.run(safe?'queued':'interrupted',safe?(r.retryAt?delayed:null):restart,id)
     }
     this.db.prepare("UPDATE studio_runs SET state='cancelled' WHERE profile=? AND state='cancelling'").run(this.profile)
   }
@@ -105,6 +113,7 @@ export class StudioRuns{
   async goal(options,session,preview=false){
     ensure(preview||(!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools&&!options.continuous&&!options.teamwork&&!options.channels),'请先预览材料、记忆和工具选项。')
     const request=await goalRequest(this.studio.plugins.models,options,session)
+    if(typeof session==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(session))request.originSession=session
     if(options.reference){
       const row=this.studio.row(options.reference)
       ensure(row?.enabled,changed)
@@ -195,6 +204,8 @@ export class StudioRuns{
       ensure(row.state==='interrupted','仅可继续已中断的运行。')
       this.check(row.kind,row.request)
       if(row.kind==='goal'&&row.outputs.includes(null))extendBudget(row.request,options?.extra)
+      delete row.request.retryAt
+      delete row.request.retryCount
       this.capacity()
       state='queued'
     }else{
@@ -208,15 +219,17 @@ export class StudioRuns{
     }
     return {id,state}
   }
-  tick(core){
+  tick(core,now=Date.now()){
     if(!core||this.current||this.closed)return
-    const next=this.db.prepare("SELECT id FROM studio_runs WHERE profile=? AND state='queued' ORDER BY updated,rowid LIMIT 1").get(this.profile)
+    const next=this.db.prepare("SELECT id FROM studio_runs WHERE profile=? AND state='queued' AND "+
+      "coalesce(json_extract(request,'$.retryAt'),0)<=? ORDER BY updated,rowid LIMIT 1").get(this.profile,now)
     if(!next)return
     const row=this.read(next.id)
     const needed=row.kind==='team'?row.request.tasks.length:row.request.teamwork?3:1
     if(this.studio.jobs+needed>6)return
     const job={id:row.id,controller:new AbortController(),pending:new Set()}
-    this.db.prepare("UPDATE studio_runs SET state='running',updated=? WHERE id=?").run(Date.now(),row.id)
+    delete row.request.retryAt
+    if(!this.db.prepare("UPDATE studio_runs SET state='running',reason=NULL,updated=? WHERE id=? AND profile=? AND state='queued'").run(now,row.id,this.profile).changes)return
     this.current=job
     job.finished=this.execute(core,row,job).catch(()=>{
       // A failed checkpoint must never leave a detached writer or trigger a retry.
@@ -285,6 +298,17 @@ export class StudioRuns{
       }else finish('completed')
     }catch(e){
       if(job.cancelled)finish('cancelled')
+      else if(job.stalled)finish('interrupted',paused)
+      else if(!signal.aborted&&!this.closed&&kind==='goal'&&goalProblem(e.message)==='model'&&
+          cleanCheckpoint(request,outputs)&&(request.retryCount||0)<retryBackoff.length){
+        // 'model' means preflight failed, not an unconfirmed request. Keep
+        // the same immutable model pins, call budget and reviewed materials.
+        const now=Date.now()
+        request.retryAt=now+retryBackoff[request.retryCount||0]
+        request.retryCount=(request.retryCount||0)+1
+        this.db.prepare("UPDATE studio_runs SET request=?,state='queued',reason=?,updated=? WHERE id=? AND profile=? AND state='running'")
+          .run(JSON.stringify(request),delayed,now,id,this.profile)
+      }
       else finish('interrupted',this.closed?restart:e.message===changed||isGoalError(e)?e.message:failed)
     }
   }

@@ -58,6 +58,28 @@ export async function openTelegram(home, binding, token, current, transport, tas
     if (!verified || !current()) return
     const row = box.take(dispatch => tasks?.pushPolicy(dispatch) ?? 'cancel')
     if (!row) return
+    if(!tasks?.dispatch)return deliver(row)
+    const desc={source:'telegram-out',channel:'telegram-out',lane:binding.id,
+      key:[binding.id,row.id],priority:row.code?0:row.mid>0?1:3,state:'sending',cancellable:false}
+    await tasks.dispatch.run(desc,async ticket=>{
+      try{
+        // A queued approval or timed push can expire while waiting for a slot.
+        const live=box.get('SELECT state,expires FROM outbox WHERE binding=? AND id=?',row.id)
+        if(live?.state!=='sending')return
+        if((live.expires&&live.expires<=Date.now())||
+          (row.code&&!box.get("SELECT 1 FROM inbox WHERE binding=? AND code=? AND state='waiting'",row.code)))return box.failed(row,'expired')
+        if(signal.aborted||!current()||(row.dispatch&&tasks.pushPolicy(row.dispatch)!=='send')){
+          return box.failed(row,'queued')
+        }
+        ticket.mark('sending')
+        await deliver(row)
+      } finally {
+        ticket.mark(box.get('SELECT state FROM outbox WHERE binding=? AND id=?',row.id).state)
+      }
+    })
+  }
+
+  async function deliver(row) {
     try {
       const reply = await api('sendMessage', {
         chat_id: row.destination, text: row.body, link_preview_options: { is_disabled: true },
@@ -137,9 +159,30 @@ export async function openTelegram(home, binding, token, current, transport, tas
     if (!core) return
     // Process control traffic even while the normal FIFO is waiting on approval.
     const cmd = box.next(true)
-    if (cmd) await control(core, cmd)
+    const dispatch=tasks?.dispatch
+    if (cmd) {
+      if(!dispatch)await control(core,cmd)
+      else await dispatch.run({source:'telegram',lane:'control-'+cmd.session,key:cmd.run,priority:0,cancellable:false},async ticket=>{
+        if(current()!==core||signal.aborted)return
+        const previous=box.next()
+        await control(core,cmd)
+        ticket.mark('done')
+        if(previous?.state==='waiting'){
+          const after=box.get('SELECT state FROM inbox WHERE binding=? AND id=?',previous.id)
+          dispatch.mark(dispatch.note({source:'telegram',lane:previous.session,key:previous.run,cancellable:false}),after.state)
+        }
+      })
+    }
     const row = box.next()
     if (!row || signal.aborted) return
+    if(!dispatch)return processTurn(core,row)
+    await dispatch.run({source:'telegram',lane:row.session,key:row.run,priority:2,state:row.state,cancellable:false},async ticket=>{
+      if(current()!==core||signal.aborted)return
+      await processTurn(core,row)
+      ticket.mark(box.get('SELECT state FROM inbox WHERE binding=? AND id=?',row.id).state)
+    })
+  }
+  async function processTurn(core,row) {
     if (row.state === 'queued') {
       if (!verified) return
       // Recheck the original owner envelope even for locally handled messages.
@@ -159,7 +202,7 @@ export async function openTelegram(home, binding, token, current, transport, tas
       catch { return box.finish(row,'会话模型不可用，请重新选择模型或发送“恢复默认模型”。') }
       await prepareSession(core, row.session, true)
       const { model, providerId } = await selectModel(core,selected)
-      const injectedContext = [await recall(core, incoming.message.text, true),tasks?.continuity?.context('telegram:'+binding.id)].filter(Boolean).join('\n')||undefined
+      const injectedContext = [tasks?.dispatch?.handoff('telegram:'+binding.id),await recall(core, incoming.message.text, true),tasks?.continuity?.context('telegram:'+binding.id)].filter(Boolean).join('\n')||undefined
       const start = await core.call('telegram.start', { ...source(row), model, providerId, injectedContext })
       if (start.id !== row.run || start.sessionId !== row.session) throw new Error('Run mismatch.')
       box.db.prepare("UPDATE inbox SET state='running',started=? WHERE binding=? AND id=?")

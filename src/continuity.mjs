@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { randomBytes } from 'node:crypto'
 import { classify } from './library.mjs'
+import { subjectOf, topicId } from './memory-topics.mjs'
 import { namespace } from './memory.mjs'
 import { prepareSession, selectModel, answer } from './core.mjs'
 
@@ -19,22 +20,39 @@ export class Continuity {
       'CREATE TABLE IF NOT EXISTS reflection_meta(id TEXT PRIMARY KEY,kind TEXT,subject TEXT,source TEXT,quote TEXT,scope TEXT);'+
       'CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,profile TEXT,steps TEXT,results TEXT,state TEXT,dispatch TEXT,at INTEGER,started INTEGER);')
   }
-  capture(origin,text) {
+  capture(origin,text,source='local') {
     if(typeof text!=='string'||text.length>1500)return
     // Capture explicit owner statements only, never assistant output.
     for(const part of text.split(/[。！？!?\n]/u).slice(0,8)){
       const note=part.trim()
       if(sensitive.test(note))continue
       if((origin!=='local'||!classify(note))&&!/^(我(习惯|喜欢|偏好|希望以后|的偏好是|通常用)|以后请|请记住|I (prefer|usually use|like) )/iu.test(note)||note.length<5||note.length>240)continue
-      const factId=key()
-      const inserted=this.db.prepare("INSERT OR IGNORE INTO facts VALUES(?,?,?,?,'review',?)").run(factId,this.scope,origin,note,Date.now())
       const kind=/^(待办|todo)[：:]/iu.test(note)?'todo':classify(note)
-      if(inserted.changes&&kind&&origin==='local')this.db.prepare('INSERT INTO reflection_meta VALUES(?,?,?,?,?,?)')
-        .run(factId,kind,note.toLowerCase(),'local',note,this.scope)
+      this.db.exec('SAVEPOINT capture_fact')
+      try{
+        // Repeating a superseded value proposes a fresh review. Never
+        // silently re-enable a preference that the owner has changed.
+        const inserted=this.db.prepare("INSERT INTO facts VALUES(?,?,?,?,'review',?) ON CONFLICT(scope,origin,note) DO UPDATE SET state='review',at=excluded.at WHERE state='superseded' RETURNING id")
+          .get(key(),this.scope,origin,note,Date.now())
+        if(inserted&&kind&&origin==='local')this.db.prepare('INSERT OR REPLACE INTO reflection_meta VALUES(?,?,?,?,?,?)')
+          .run(inserted.id,kind,subjectOf(kind,note),source,note,this.scope)
+        this.db.exec('RELEASE capture_fact')
+      }catch(e){this.db.exec('ROLLBACK TO capture_fact; RELEASE capture_fact');throw e}
     }
   }
   facts(action,id) {
-    if(action==='list')return this.db.prepare("SELECT f.id,origin,note,state,at,kind,subject,source,quote FROM facts f LEFT JOIN reflection_meta m ON m.id=f.id WHERE f.scope=? ORDER BY at DESC LIMIT 100").all(this.scope)
+    const reviewed=()=>this.db.prepare("SELECT f.id,f.origin,f.note,m.subject,m.kind,m.source FROM facts f JOIN reflection_meta m ON m.id=f.id AND m.scope=f.scope WHERE f.scope=? AND f.state IN ('private','shared')").all(this.scope)
+    const topic=r=>JSON.stringify([r.origin,r.kind,subjectOf(r.kind,r.note,r.subject)])
+    if(action==='list'){
+      const active=new Map()
+      for(const row of reviewed()){
+        const key=topic(row)
+        if(!active.has(key))active.set(key,[])
+        active.get(key).push(row.note)
+      }
+      return this.db.prepare("SELECT f.id,origin,note,state,at,kind,subject,source,quote FROM facts f LEFT JOIN reflection_meta m ON m.id=f.id AND m.scope=f.scope WHERE f.scope=? ORDER BY state='review' DESC,at DESC,f.rowid DESC LIMIT 100").all(this.scope)
+        .map(row=>row.state==='review'?{...row,replaces:(active.get(topic(row))||[]).slice(0,3)}:row)
+    }
     if(action==='forget'){
       if(!this.db.prepare('DELETE FROM facts WHERE scope=? AND id=?').run(this.scope,id).changes)throw Error('未找到候选记忆。')
       this.db.prepare('DELETE FROM reflection_meta WHERE scope=? AND id=?').run(this.scope,id)
@@ -42,7 +60,16 @@ export class Continuity {
       this.db.exec('BEGIN IMMEDIATE')
       try{
         if(!this.db.prepare('UPDATE facts SET state=?,at=? WHERE scope=? AND id=?').run(action,Date.now(),this.scope,id).changes)throw Error('未找到候选记忆。')
-        this.db.prepare("UPDATE facts SET state='superseded' WHERE scope=? AND id!=? AND state IN ('private','shared') AND id IN (SELECT id FROM reflection_meta WHERE subject=(SELECT subject FROM reflection_meta WHERE id=?))").run(this.scope,id,id)
+        const active=reviewed(),current=active.find(r=>r.id===id)
+        if(current){
+          const retire=this.db.prepare("UPDATE facts SET state='superseded' WHERE scope=? AND id=?")
+          const accepted=topic(current)
+          for(const prev of active)if(current.id!==prev.id&&accepted===topic(prev))retire.run(this.scope,prev.id)
+          if(this.tasks.library&&current.origin==='local'&&current.source?.startsWith('session:')&&['project','decision'].includes(current.kind)){
+            this.db.prepare('INSERT OR REPLACE INTO library_anchors VALUES(?,?,?)')
+              .run(this.scope,current.source.slice(8),topicId(current.kind,subjectOf(current.kind,current.note,current.subject)))
+          }
+        }
         this.db.exec('COMMIT')
       }catch(e){this.db.exec('ROLLBACK');throw e}
     }else throw Error('无效记忆操作。')
@@ -69,7 +96,7 @@ export class Continuity {
     t.turns++
     t.chars+=prompt.length+reply.length
     this.save(root,t)
-    this.capture('local',prompt)
+    this.capture('local',prompt,'session:'+root.replace(/^agent-/,''))
   }
   async manage(core,root,action,options={}) {
     const t=this.thread(root)

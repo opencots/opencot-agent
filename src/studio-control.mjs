@@ -61,6 +61,20 @@ export function localControl(studio){
   const pending=new Map()
   return (prompt,session)=>{
     const text=prompt.trim().replace(/[。？！!?]+$/u,'').replace(/^(?:请帮我|帮我|请问|请)\s*/u,'')
+    const handoff=/^(?:查看|检查)?(?:工作交接|任务交接|交接记录|交接)(?:\s*#?([a-f0-9-]{8,36}))?$/iu.exec(text)
+    if(handoff&&studio.tasks?.supervision){
+      const journal=studio.tasks.supervision
+      const describeJob=r=>short(r.id)+' · '+r.title+' · '+(labels[r.state]||r.state)+' · '+r.done+'/'+r.total
+      if(!handoff[1]){
+        const {items,attention}=journal.command('list')
+        if(!items.length)return '当前没有任务交接记录。'
+        return ['待核对 '+attention+' 项',...items.slice(0,10).map(describeJob),'发送「查看交接 编号」核对进展。'].join('\n')
+      }
+      const row=journal.command('show',handoff[1])
+      return [describeJob(row),row.id,row.reason,row.next,
+        row.budget!==null?'剩余模型调用 '+row.budget+' 次':'',
+        ...row.steps.map((s,i)=>(i+1)+'. '+s.name+' · '+(labels[s.state]||s.state))].filter(Boolean).join('\n').slice(0,4000)
+    }
     if(/^(?:我(?:现在)?有哪些(?:后台)?(?:任务|目标)|查看(?:所有|我的)?(?:后台)?(?:任务|目标)|(?:任务|目标)列表|最近的目标)$/.test(text)){
       const goals=text.includes('目标')
       return studio.runs.list(goals).slice(0,10).map(r=>short(r.id)+' · '+r.title+' · '+labels[r.state]).join('\n')||

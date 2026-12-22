@@ -17,6 +17,39 @@ const cli = process.env.TEST_AGENT_CLI || fileURLToPath(new URL('../src/cli.mjs'
 const driver = process.env.OPENCOT_TEST_PLAYWRIGHT
 const captures = process.env.OPENCOT_TEST_CAPTURES
 
+test('Chrome: local dispatch queue, completed result and supervised step details',{skip:!driver,timeout:50000},async t=>{
+  const x=await sandbox(t)
+  await x.run([...x.init,'--auth','none'])
+  await x.run(['start'])
+  const w=await openConsole(x.home,0)
+  const {chromium}=createRequire(import.meta.url)(driver)
+  const browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+  t.after(async()=>{await browser.close();await w.close()})
+  const p=await browser.newPage({viewport:{width:1366,height:960}})
+  const errors=[]
+  p.on('pageerror',e=>errors.push(e.message))
+  p.setDefaultTimeout(12000)
+  await p.goto(w.url)
+  await p.click('[data-page=dispatch]')
+  await p.click('[data-do=dq-post]')
+  await p.fill('#dq-form textarea','fast-two')
+  await p.click('#dq-form button[type=submit]')
+  await p.waitForSelector('#dq-panel')
+  await p.getByText(/排队提问.*执行成功/).first().waitFor()
+  await p.click('[data-do=dq-result]')
+  await p.locator('dialog').getByText('beta').waitFor()
+  await p.click('dialog [data-do=close]')
+  const plan=await x.run(['plan','add','定义范围','检查结果'])
+  assert.ok(plan.id)
+  await p.click('[data-do=dq-refresh]')
+  await p.click('[data-do=dq-show]')
+  await p.locator('dialog').getByText('进度历史').waitFor()
+  await p.click('dialog [data-do=close]')
+  await p.setViewportSize({width:420,height:850})
+  assert.equal(await p.evaluate(()=>document.body.scrollWidth<=window.innerWidth+2),true)
+  assert.deepEqual(errors,[])
+})
+
 test('Chrome: local memory center edits, finds and rolls back a file',{skip:!driver,timeout:50000},async t=>{
   const x=await sandbox(t)
   await x.run([...x.init,'--auth','none'])

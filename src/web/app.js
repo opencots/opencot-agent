@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { dispatchPanel } from './dispatch.js'
 import { memoryPanel } from './library.js'
 import { fleetPanel } from './fleet.js'
 import { extensions } from './extensions.js'
@@ -40,15 +41,16 @@ function icon(name, size = 18) {
 }
 icons.security=icons.shield
 icons.plugins='M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6'
+icons.dispatch=icons.tasks
 icons.library=icons.layers
 icons.fleet='M3 4h18v11H3zM12 15v5M7 20h10M6 8h5M6 11h8'
-const pages = { overview: '运行概览', conversation:'智能对话', notes:'长期记忆', library:'记忆中心', tasks: '任务管理', plugins:'插件与渠道', fleet:'电脑调度', health: '健康监控', maintenance: '备份与升级', models:'账号与模型', settings: '实例配置', security:'访问与审计' }
+const pages = { overview: '运行概览', conversation:'智能对话', notes:'长期记忆', library:'记忆中心', dispatch:'调度中心', tasks: '任务管理', plugins:'插件与渠道', fleet:'电脑调度', health: '健康监控', maintenance: '备份与升级', models:'账号与模型', settings: '实例配置', security:'访问与审计' }
 const labels = { valid:'有效', revoked:'已撤销', expired:'已过期', success:'成功', denied:'已拒绝', started:'待确认', ready: '运行中', stopped: '已停止', recovering: '恢复中', updating: '升级中', stopping: '停止中',
   healthy: '健康', degraded: '需关注', down: '不可用', active: '已启用', paused: '已暂停', finished: '已结束',
   queued: '排队中', running: '执行中', completed: '执行成功', failed: '失败', skipped: '已跳过', interrupted: '已中断',
   blocked: '配置已变更', cancelled: '已取消', cancelling: '取消中', sent: '已发送', pending: '待发送',
   uncertain: '待确认', off: '仅本地', sending: '发送中', unchanged: '无变化', superseded: '已替代', enqueued: '已入队' }
-const reasons = { 'plugin-offline':'插件连接或配置异常', 'kernel-unreachable':'内核无响应', 'kernel-slow':'心跳较慢', 'scheduler-error':'调度出错',
+const reasons = { 'work-stale':'长期任务进度停滞','dispatch-stale':'消息等待过久','plugin-offline':'插件连接或配置异常', 'kernel-unreachable':'内核无响应', 'kernel-slow':'心跳较慢', 'scheduler-error':'调度出错',
   'memory-error':'记忆维护出错', 'task-overdue':'任务逾期', 'telegram-error':'消息通道异常', 'telegram-stale':'消息轮询超时',
   'deliveries-to-review':'有消息待核对', 'queue-backlog':'消息积压', 'low-disk':'磁盘空间不足', 'disk-unavailable':'磁盘不可用',
   'backup-failed':'备份失败', 'update-failed':'升级检查或安装失败', 'history-write-failed':'历史记录写入失败', unreachable:'无法连接实例' }
@@ -102,7 +104,7 @@ const owner=()=>data.access.role==='owner'
 const viewer=()=>data.access.role==='viewer'
 let devices=[], audit=[], before, auditStack=[], selectedOutcome=''
 const dateTime=value=>value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '—'
-const visiblePage=key=>key==='fleet'?owner()&&(!remote||data.access.fleet===true):['plugins','models','library'].includes(key)?!remote&&owner():workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
+const visiblePage=key=>key==='fleet'?owner()&&(!remote||data.access.fleet===true):['plugins','models','library','dispatch'].includes(key)?!remote&&owner():workspacePage(key)?!!data.access.workspace:owner()||['overview','tasks','health'].includes(key)
 function signIn() {
   $('#main').innerHTML=`<div class="login"><section>
     <div class="login-brand"><span>${icon('shield',26)}</span> OpenCoT Agent</div>
@@ -527,6 +529,7 @@ function taskInput(form,d) {
   return {action:id?'edit':'add',id,revision,options,prompt}
 }
 
+const queue=dispatchPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,dateTime,labels,close:()=>dialogs.close()})
 const library=memoryPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,dateTime,close:()=>dialogs.close()})
 const fleet=fleetPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close:()=>dialogs.close()})
 const ext=extensions({api,esc,btn,heading,open,confirmAction,notify,render,updateCount:n=>{attention=n;bar()},thread:()=>thread,ready,offline,bound:()=>data.config?.bound,close:()=>dialogs.close()})
@@ -666,7 +669,7 @@ function render() {
     void loadWorkspace()
     return
   }
-  $('#main').innerHTML = ({overview,library:library.page,fleet:fleet.page,plugins:ext.page,models:()=>modelPanel.page(data,service), tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
+  $('#main').innerHTML = ({overview,dispatch:queue.page,library:library.page,fleet:fleet.page,plugins:ext.page,models:()=>modelPanel.page(data,service), tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
   fitChart()
 }
 function fitChart() {
@@ -698,6 +701,7 @@ async function sync(force=false) {
     }
     if (prev && latest.access.actor!==prev.access.actor) { disconnected(); location.reload(); return }
     if (page==='models' && (force || prev?.instance.state!==latest.instance.state)) await modelPanel.load(latest.instance)
+    if(page==='dispatch'&&latest.instance.state==='ready'&&!dialogs.open&&!remote)await queue.load()
     if(page==='library'&&latest.instance.state==='ready'&&!dialogs.open&&(force||prev?.instance.state!=='ready'))await library.load()
     if(page==='fleet'&&latest.instance.state==='ready'&&!dialogs.open)await fleet.load()
     let updatedInbox=false
@@ -765,6 +769,7 @@ document.addEventListener('submit', e=>{
   const form=e.target, d=Object.fromEntries(new FormData(form))
   if (form.id==='login') return loginRemote(form,d.credential.trim())
   run(async()=>{
+    if (form.id==='dq-form'&&page==='dispatch'&&!remote)return queue.submit(form,d)
     if (form.id==='lib-form'&&page==='library'&&!remote)return library.submit(form,d)
     if (form.id==='fleet-form'&&page==='fleet')return fleet.submit(form,d)
     if (form.id==='ext-form' && !remote && page==='plugins') return ext.submit(form,d)
@@ -817,6 +822,7 @@ async function click(action,id,target) {
   target ||= ({seehealth:'health',seeTasks:'tasks',setup:'settings'})[action]
   if (target) {
     if (!visiblePage(target)) return
+    if(target==='dispatch'&&ready())await queue.load()
     if(target==='library'&&ready())await library.load()
     if (target==='fleet'&&ready())await fleet.load()
     if (target==='plugins' && !remote && ready()) await ext.load()
@@ -837,6 +843,7 @@ async function click(action,id,target) {
     if(session)go('plugins')
     return
   }
+  if(action?.startsWith('dq-')&&page==='dispatch'&&!remote)return queue.click(action.slice(3),id)
   if(action?.startsWith('lib-')&&page==='library'&&!remote)return library.click(action.slice(4),id)
   if(action?.startsWith('fleet-')&&page==='fleet')return fleet.click(action.slice(6),id)
   if (action?.startsWith('x-') && !remote && page==='plugins') return ext.click(action,id)

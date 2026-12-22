@@ -462,7 +462,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         document.querySelector('#ext-form textarea').value=JSON.stringify(demo,null,2)
         return
       }
-      const warnings={remove:'移除本机技能及其回退版本，保留运行记录。',enable:'允许在执行模式下申请使用此技能。',auto:'将本机普通对话节选暂存在数据目录。累计 4 轮后，空闲时最多每小时发送一批给默认模型，可能产生费用。敏感信息过滤可能遗漏。候选内容经审核后才会用于对话。',pause:'清空待整理的对话节选，保留既有记忆。',rollback:'恢复上一版技能并停用。'}
+      const warnings={remove:'移除本机技能及其回退版本，保留运行记录。',enable:'允许在执行模式下申请使用此技能。',auto:'暂存本机普通对话节选，每日 02:00 起在空闲时交给默认模型处理，错过后补跑。每晚最多 12 批，每批最多 8 轮，可能计费。敏感信息过滤可能遗漏。恢复备份后的待处理节选也会加入。候选内容经审核后才会用于对话。',pause:'清空待整理的对话节选，保留既有记忆。',rollback:'恢复上一版技能并停用。'}
       if(warnings[a])return confirmAction('技能与协作',warnings[a],()=>change(a,id))
       return change(a,id)
     }

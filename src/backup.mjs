@@ -171,12 +171,13 @@ async function quarantine(home, draft, m) {
     const exists=name=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
     if(exists('plans')) db.exec("UPDATE plans SET state='interrupted' WHERE state IN ('running','queued','cancelling')")
     if(exists('facts')) db.exec("UPDATE facts SET state='review' WHERE state='shared'")
-    if(exists('reflection_policy')) db.exec("UPDATE reflection_policy SET active=0; DELETE FROM reflection_turns")
+    if(exists('reflection_policy')) db.exec("UPDATE reflection_policy SET active=0")
     if(exists('studio_runs')) db.exec("UPDATE studio_runs SET state='interrupted',reason='已从备份恢复，请核对后继续。' WHERE state IN ('running','queued');"+
       "UPDATE studio_runs SET state='cancelled',reason='已从备份恢复，旧的工具确认已作废。' WHERE state IN ('approval','receipt');"+
       "UPDATE studio_runs SET state='uncertain',reason='备份时工具正在运行，请检查实际结果。' WHERE state='tool_running';"+
       "UPDATE studio_runs SET state='cancelled' WHERE state='cancelling'")
     if(exists('goal_follow')) db.exec("UPDATE goal_follow SET state='paused',revision=revision+1 WHERE state='active'")
+    if(exists('dispatch_log'))db.exec("UPDATE dispatch_log SET state='interrupted',reason='来自备份，请手动核对。' WHERE state IN ('running','queued','reply','waiting','sending','cancelling');DELETE FROM dispatch_shares")
     if(exists('library_meta'))db.exec("UPDATE library_meta SET body=json_remove(body,'$.tree');UPDATE library_docs SET disk=NULL")
     if(exists('fleet_records'))db.exec(
       "DELETE FROM fleet_records WHERE kind='node' OR (kind='config' AND id='link');"+

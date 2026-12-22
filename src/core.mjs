@@ -226,10 +226,12 @@ export async function chat(core, session, prompt, timeoutMs = 300_000, override,
   const deadline = Date.now() + timeoutMs
   let terminal = false
   try {
+    options.ticket?.started(runId,sessionId)
     while (Date.now() < deadline) {
       options.signal?.throwIfAborted()
       work?.controller.signal.throwIfAborted()
-      const { status } = await core.call('run.status', { runId })
+      const { status, updatedAt } = await core.call('run.status', { runId })
+      options.ticket?.progress(updatedAt)
       if (status === 'completed') {
         terminal = true
         return { session, runId, reply: await answer(core, sessionId, runId) }

@@ -1,3 +1,6 @@
+import { Dispatch } from './dispatch.mjs'
+import { Supervision } from './supervision.mjs'
+import { randomUUID } from 'node:crypto'
 import { fork } from 'node:child_process'
 import { MemoryLibrary } from './library.mjs'
 import { Fleet } from './fleet.mjs'
@@ -116,6 +119,7 @@ export async function serve(home, report, transport, host, system) {
       await closing?.close()
       await telegram?.close()
       telegram = undefined
+      await tasks?.dispatch?.close()
       await tasks?.close()
       tasks = undefined
       await core?.close()
@@ -127,7 +131,7 @@ export async function serve(home, report, transport, host, system) {
     }
   }
 
-  const handle = async ({ method, session, prompt, id, action, text, options, loginOptions, remote, execute }) => {
+  const handle = async ({ method, session, prompt, id, action, text, options, loginOptions, remote, execute }, postId) => {
     if (!accepting) throw new Error('Service is starting.')
     if (method === 'status') return snapshot()
     if (method === 'health') return health.sample()
@@ -152,6 +156,12 @@ export async function serve(home, report, transport, host, system) {
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
     if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
+    if(method==='dispatch'){
+      if(remote)throw Error('调度中心仅限本机主人。')
+      mutations++
+      try{return await tasks.dispatch.command(action,id,options)}
+      finally{mutations--}
+    }
     if(method==='library'){
       if(remote)throw Error('记忆中心仅限本机主人。')
       return tasks.library.command(action,id,options)
@@ -226,48 +236,58 @@ export async function serve(home, report, transport, host, system) {
     if (busy.has(session)) throw new Error('This session is already running. Wait or choose another --session.')
     busy.add(session)
     try {
-      const thread='agent-'+session
-      const instance=core
-      if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
-      if (!remote && !session.startsWith('probe-')) {
-        if(!execute){
-          const fleet=plugins.fleet.localPrompt(prompt)
-          if(fleet)return {session,reply:fleet,control:'fleet'}
-          const local=await plugins.computer.localPrompt(prompt)
-          if(local)return {session,...local,control:'computer'}
+      const source=postId?'post':remote?'remote':'local'
+      return await tasks.dispatch.turn({source,id:postId,key:randomUUID(),lane:session,cancellable:!execute&&!remote},async ticket=>{
+        const thread='agent-'+session
+        const instance=core
+        if(!instance||state!=='ready'||ops?.copying||shuttingDown)throw Error('实例当前不可用。')
+        if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
+        if (!remote && !postId && !session.startsWith('probe-')) {
+          if(!execute){
+            const fleet=plugins.fleet.localPrompt(prompt)
+            if(fleet)return {session,reply:fleet,control:'fleet'}
+            const local=await plugins.computer.localPrompt(prompt)
+            if(local)return {session,...local,control:'computer'}
+          }
+          if(!host&&!execute){
+            const reply=await plugins.studio.goalPrompt(prompt,session)
+            if(reply)return {session,reply,control:'goal'}
+          }
+          const catalog=plugins?.query(prompt)
+          if(catalog)return {session,reply:catalog,control:'plugin'}
+          if(/^\/(compact|rotate)$/.test(prompt.trim())){
+            await continuity.manage(instance,thread,prompt.trim().slice(1))
+            return {session,reply:'已更新会话上下文。',control:'thread'}
+          }
+          const tool=!execute&&await plugins?.toolPrompt(prompt)
+          if(tool)return {session,reply:tool,control:'tool'}
+          const reply=await chatModels.handle(instance,thread,prompt)
+          if (reply) return {session,reply,control:'model',chatModel:chatModels.view(thread)}
         }
-        if(!host&&!execute){
-          const reply=await plugins.studio.goalPrompt(prompt,session)
-          if(reply)return {session,reply,control:'goal'}
-        }
-        const catalog=plugins?.query(prompt)
-        if(catalog)return {session,reply:catalog,control:'plugin'}
-        if(/^\/(compact|rotate)$/.test(prompt.trim())){
-          await continuity.manage(instance,thread,prompt.trim().slice(1))
-          return {session,reply:'已更新会话上下文。',control:'thread'}
-        }
-        const tool=!execute&&await plugins?.toolPrompt(prompt)
-        if(tool)return {session,reply:tool,control:'tool'}
-        const reply=await chatModels.handle(instance,thread,prompt)
-        if (reply) return {session,reply,control:'model',chatModel:chatModels.view(thread)}
-      }
-      const selection=await chatModels.route(instance,thread)
-      if(session.startsWith('probe-'))return await chat(instance,session,prompt,300_000,selection)
-      const cursor=remote?continuity.thread(thread):await continuity.manage(instance,thread,'auto')
-      const turn=execute?work.start(instance,session,cursor.target,prompt,selection):null
-      let state='interrupted'
-      try{
-        const result=await chat(instance,session,prompt,300_000,selection,{target:cursor.target,context:continuity.context('local',false,!remote),ownerMemory:remote?undefined:tasks.library.context(prompt),work:turn})
-        if(!remote){
-          continuity.record(thread,prompt,result.reply)
-          try{tasks.library.turn(session,prompt,result.reply)}catch{tasks.library.problem='同步未完成，请检查本机存储。'}
-          if(!host&&!execute)plugins.studio.observe(session,prompt,result.reply)
-        }
-        state=turn?.events.some(e=>e.status==='failed')?'issues':
-          turn?.events.some(e=>['completed','verified'].includes(e.status))?'completed':'no_action'
-        if(turn)result.execution={state:turn.stop||state,events:turn.events}
-        return result
-      }finally{if(turn)work.finish(turn,state)}
+        ticket.signal.throwIfAborted()
+        const selection=await chatModels.route(instance,thread).catch(error=>{
+          if(postId)error.beforeSubmission=true
+          throw error
+        })
+        if(session.startsWith('probe-'))return await chat(instance,session,prompt,300_000,selection)
+        const cursor=remote?continuity.thread(thread):await continuity.manage(instance,thread,'auto')
+        const turn=execute?work.start(instance,session,cursor.target,prompt,selection):null
+        let executionState='interrupted'
+        try{
+          const result=await chat(instance,session,prompt,300_000,selection,{target:cursor.target,context:continuity.context('local',false,!remote),ownerMemory:remote?undefined:
+            [tasks.supervision.context(prompt,session),tasks.library.context(prompt,session)].filter(Boolean).join('\n')||undefined,
+            signal:ticket.signal,ticket,work:turn})
+          if(!remote){
+            continuity.record(thread,prompt,result.reply)
+            try{tasks.library.turn(session,prompt,result.reply)}catch{tasks.library.problem='同步未完成，请检查本机存储。'}
+            if(!host&&!execute)plugins.studio.observe(session,prompt,result.reply)
+          }
+          executionState=turn?.events.some(e=>e.status==='failed')?'issues':
+            turn?.events.some(e=>['completed','verified'].includes(e.status))?'completed':'no_action'
+          if(turn)result.execution={state:turn.stop||executionState,events:turn.events}
+          return result
+        }finally{if(turn)work.finish(turn,executionState)}
+      })
     }
     finally { busy.delete(session) }
   }
@@ -277,6 +297,7 @@ export async function serve(home, report, transport, host, system) {
     const live = () => state === 'ready' && accepting ? core : null
     const current = () => ops?.copying ? null : live()
     tasks = await openTasks(home, config, current, () => telegram)
+    tasks.dispatch=new Dispatch(tasks)
     continuity=tasks.continuity
     if (config.telegram) {
       // Fail before contacting Telegram if an older P0 runtime is installed.
@@ -289,6 +310,8 @@ export async function serve(home, report, transport, host, system) {
     plugins.computer=new Computer(plugins.studio,undefined,!!host)
     plugins.fleet=new Fleet(plugins.computer,current)
     tasks.library=await MemoryLibrary.open(home,tasks,core)
+    tasks.supervision=new Supervision(tasks,plugins)
+    tasks.tickDispatch=()=>tasks.dispatch.tick(busy,handle)
     if(!host)tasks.goalNotices=plugins.studio.notices
     if(!host)tasks.tickStudio=()=>{
       const liveCore=current()

@@ -11,6 +11,8 @@ export function evaluate(snapshot, { pingMs, freeBytes, backupFailed, updateFail
   else if (pingMs == null) reasons.push('kernel-unreachable')
   const unavailable = reasons.length > 0
   if (pingMs > 2000) reasons.push('kernel-slow')
+  if (scheduler?.work?.stale) reasons.push('work-stale')
+  if (scheduler?.dispatch?.stale) reasons.push('dispatch-stale')
   if (scheduler?.error) reasons.push('scheduler-error')
   if (scheduler?.memory?.error) reasons.push('memory-error')
   if (scheduler?.next && scheduler.next < now - 120000) reasons.push('task-overdue')

@@ -122,7 +122,8 @@ async function attempt(studio,core,row,job,i,part,save,check){
     const ceiling=r.limit-(part.reserve||0)
     if(r.calls.length>=ceiling&&failure)break
     ensure(r.calls.length<ceiling,exhausted)
-    await models.refresh()
+    try{await models.refresh()}
+    catch{failure=modelChanged;continue}
     const source=models.profiles.find(s=>s.providerId===route.providerId&&s.model===route.model)
     if(!source||!models.supported(source)){failure=modelChanged;continue}
     let selection
