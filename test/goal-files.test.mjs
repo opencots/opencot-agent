@@ -15,7 +15,7 @@ const files=[{path:'notes/进度.md',first:2,last:3}]
 async function fixture(t){
   const f=await sandbox(t,(_,prompt)=>({role:'assistant',content:prompt.includes('【规划】')?
     JSON.stringify({steps:[{title:'整理',task:'起草',method:'提炼摘要',level:'simple'}],checks:['内容完整']}):
-    prompt.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'已核对'}]}):'成果正文'}))
+    prompt.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'已核对',quote:'成果正文',sourceQuote:'完成设计'}]}):'成果正文'}))
   await f.run([...f.init,'--auth','none'])
   const root=join(f.home,'workspace'),dir=join(root,'notes')
   await mkdir(dir,{recursive:true})

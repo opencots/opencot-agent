@@ -2,11 +2,13 @@
 // A transition journal over the existing executors. The journal has no prompts,
 // tool arguments, approval credentials or independent work queue. Authority to
 // act and the current checkpoint always come from the original executor.
+import {Workflows} from './workflows.mjs'
 import {ensure} from './work-files.mjs'
 
 const nowSql="CAST(unixepoch('subsec') * 1000 AS INTEGER)"
 // @ marks a field of the source row, resolved to NEW on writes.
 const shapes=[
+  {table:'workflows',kind:"'workflow'",done:'@done',total:'@total',calls:'@used',at:'updated'},
   {table:'plans',kind:"'plan'",done:'json_array_length(@results)',total:'json_array_length(@steps)',at:'coalesce(started,at)'},
   {table:'studio_runs',kind:'@kind',done:'(SELECT count(*) FROM json_each(@outputs) WHERE value IS NOT NULL)',
     total:'json_array_length(@outputs)',calls:"json_array_length(@request,'$.calls')",at:'updated'},
@@ -64,6 +66,8 @@ function diagnose(item,row,service){
   const {state,kind,stale}=item
   if(state==='uncertain')return '先检查实际结果和外部回执，不自动重放。'
   if(finished.includes(state))return state==='completed'?'查看完成记录。':'已停止后续步骤。'
+  if(kind==='workflow')return state==='receipt'?'等待平台回执，请勿重发。':state==='approval'?'核对单步操作、文件摘要及目标渠道。':
+    ['paused','failed','interrupted'].includes(state)?'查看依赖和检查点，继续或修订未完成步骤。':'在工作流详情核对进度和验收证据。'
   if(kind==='computer')return state==='paused'?'重新选择窗口，预览后再授权。':
     state==='exhausted'?'核对现状和剩余工作，按需创建新任务。':
     stale?'检查控制器和屏幕状态，必要时主动接管。':'在电脑操作中核对窗口、动作及回执。'
@@ -86,6 +90,7 @@ export class Supervision{
     this.tasks=tasks
     this.plugins=plugins
     this.service=!!plugins.computer?.service
+    tasks.workflows??=new Workflows(tasks,plugins)
     this.db.exec('CREATE TABLE IF NOT EXISTS work_transitions(seq INTEGER PRIMARY KEY,profile TEXT,id TEXT,kind TEXT,state TEXT,'+
       'done INTEGER,total INTEGER,used INTEGER,at INTEGER);'+
       'CREATE INDEX IF NOT EXISTS work_transition_key ON work_transitions(profile,id,kind,seq);'+
@@ -135,8 +140,9 @@ export class Supervision{
   describe(ref,details,now){
     const {id,kind,done,total,at,used}=ref
     const {studio,computer,fleet}=this.plugins
+    const flow=kind==='workflow'
     const plan=kind==='plan',pc=kind==='computer',node=kind==='fleet'
-    const row=plan?this.tasks.continuity.plans('show',id):pc?computer.read(id):node?fleet.get('job',id):studio.runs.read(id)
+    const row=flow?this.tasks.workflows.read(id):plan?this.tasks.continuity.plans('show',id):pc?computer.read(id):node?fleet.get('job',id):studio.runs.read(id)
     ensure(row&&ref.state===row.state,missing)
     const state=row.state,r=row.request
     const limit=r?.limit??row.limit
@@ -144,7 +150,7 @@ export class Supervision{
     const title=clean(plan?row.steps[0]:pc?row.requirements[0]:node?row.name:row.title,100)
     const admitted=this.admission(ref)
     const stale=stalled(admitted,now)
-    let canResume=state==='interrupted'&&!pc&&!node
+    let canResume=!flow&&state==='interrupted'&&!pc&&!node
     if(canResume&&!plan){
       canResume=!this.service&&(budget!==0||!row.outputs.includes(null))&&!(r.approved&&!r.shared)&&!r.toolTicket
       try{studio.runs.check(kind,r)}catch{canResume=false}
@@ -158,7 +164,10 @@ export class Supervision{
       .all(this.profile,id,kind)
     item.files=r?.materials?.map(m=>m.path)||[]
     item.tools=[]
-    if(pc){
+    if(flow){
+      item.steps=row.nodes.map(n=>({name:n.spec.id+' · '+n.spec.op,state:n.state,result:n.evidence?JSON.stringify(n.evidence):n.issue}))
+      item.evidence=row.nodes.filter(n=>n.evidence).map(n=>({step:n.spec.id,...n.evidence}))
+    }else if(pc){
       item.steps=row.requirements.map((name,i)=>({name,state:state==='completed'?'completed':'pending',result:row.checks?.[i]?.note}))
       item.tools=row.events.filter(e=>e.what==='开始派发').map(e=>e.kind)
     }else if(node){
@@ -167,7 +176,10 @@ export class Supervision{
     }else if(plan){
       item.steps=row.steps.map((name,i)=>({name,state:i<done?'completed':i===done?state:'pending',result:row.results[i]}))
     }else{
-      item.steps=studio.runs.show(id).parts.map(({name,state,result})=>({name,state,result}))
+      const detail=studio.runs.show(id)
+      if(detail.acceptance)item.acceptance=detail.acceptance
+      if(detail.usage)item.usage=detail.usage
+      item.steps=detail.parts.map(({name,state,result})=>({name,state,result}))
       item.tools=[...(r.toolHistory||[]).map(t=>t.name),...(r.tool?[r.tool.name]:[])]
       if(r.retryAt&&state==='queued')item.retryAt=r.retryAt
     }

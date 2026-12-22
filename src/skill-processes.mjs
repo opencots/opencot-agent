@@ -4,6 +4,7 @@
 // No backfill, prompt excerpts, model requests, executable code or credentials.
 import {createHash,randomUUID} from 'node:crypto'
 import {ensure} from './work-files.mjs'
+import {accepted} from './goal-acceptance.mjs'
 import {skill} from './skill.mjs'
 
 const hash=data=>createHash('sha256').update(JSON.stringify(data)).digest('hex')
@@ -15,7 +16,7 @@ const phrase=s=>s.normalize('NFKC').replace(/[“「《"‘][^”」》"’]{1,8
   .replace(/\s+/gu,' ').trim()
 function describe(row,grant,secret){
   const r=row.request,steps=r.plan?.steps
-  if(row.kind!=='goal'||row.state!=='completed'||row.created<grant.started||r.passed!==true||
+  if(row.kind!=='goal'||row.state!=='completed'||row.created<grant.started||!accepted(r,row.outputs.at(-2))||
     r.runtime||r.project||r.external||r.channel||r.follow||r.reference||r.todo||r.tools||r.toolHistory?.length||
     r.memories?.length||r.materials?.length||r.routes||secret.test(r.input)||!Array.isArray(steps)||!steps.length||steps.length>3)return
   const scope=hash([grant.key,row.profile,r.originSession??null])

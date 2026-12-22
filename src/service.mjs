@@ -56,7 +56,7 @@ export async function serve(home, report, transport, host, system) {
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
-    restarts, since, lastError, active: busy.size + Number(!!plugins?.engines?.busy)+Number(!!plugins?.mcp?.lock) + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active) + Number(!!plugins?.computer?.active) + Number(!!plugins?.fleet?.active),
+    restarts, since, lastError, active: busy.size + Number(!!tasks?.workflows?.active) + Number(!!plugins?.engines?.busy)+Number(!!plugins?.mcp?.lock) + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active) + Number(!!plugins?.computer?.active) + Number(!!plugins?.fleet?.active),
     plugins:plugins?.summary(), destinations:plugins?.destinations(),
     workspace: config.workspace, model: config.model, auth: config.auth,
     source:config.name, fallback:config.fallback, lastSelection:core?.lastSelection,
@@ -117,6 +117,7 @@ export async function serve(home, report, transport, host, system) {
       const closing=plugins
       plugins=undefined
       continuity=undefined
+      await tasks?.workflows?.close()
       closing?.engines?.close()
       closing?.mcp?.close()
       await closing?.fleet?.close()
@@ -154,7 +155,7 @@ export async function serve(home, report, transport, host, system) {
     }
     if (method === 'stop') {
       if (host) throw new Error('Use opencot-agent service stop for a Windows service.')
-      if (busy.size||plugins?.engines?.busy||plugins?.mcp?.lock||plugins?.studio?.jobs||plugins?.studio?.runs.active||plugins?.computer?.active) throw new Error('A turn is running. Wait for it to finish before stopping.')
+      if (busy.size||tasks?.workflows?.active||plugins?.engines?.busy||plugins?.mcp?.lock||plugins?.studio?.jobs||plugins?.studio?.runs.active||plugins?.computer?.active) throw new Error('A turn is running. Wait for it to finish before stopping.')
       state = 'stopping'
       setTimeout(shutdown, 50)
       return { state }
@@ -275,6 +276,7 @@ export async function serve(home, report, transport, host, system) {
     busy.add(session)
     try {
       const source=postId?'post':remote?'remote':'local'
+      const capture=source==='local'&&!execute&&!host&&!upload&&tasks.dispatch.projects.memory.observe(session,prompt)
       return await tasks.dispatch.turn({source,id:postId,key:randomUUID(),lane:session,cancellable:!execute&&!remote},async ticket=>{
         const thread='agent-'+session
         const instance=core
@@ -294,6 +296,12 @@ export async function serve(home, report, transport, host, system) {
             if(local)return {session,...local,control:'computer'}
           }
           if(!host&&!execute){
+            const workflow=/^(?:\/workflow\s+|规划工作流[：:]\s*)([\s\S]+)$/u.exec(prompt.trim())
+            if(workflow){
+              const selection=await chatModels.route(instance,thread)
+              const spec=await tasks.workflows.plan(workflow[1],selection)
+              return {session,reply:'工作流草案，尚未执行。请在本机调度中心新建工作流并核对。\n'+JSON.stringify(spec,null,2),control:'goal'}
+            }
             const reply=await plugins.studio.goalPrompt(prompt,session)
             if(reply)return {session,reply,control:'goal'}
           }
@@ -319,10 +327,11 @@ export async function serve(home, report, transport, host, system) {
         let executionState='interrupted'
         try{
           const result=await chat(instance,session,prompt+(upload?.suffix||''),300_000,selection,{target:cursor.target,context:continuity.context('local',false,!remote),ownerMemory:remote?undefined:
-            [tasks.supervision.context(prompt,session),tasks.library.context(prompt,session),tasks.dispatch.projects.context(prompt,session)].filter(Boolean).join('\n')||undefined,
+            ()=>tasks.dispatch.projects.ownerContext(prompt,session),
             signal,ticket,live,image:upload?.image,work:turn})
           if(!remote){
             continuity.record(thread,prompt,result.reply)
+            if(capture)try{capture(result.runId)}catch{/* Project indexing must not fail a completed chat. */}
             try{tasks.library.turn(session,prompt,result.reply)}catch{tasks.library.problem='同步未完成，请检查本机存储。'}
             if(!host&&!execute&&!postId&&!upload){
               const hint=plugins.studio.observe(session,prompt,result.reply)

@@ -345,6 +345,7 @@ export class Tasks {
   }
 
   pushPolicy(dispatch, now = Date.now()) {
+    if(dispatch.startsWith('flow-'))return this.workflows?.policy(dispatch,now)??'cancel'
     if(dispatch.startsWith('project-'))return this.dispatch?.projects?.policy(dispatch,now)??'cancel'
     if(dispatch.startsWith('goal-'))return this.goalNotices?.policy(dispatch,now)??'hold'
     const ref = this.db.prepare('SELECT task FROM occurrences WHERE dispatch=?').get(dispatch)
@@ -357,6 +358,7 @@ export class Tasks {
     const core = this.current()
     if (!core) return
     this.supervision?.tick(now)
+    this.workflows?.tick(now)
     await this.dispatch?.reconcile(core)
     if(this.current()!==core)return
     this.tickDispatch?.()

@@ -28,6 +28,37 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
     const form=document.getElementById('ext-form')
     form.querySelector('.dialog-actions button').textContent=files.length||form.elements.runtime?.value||form.querySelector('.goal-assist input:checked')?'预览并核对材料':'提交后台任务'
   }
+  function ownerForm(prev){
+    const column=(key,label,value='')=>input(key,label,value,false,true)
+    return '<details id="owner-rules"'+(prev?' open':'')+'><summary>验收条件与费用估算（可选）</summary>'+
+      '<label>成品必含原文 · 每行一项，最多十项<textarea name="requiredText" rows="2" maxlength="1210">'+esc(prev?.required?.join('\n')||'')+'</textarea></label>'+
+      '<small>按下方选中的 CSV 或 JSON 文件片段重算合计，CSV 须含表头。金额最多两位小数。</small>'+
+      column('sumColumn','求和列',prev?.sum?.column)+column('sumKey','去重编号列（可选）',prev?.sum?.key)+
+      column('filterColumn','筛选列（可选）',prev?.sum?.equals?.column)+column('filterValue','需要匹配的值',prev?.sum?.equals?.value)+
+      '<small>可为单个模型填写每百万 Token 的美元单价，仅供本机估算。用量不全或涉及缓存时不估价。</small>'+
+      ['输入','输出'].map((label,i)=>'<label>'+label+'单价<input type="number" min="0" max="1000000" step="any" name="rate'+i+'"></label>').join('')+'</details>'
+  }
+  function ownerSummary(r){
+    return (r.required?'<p>主人必含原文</p>'+code(r.required.join('\n')):'')+
+      (r.sum?'<p>按原始行重算</p>'+code('求和列 '+r.sum.column+(r.sum.key?' · 去重 '+r.sum.key:'')+
+        (r.sum.equals?' · '+r.sum.equals.column+' = '+r.sum.equals.value:'')):'')
+  }
+  function assessment(r){
+    const v=r.acceptance,u=r.usage
+    if(!u)return ''
+    const status={pending:'待人工核对',failed:'验收未通过',checked:'指定条件通过',reviewed:'仅通过模型复核'}
+    return '<section class="goal-summary" id="goal-proof"><strong>'+esc(status[v?.state]||'暂无独立验收记录')+'</strong>'+
+      (r.revision?'<p>第 '+r.revision.number+' 版</p>'+action('openRun','查看修订前的目标',r.revision.previous):'')+
+      ownerSummary(r)+(v?v.checks.map(c=>'<p>'+esc((c.pass?'✓ ':'· ')+c.note)+'</p>'+
+        (c.quote?code('第 '+c.first+' 行 · '+c.quote):'')+(c.count?'<small>有效 '+c.count+' 行 · 已去重 '+c.duplicates+' 行</small>':'')).join('')+
+        '<small>主观质量、引文相关性和未列明的要求仍需自行判断。</small>':'')+
+      (r.planned?'<details><summary>模型规划的检查项与成品引文</summary>'+
+        r.planned.map((item,i)=>'<p>'+esc(item)+'</p>'+(v?.results[i]?.evidence?code(v.results[i].evidence):'')).join('')+
+        (v?code('成果 SHA-256\n'+v.answerHash):'')+'</details>':'')+
+      '<p>已取得 '+u.reported+' / '+u.attempts+' 次完整用量 · 累计调用 '+(u.elapsedMs/1000).toFixed(1)+' 秒</p>'+
+      (u.tokens?'<p>已知输入 '+u.tokens.inputTokens+' · 输出 '+u.tokens.outputTokens+' Token · 缓存读取 '+u.tokens.cacheReadTokens+' · 缓存写入 '+u.tokens.cacheWriteTokens+'</p>':'')+
+      '<small>'+(u.estimatedUSD==null?'费用未知，实际金额以平台结算为准。':'按指定单价估算 $'+esc(String(u.estimatedUSD))+'，以平台结算为准。')+'</small></section>'
+  }
   function picker(){
     return '<div><details id="goal-picker"><summary>添加工作区文件（可选）</summary>'+
       '<small>最多 4 份 UTF-8 文本，共 12000 字。支持 .md、.txt、.csv、.json，单文件上限 512 KiB。</small>'+
@@ -56,14 +87,14 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
     panel.id='goal-preview'
     panel.innerHTML='<p class="warning">确认后，所选模型可能收到以下原文、文件名和行号。材料将随任务保存在本机及备份中。请再次核对敏感信息。</p>'+
       '<p><strong>接收模型</strong> · '+esc(review.models.join('、'))+' · 上限 '+review.limit+' 次</p>'+
-      engineSummary(esc,review.runtime)+roleSummary(esc,{routes:review.roles})+'<p>目标</p>'+code(review.input)+
+      engineSummary(esc,review.runtime)+roleSummary(esc,{routes:review.roles})+'<p>目标</p>'+code(review.input)+ownerSummary(review)+
       (review.continuous?'<p>持续推进 · 安全进度可在重启后自动续跑，可能继续消耗调用次数。每个外部操作单独审批。</p>':'')+
       (review.teamwork?'<p>动态分工 · 可并行安排 2 至 3 个独立角色。角色可能收到全部确认材料，共用上述调用上限。</p>':'')+
       (review.routes?.length?'<div class="goal-summary"><strong>主人私聊提醒</strong><p>'+esc(review.routes.map(r=>r.name).join('、'))+'</p>'+
         '<small>仅发送目标短编号和状态。'+(review.routes[0].quiet?'静默时段 '+esc(review.routes[0].quiet+' · '+review.routes[0].zone):'不设静默时段')+'</small></div>':'')+
       (review.reference?'<p>参考技能步骤</p>'+code(review.reference.join('\n')):'')+
       (review.memories?'<p>本次引用的记忆 · '+review.memories.length+' 条</p>'+(review.memories.map(code).join('')||'<small>没有找到相关的已审核记忆。</small>'):'')+
-      (review.tools?'<p>可用工具 · '+(review.continuous?'最多 3 次，每次核对后再继续':'最多 1 次')+'</p>'+code(review.tools.map(t=>({inspect:'片段统计和 JSON 校验',browser:'读取公开网页',search:'联网搜索',mcp:'MCP · '+t.server+' / '+t.tool,command:'预设命令 · '+t.command})[t.name]).join('\n'))+
+      (review.tools?'<p>可用工具 · '+(review.continuous?'最多 3 次，每次核对后再继续':'最多 1 次')+'</p>'+code(review.tools.map(t=>({inspect:'片段统计和 JSON 校验',browser_flow:'临时浏览器 · 同源交互和回执核验',browser:'读取公开网页',search:'联网搜索',mcp:'MCP · '+t.server+' / '+t.tool,command:'预设命令 · '+t.command})[t.name]).join('\n'))+
         '<small>仅片段统计和校验自动执行，联网和运行命令需另行批准。</small>':'')+
       review.materials.map(material).join('')+
       '<small>五分钟内有效，确认后使用此版本的材料。</small><div class="dialog-actions">'+
@@ -191,7 +222,7 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
     const work=roles.map((m,i)=>'<details class="goal-member"><summary>'+esc(m.role)+' · '+label(m.state)+'</summary>'+
       '<p>'+esc(m.task)+'</p>'+(m.result?code(m.result):'')+'</details>').join('')
     const earlier=(r.toolHistory||[]).map((h,i)=>'<details class="goal-member"><summary>第 '+(i+1)+' 次工具回执 · '+
-      esc(({browser:'公开网页',inspect:'片段统计',search:'联网搜索',command:'预设命令'})[h.name])+'</summary>'+
+      esc(({browser_flow:'临时浏览器核验',browser:'公开网页',inspect:'片段统计',search:'联网搜索',command:'预设命令'})[h.name])+'</summary>'+
       (h.input||h.command?code(h.input||h.command):'')+code(JSON.stringify(h.result,null,2))+'</details>').join('')
     if(!r.continuous&&!r.teamwork&&!alerts&&!earlier)return ''
     return '<section class="goal-summary"><div class="panel-top"><strong>目标 '+esc(r.id.slice(0,8))+'</strong>'+
@@ -205,10 +236,10 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
   function toolCard(r){
     const t=r.tool
     if(!t)return ''
-    const title={mcp:'调用已登记的 MCP 工具',command:'运行预设命令',browser:'读取公开网页',search:'联网搜索',inspect:'片段统计与校验'}[t.name]
+    const title={browser_flow:'核验临时浏览器流程',mcp:'调用已登记的 MCP 工具',command:'运行预设命令',browser:'读取公开网页',search:'联网搜索',inspect:'片段统计与校验'}[t.name]
     const approval=r.state==='approval',receipt=r.state==='receipt'
     const json=value=>code(JSON.stringify(value,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16)))
-    const detail=t.review?json(t.review):t.command?code(t.command):t.input?code(t.input):''
+    const detail=t.review?json(t.review):t.name==='browser_flow'?json(t.args):t.command?code(t.command):t.input?code(t.input):''
     const risk=approval?(t.name==='mcp'?'MCP 服务将按当前用户权限处理这些参数，请核对工具及参数。':t.name==='command'?'命令将以当前系统账户运行，可能执行项目代码或修改数据。':'批准后将向外部站点发送上方请求，请核对是否含有私人信息。')+
       '回执会保存在本机及备份中，交给模型前还需确认。':receipt?'确认后，上方回执将交给所选模型。请逐项检查是否存在隐私信息。':''
     if(t.shared&&t.receipt){
@@ -254,13 +285,13 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
         (r.follow.proof?'<strong>已满足停止条件 · 成果原文</strong>'+code(r.follow.proof):'')+action('openRun','查看上一轮',r.follow.from):'')+
       (r.diagnosis?'<div class="warning run-diagnosis"><strong>自动诊断 · '+esc(r.diagnosis.title)+'</strong>'+
         '<p>'+(r.diagnosis.step?'第 '+r.diagnosis.step+' 步未完成。':'')+esc(r.diagnosis.action)+'</p></div>':
-        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+engineSummary(esc,r.runtime)+roleSummary(esc,r.execution)+output+evaluation(r)+coordination(r)+toolCard(r)+usage+steps+
+        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+engineSummary(esc,r.runtime)+roleSummary(esc,r.execution)+output+(goal?assessment(r):'')+evaluation(r)+coordination(r)+toolCard(r)+usage+steps+
       (r.memories?.length?'<details class="studio-part"><summary>本次引用的记忆 · '+r.memories.length+' 条</summary>'+r.memories.map(code).join('')+'</details>':'')+
       (r.lesson?action('lesson','保存复核经验',id):'')+
       (r.canImprove?action('improve','改进原技能',id):'')+
       (r.materials?.length?'<details class="studio-part"><summary>已确认的文件片段 · '+r.materials.length+' 份</summary>'+r.materials.map(material).join('')+'</details>':'')+
       (r.input?'<details class="studio-part"><summary>输入材料</summary>'+code(r.input)+'</details>':'')+
-      '<div class="dialog-actions">'+(r.answer?action('exportGoal','下载文本',id):'')+(goal&&done?(!items.tracks?.some(f=>f.root===id||f.latest===id&&['active','paused'].includes(f.state))?action('follow','设置长期跟进',id):'')+action('write','保存到工作区',id)+action('learn','提炼为技能',id,true):'')+(['queued','running','cancelling'].includes(r.state)?action('detail','刷新进度',id):'')+controls(r)+'</div>')
+      '<div class="dialog-actions">'+(r.answer?action('exportGoal','下载文本',id)+action('reviseGoal','修订目标',id):'')+(goal&&done?(!items.tracks?.some(f=>f.root===id||f.latest===id&&['active','paused'].includes(f.state))?action('follow','设置长期跟进',id):'')+action('write','保存到工作区',id)+ (r.canLearn?action('learn','提炼为技能',id,true):''):'')+(['queued','running','cancelling'].includes(r.state)?action('detail','刷新进度',id):'')+controls(r)+'</div>')
   }
   function page(){
     const head=heading('插件与渠道','仅本机主人可操作。新平台适配器为预览版，启用后请用真实私聊验证收发。',tab==='plugin'?action('refresh','同步 GitHub 目录'):'')
@@ -471,9 +502,10 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
         return open('保存到工作区',code(r.answer)+form(a,id,input('path','新文件相对路径 · .md 或 .txt','result-'+id.slice(0,8)+'.md')+
           '<small>仅在已有目录中新建文件，不会覆盖同名文件。保存后将回读核对内容。</small>','确认新建文件'))
       }
-      if(a==='goal'||a==='fromTodo'){
+      if(a==='goal'||a==='fromTodo'||a==='reviseGoal'){
+        const prev=a==='reviseGoal'?await api('studio',{action:'show',id}):null
         sourceTodo=a==='fromTodo'?items.inbox.find(r=>r.source==='todo'&&r.id===id):null
-        const seed=sourceTodo?.title.replace(/^【待办[^】]*】/,'')||''
+        const seed=prev?.input||sourceTodo?.title.replace(/^【待办[^】]*】/,'')||''
         files=[]
         const engines=service()?[]:(await api('runtime',{action:'list'})).engines
         const {choices,selected,problem,destinations=[]}=await api('studio',{action:'models',session:thread()})
@@ -482,9 +514,10 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
           (empty?'<option value="-">'+empty+'</option>':selected?'':'<option value="">请选择可用模型</option>')+
           choices.map(s=>'<option data-pin="'+esc(s.providerId)+'" value="'+esc(s.name)+'" '+(!empty&&selected===s.name?'selected':'')+'>'+
             esc(s.name+' · '+s.model+' · '+({account:'账户',token:'独立 Token',byok:'BYOK'})[s.kind])+'</option>').join('')+'</select></label>'
-        open('新建自主目标',form('goal','',
+        open(prev?'修订自主目标':'新建自主目标',form('goal',prev?.id||'',
+          (prev?'<p>编辑本次完整要求，提交后新建一版。请重新选择文件、模型和权限。前一版保持不变。</p>':'')+
           '<label>目标和材料<textarea name="input" required rows="4" maxlength="6000" placeholder="例如，整理这周的进度，写一份给客户的简报，列出风险和下一步。">'+esc(seed)+'</textarea></label>'+
-          picker()+'<div class="goal-assist"><label><input type="checkbox" name="recall">引用相关的已审核记忆</label>'+
+          ownerForm(prev)+picker()+'<div class="goal-assist"><label><input type="checkbox" name="recall">引用相关的已审核记忆</label>'+
           '<label><input type="checkbox" name="tools">让模型按需选择工具</label>'+
           '<label><input type="checkbox" name="continuous">持续推进 · 重启后从安全进度继续</label>'+
           '<small>工具默认最多 1 次，持续推进时最多 3 次。联网、执行预设命令和分享回执均需逐次确认。</small>'+
@@ -632,6 +665,18 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
     if(['follow','compare','write'].includes(action))d.confirm=true
     if(action==='follow')for(const key of ['hours','rounds','limit'])d[key]=Number(d[key])
     if(action==='goal'){
+      if(id)d.revisionOf=id
+      if(d.requiredText.trim())d.required=d.requiredText.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+      if(d.sumColumn||d.sumKey||d.filterColumn||d.filterValue){
+        d.sum={column:d.sumColumn}
+        if(d.sumKey)d.sum.key=d.sumKey
+        if(d.filterColumn||d.filterValue)d.sum.equals={column:d.filterColumn,value:d.filterValue}
+      }
+      if(d.rate0||d.rate1){
+        if(!d.rate0||!d.rate1)throw Error('请同时填写输入和输出单价。')
+        d.rates={input:Number(d.rate0),output:Number(d.rate1)}
+      }
+      for(const k of ['requiredText','sumColumn','sumKey','filterColumn','filterValue','rate0','rate1'])delete d[k]
       if(document.getElementById('goal-path').value.trim())throw Error('请点击「加入材料」，或清空未加入的路径。')
       if(d.reference)d.referenceReview=JSON.stringify(items.skills.find(s=>s.id===d.reference)?.active)
       d.limit=Number(d.limit)

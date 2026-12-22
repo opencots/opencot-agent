@@ -11,8 +11,8 @@ import {operation,permitted} from '../src/web-access.mjs'
 
 const hour=3600000
 const plan=JSON.stringify({steps:[{title:'分析',task:'写出完整简报',method:'检查交付',level:'simple'}],checks:['有结论']})
-const review=extra=>JSON.stringify({lesson:'逐项检查交付日期',results:[{pass:true,note:'已核对'}],...extra})
-const answer=p=>p.startsWith('【规划】')?plan:p.startsWith('【复核】')?review():'第一版报告'
+const review=(quote,extra)=>JSON.stringify({lesson:'逐项检查交付日期',results:[{pass:true,quote,note:'已核对'}],...extra})
+const answer=p=>p.startsWith('【规划】')?plan:p.startsWith('【复核】')?review(JSON.parse(p.split('\n').at(-1)).成品):'第一版报告'
 const spec={id:'brief-test',name:'摘要',version:'1.0.9',description:'撰写摘要',steps:['提取 {{input}}','汇总 {{previous}}'],example:'初始样例'}
 const options={direction:'追加一个场景',rounds:3,hours:2,limit:5,confirm:true}
 async function fixture(t,reply=answer,reference=false){
@@ -38,7 +38,7 @@ async function fixture(t,reply=answer,reference=false){
 test('missed intervals coalesce, only a reviewed answer is carried over and a cited stop condition ends the chain',async t=>{
   const {runs,id,now,calls,follows,tasks,plugins}=await fixture(t,(p,n)=>{
     if(n<=3)return answer(p)
-    if(p.startsWith('【复核】'))return review({reached:true,proof:'含四个场景'})
+    if(p.startsWith('【复核】'))return review('含四个场景',{reached:true,proof:'含四个场景'})
     if(p.startsWith('【执行】'))return '最终文档，含四个场景'
     return plan
   })
@@ -100,7 +100,7 @@ test('three rounds use only the latest answer and wait a whole interval after a 
 test('identical results, exhausted rounds, stale changes and invalid stopping evidence cannot start extra rounds',async t=>{
   for(const kind of ['duplicate','cap','invalid']){
     const {runs,follows,id,now}=await fixture(t,(p,n)=>{
-      if(n>3&&kind==='invalid'&&p.startsWith('【复核】'))return review({reached:true,proof:'不存在的证据'})
+      if(n>3&&kind==='invalid'&&p.startsWith('【复核】'))return review('报告',{reached:true,proof:'不存在的证据'})
       if(n>3&&kind==='cap'&&p.startsWith('【执行】'))return '修改稿'
       return answer(p)
     })
@@ -208,7 +208,7 @@ test('two skill revisions share the same prefix and cannot switch without owner 
 })
 
 test('CLI and IPC keep plans local and restoring an isolated backup suspends scheduled work',async t=>{
-  const {run,home,init,calls}=await sandbox(t,(_,p)=>({role:'assistant',content:p.includes('【规划】')?plan:p.includes('【复核】')?review():'报告正文'}))
+  const {run,home,init,calls}=await sandbox(t,(_,p)=>({role:'assistant',content:p.includes('【规划】')?plan:p.includes('【复核】')?review('报告正文'):'报告正文'}))
   await run([...init,'--auth','none'])
   await run(['start'])
   for(const action of ['follow','tracks','hold','unhold','end','diagnose','improve','compare','adopt']){

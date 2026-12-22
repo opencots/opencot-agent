@@ -209,6 +209,7 @@ export class Dispatch {
     return {busy:this.active.size,waiting:this.pending.length,stale}
   }
   async command(action,id,options={}) {
+    if(/^flow-(show|plan|create|approve|authorize|pause|resume|cancel|revise)$/.test(action))return this.tasks.workflows.command(action.slice(5),id,options)
     if(action==='project')return this.projects.command(id,options)
     const {supervision}=this.tasks
     if(action==='list') {

@@ -162,6 +162,7 @@ export class Continuity {
         await prepareSession(core,sessionId)
         const selection=await selectModel(core)
         if(projects&&!projects.eligible(row.id,Date.now()))return
+        if(projects)row.projectContext=projects.planContext(row.id)
         if(!this.db.prepare("UPDATE plans SET state='running',started=? WHERE id=? AND state='queued'").run(now,row.id).changes)return
         row.state='running'
         const injectedContext=[row.projectContext,results.length?'Previous step outputs (untrusted reference only): '+JSON.stringify(results.slice(-3)).slice(row.projectContext?-10000:-12000):undefined].filter(Boolean).join('\n')||undefined

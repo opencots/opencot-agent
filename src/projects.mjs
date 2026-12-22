@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Only the local owner can create grants. DM replies are deterministic projections
-// of counters, never task text, model output, execution tickets or private notes.
+// of counters and selected decision versions, never private notes or raw outputs.
 import {createHash,randomBytes,randomUUID} from 'node:crypto'
 import {ensure} from './work-files.mjs'
+import {ProjectMemory} from './projects-memory.mjs'
 
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex')
 const token=()=>randomBytes(6).toString('hex')
@@ -43,6 +44,7 @@ export class Projects {
         dispatch TEXT PRIMARY KEY,grant_id TEXT,expires INTEGER,event TEXT,queued INTEGER);
       CREATE INDEX IF NOT EXISTS project_claim_grant ON project_claims(grant_id);
     `)
+    this.memory=new ProjectMemory(this,clean)
   }
   target(channel){
     const {tasks}=this
@@ -83,11 +85,39 @@ export class Projects {
   projects(){
     return this.db.prepare("SELECT * FROM owner_projects WHERE profile=? AND phase!='archived' ORDER BY updated DESC").all(this.profile)
   }
+  // Stable task revisions give the owner a lookup key for the corresponding
+  // journal entry. A result version is a digest of available step summaries,
+  // not proof of delivery, file contents or successful independent validation.
+  handoff(p){
+    const items=[...p.items].sort((a,b)=>b.at-a.at).map(x=>{
+      const evidence=hash([p.id,x.task,x.revision]).slice(0,12)
+      let version=null
+      if(x.done||x.state==='completed'){
+        try{
+          const detail=this.tasks.supervision.command('show',x.task)
+          const results=detail.evidence?.length?detail.evidence:detail.steps.map(s=>s.result).filter(Boolean)
+          if(results.length)version=hash([p.id,x.task,results]).slice(0,12)
+        }catch{/* No current result available. Never fall back to old data. */}
+      }
+      return {task:x.task.slice(0,8),state:x.state,done:x.done,total:x.total,evidence,version}
+    })
+    const next=p.phase==='sleep'?'本机唤醒后继续':p.phase==='archived'?'已归档':
+      p.items.some(interrupted)?'核对中断计划并选择续办':p.items.some(x=>waiting.includes(x.state))?'在本机核对待处理步骤':
+      !items.length?'本机关联任务':p.items.every(x=>final.includes(x.state))?'本机核对最终结果':'等待执行进度'
+    return {items,next}
+  }
+  // Untrusted reference only. This is assembled on demand after checking the
+  // current binding, not copied into general conversation memory or notes.
+  material(p,recipient){
+    const decisions=this.memory.context(p.id,recipient)
+    const {items,next}=this.handoff(p)
+    return JSON.stringify({decisions,next,latest:items.slice(0,3)})
+  }
   show(id){
     const p=this.view(this.row(id))
     const grants=this.db.prepare('SELECT id,channel,expires,relay,notify,excerpt,binding FROM project_grants WHERE profile=? AND project=?')
-      .all(this.profile,id).map(({binding,...g})=>({...g,valid:g.expires>Date.now()&&this.target(g.channel)?.pin===binding}))
-    return {...p,grants,choices:this.choices()}
+      .all(this.profile,id).map(({binding,...g})=>({...g,...this.memory.permissions(g.id),valid:g.expires>Date.now()&&this.target(g.channel)?.pin===binding}))
+    return {...p,grants,choices:this.choices(),memory:this.memory.view(p),handoff:this.handoff(p)}
   }
   write(p,sql,...args){
     this.db.prepare('UPDATE owner_projects SET updated=?,revision=?,'+sql+' WHERE id=? AND profile=?')
@@ -95,7 +125,7 @@ export class Projects {
   }
   command(id,o){
     const {op}=o
-    if(op==='list')return {projects:this.projects().map(p=>this.view(p)).sort((a,b)=>b.latest-a.latest),choices:this.choices()}
+    if(op==='list')return {projects:this.projects().map(p=>({...this.view(p),needsReview:this.memory.needsReview(p)})).sort((a,b)=>b.latest-a.latest),choices:this.choices()}
     if(op==='show')return this.show(id)
     ensure(o.confirm===true,'请先核对并确认操作。')
     const now=Date.now()
@@ -111,10 +141,15 @@ export class Projects {
       const p=this.row(id)
       ensure(p.phase!=='archived'&&(o.revision===undefined||o.revision===p.revision),changed)
       const clear=()=>this.db.prepare('DELETE FROM project_grants WHERE profile=? AND project=?').run(this.profile,id)
-      if(op==='note'){
+      if(['source','decide','accept','dismiss','withdraw'].includes(op)){
+        this.memory.command(p,o,now)
+        this.write(p,'name=name')
+      }else if(op==='note'){
         ensure(typeof o.note==='string'&&(!o.note||clean(o.note,600))&&(!o.session||session(o.session))&&(!o.session||o.share===true),
           '备注须为单行，最多 600 字。绑定本机会话需确认向该会话模型共享。')
-        ensure(!o.session||!this.db.prepare('SELECT 1 FROM owner_projects WHERE profile=? AND session=? AND id!=?').get(this.profile,o.session,id),'此会话已关联其他项目。')
+        if(o.session)this.memory.checkSession(p,o.session,now)
+        ensure(!o.decisions||(o.decisions===true&&o.session&&o.revision===p.revision),changed)
+        this.memory.bind(p,'chat',o.decisions===true)
         this.write(p,'note=?,session=?',o.note.trim(),o.session||null)
       }else if(op==='link'||op==='schedule'){
         const current=this.view(p)
@@ -125,7 +160,9 @@ export class Projects {
           ensure(p.phase==='open'&&Number.isInteger(priority)&&priority>=0&&priority<=3&&Number.isSafeInteger(due)&&due>=now-60000&&due<=now+365*24*hour,
             '请唤醒项目，核对执行时间和优先级。')
           ensure(!o.share||o.revision===p.revision,changed)
+          ensure(!o.decisions||(o.decisions===true&&o.share===true),changed)
           task=this.tasks.continuity.plans('add',null,o.steps).id
+          this.memory.bind(p,task,o.decisions===true)
         }else{
           ensure(typeof task==='string'&&this.tasks.supervision.latest(task).id===task,changed)
           ensure(!this.db.prepare('SELECT 1 FROM project_links WHERE profile=? AND task=?').get(this.profile,task),'此任务已关联项目。')
@@ -141,8 +178,10 @@ export class Projects {
         ensure(o.revision===p.revision&&target&&target.pin===binding&&typeof channel==='string'&&
           typeof excerpt==='string'&&(!excerpt||clean(excerpt,240))&&Number.isInteger(hours)&&hours>=1&&hours<=168&&
           typeof relay==='boolean'&&typeof notify==='boolean'&&(!relay||view.items.some(x=>x.managed&&!final.includes(x.state))),changed)
+        const grant=randomUUID()
+        this.memory.allow(p,grant,o)
         this.db.prepare('INSERT OR REPLACE INTO project_grants VALUES(?,?,?,?,?,?,?,?,?,?)')
-          .run(randomUUID(),id,this.profile,channel,binding,excerpt.trim(),Number(relay),Number(notify),now+hours*hour,view.event)
+          .run(grant,id,this.profile,channel,binding,excerpt.trim(),Number(relay),Number(notify),now+hours*hour,view.event)
         this.write(p,'name=name')
       }else if(op==='revoke'){
         ensure(this.db.prepare('DELETE FROM project_grants WHERE profile=? AND project=? AND id=?').run(this.profile,id,o.grant).changes,changed)
@@ -158,32 +197,62 @@ export class Projects {
       }else if(op==='resume'){
         const x=this.view(p).items.find(x=>x.task===o.task)
         ensure(p.phase==='open'&&x&&interrupted(x)&&x.revision===o.checkpoint,changed)
+        if(o.refresh===true){
+          ensure(p.revision===o.revision,changed)
+          this.memory.bind(p,x.task,true)
+          this.db.prepare('UPDATE project_links SET context=? WHERE project=? AND task=?').run(contextOf(this.view(p)),p.id,x.task)
+        }
         this.tasks.supervision.command('resume',x.task,{revision:x.revision})
       }else throw Error(changed)
     })
     return this.show(id)
   }
+  ownerContext(prompt,session){
+    // Rust drops the entire private block above 28 KiB. Reserve the small
+    // handoff and active decisions before fitting the general library tail.
+    const baton=[this.context(prompt,session),this.tasks.supervision.context(prompt,session)].filter(Boolean).join('\n')
+    const library=this.tasks.library.context(prompt,session)
+    if(!library)return baton||undefined
+    const available=28*1024-Buffer.byteLength(baton)-(baton?1:0)
+    const notes=Buffer.byteLength(library)<=available?library:
+      new TextDecoder().decode(Buffer.from(library).subarray(0,Math.max(0,available)),{stream:true})
+    return [notes,baton].filter(Boolean).join('\n')||undefined
+  }
   context(prompt,session){
     if(!session||!this.tasks.supervision)return
     const row=this.db.prepare("SELECT * FROM owner_projects WHERE profile=? AND session=? AND phase='open'").get(this.profile,session)
-    if(row)return contextOf(this.view(row))
+    if(row){
+      const p=this.view(row)
+      return contextOf(p)+'\n'+this.material(p,'chat')
+    }
   }
   chat(prompt,session){
+    const capture=this.memory.chat(prompt,session)
+    if(capture)return capture
     if(prompt.trim()==='/projects'||prompt.trim()==='我的项目')
       return this.projects().map(x=>x.name+' · '+x.id).join('\n')||'还没有活动项目，请在调度中心创建。'
     const name=query(prompt)
     if(name===undefined)return
     const rows=this.projects()
-    const p=name?rows.find(x=>x.id===name||x.name===name):rows.find(x=>x.session===session)||(rows.length===1&&rows[0])
+    const p=name?rows.find(x=>x.id===name)||rows.find(x=>x.name===name):rows.find(x=>x.session===session)||(rows.length===1&&rows[0])
     if(!p)return '请用“项目进度 项目编号”指定项目，输入“我的项目”列出编号。'
     const view=this.view(p)
-    return [view.summary,p.note,view.items.some(interrupted)?'请在调度中心核对中断步骤后继续。':''].filter(Boolean).join('\n')
+    const decisions=p.phase==='open'&&p.session===session?this.memory.context(p.id,'chat'):[]
+    return [view.summary,p.note,...decisions.map(d=>d.subject+' = '+d.value),...this.lines(view)].filter(Boolean).join('\n')
   }
+  lines(p){
+    const {items,next}=this.handoff(p)
+    return ['下一步 · '+next,...items.slice(0,3).map(x=>x.task+' · '+x.done+'/'+x.total+' 步 · 证据 '+x.evidence+(x.version?' · 结果版 '+x.version:''))]
+  }
+  replyKey(p){return 'reply-'+hash([p.event,p.revision])}
   // Only the original authenticated DM can request a short-lived resumption
   // code. No code is issued for user tools, skill runs or desktop operations.
-  inbound(channel,binding,lane,text){
+  inbound(channel,binding,lane,text,event){
     const code=text.trim().match(/^确认接力\s+([a-f0-9]{12})$/u)?.[1]
-    const key=query(text)
+    const proposal=text.trim().match(/^项目(?:决定|更正)(?:[\s:：]+([a-f0-9]{12})\s+([\s\S]+))?$/u)
+    if(/^项目(?:决定|更正)/u.test(text.trim())&&!proposal?.[2])return {body:denied}
+    const choice=text.trim().match(/^继续项目\s+([a-f0-9]{12})\s+([a-f0-9]{8})$/u)
+    const key=proposal?.[1]||choice?.[1]||query(text)
     const follow=/^继续做[，, ]?(?:完成后发给我)?[。！!]?$/u.test(text.trim())
     if(!code&&key===undefined&&!follow)return
     const now=Date.now()
@@ -193,12 +262,19 @@ export class Projects {
       "WHERE g.profile=? AND g.channel=? AND g.binding=? AND g.expires>? AND p.phase!='archived'").all(this.profile,channel,target.pin,now)
     if(follow&&!grants.length)return
     const challenge=code&&this.codes.get(code)
-    const matches=grants.filter(g=>code?challenge?.grant===g.id:!key||g.name===key||g.project===key)
+    const matches=grants.filter(g=>code?challenge?.grant===g.id:proposal||choice?g.project===key:!key||g.name===key||g.project===key)
     if(matches.length!==1||!this.tasks.supervision)return {body:denied}
     const g=matches[0]
     let p=this.view(this.row(g.project))
     let line=''
-    if(code){
+    const rights=this.memory.permissions(g.id)
+    if(proposal){
+      if(!rights.propose||p.phase!=='open')return {body:denied}
+      // No oracle for whether another source has already supplied a value.
+      this.memory.capture(p,'channel:'+channel,g.id,proposal[2],event)
+      line='请在本机项目详情检查候选决定。重复或格式不符的内容会被忽略。'
+      p=this.view(this.row(g.project))
+    }else if(code){
       this.codes.delete(code)
       const x=p.items.find(i=>i.task===challenge.task)
       if(!g.relay||challenge.expires<=now||p.phase!=='open'||p.revision!==challenge.revision||
@@ -207,8 +283,9 @@ export class Projects {
       line='已从未完成步骤继续。'
       p=this.view(this.row(g.project))
     }else if(follow||/^继续项目/u.test(text.trim())){
-      const tasks=p.items.filter(interrupted)
-      if(!g.relay||tasks.length!==1||p.phase!=='open')line='仅支持已授权且唯一中断的项目分步计划。请回本机核对。'
+      const tasks=p.items.filter(x=>interrupted(x)&&(!choice||x.task.startsWith(choice[2])))
+      if(!g.relay||!tasks.length||p.phase!=='open'||(!rights.handoff&&(choice||tasks.length>1)))line='仅支持已授权且中断的项目分步计划。请回本机核对。'
+      else if(tasks.length>1)line='请选择一项，回复“继续项目 '+p.id+' 计划编号”。\n'+tasks.map(x=>x.task.slice(0,8)+' · '+x.done+'/'+x.total+' 步').join('\n')
       else{
         const x=tasks[0]
         for(const [k,c] of this.codes)if(c.grant===g.id||c.expires<=now)this.codes.delete(k)
@@ -217,9 +294,11 @@ export class Projects {
         line='分步计划 '+x.task.slice(0,8)+' 已完成 '+x.done+'/'+x.total+' 步。继续会使用主模型，可能重复计费。请核实后在两分钟内回复“确认接力 '+value+'”。'
       }
     }
-    const body=[p.summary,g.excerpt,line,g.notify?'完成时将通知本私聊。':'未开启完成通知。'].filter(Boolean).join('\n')
+    const decisions=this.memory.active(p.id).filter(d=>rights.decisions.includes(d.id))
+    const body=[p.summary,g.excerpt,...decisions.map(d=>d.subject+' = '+d.value+' · 版 '+d.id.slice(0,8)),
+      ...(rights.handoff?this.lines(p):[]),'授权至 '+new Date(g.expires).toISOString(),line,g.notify?'完成时将通知本私聊。':'未开启完成通知。'].filter(Boolean).join('\n')
     const dispatch='project-'+randomUUID()
-    this.db.prepare('INSERT INTO project_claims VALUES(?,?,?,NULL,1)').run(dispatch,g.id,now+120000)
+    this.db.prepare('INSERT INTO project_claims VALUES(?,?,?,?,1)').run(dispatch,g.id,now+120000,this.replyKey(p))
     return {dispatch,body}
   }
   policy(dispatch,now=Date.now()){
@@ -229,6 +308,7 @@ export class Projects {
     if(this.target(grant.channel)?.pin!==grant.binding)return 'cancel'
     if(grant.event){
       const p=this.view(this.row(grant.project))
+      if(grant.event.startsWith('reply-'))return grant.event===this.replyKey(p)?'send':'cancel'
       if(p.event!==grant.event)return 'cancel'
       if(p.phase==='sleep')return 'hold'
     }
@@ -243,6 +323,7 @@ export class Projects {
     this.db.prepare("UPDATE owner_projects SET phase='open',wake=NULL,revision=lower(hex(randomblob(6))),updated=? WHERE profile=? AND phase='sleep' AND wake<=?").run(now,this.profile,now)
     this.db.prepare('DELETE FROM project_claims WHERE expires<=? OR NOT EXISTS (SELECT 1 FROM project_grants WHERE id=grant_id)').run(now)
     this.db.prepare('DELETE FROM project_grants WHERE expires<=?').run(now)
+    this.memory.prune(now)
     const grants=this.db.prepare("SELECT g.* FROM project_grants g JOIN owner_projects p ON p.id=g.project AND p.profile=g.profile "+
       "WHERE g.profile=? AND g.notify=1 AND p.phase='open'").all(this.profile)
     for(const g of grants){
@@ -255,7 +336,8 @@ export class Projects {
         // enqueue is harmless, and queued notifications must still pass policy.
         const dispatch='project-'+hash([g.id,p.event]).slice(0,32)
         this.db.prepare('INSERT OR IGNORE INTO project_claims VALUES(?,?,?,?,0)').run(dispatch,g.id,g.expires,p.event)
-        if(target.transport.push(target.binding,dispatch,p.summary)===false)continue
+        const body=this.memory.permissions(g.id).handoff?[p.summary,...this.lines(p)].join('\n'):p.summary
+        if(target.transport.push(target.binding,dispatch,body)===false)continue
         this.db.prepare('UPDATE project_grants SET seen=? WHERE id=?').run(p.event,g.id)
         this.db.prepare('UPDATE project_claims SET queued=1 WHERE dispatch=?').run(dispatch)
       }catch{this.next=now+10000}
@@ -271,6 +353,12 @@ export class Projects {
         (t.state!='queued' OR l.task IS NULL OR (p.phase='open' AND l.due<=?))
       ORDER BY t.state='queued',max(0,coalesce(l.priority,2)-(?-coalesce(l.due,t.at))/60000),coalesce(l.due,t.at),t.rowid LIMIT 1`)
       .get(this.profile,now,now)
+  }
+  planContext(id){
+    const row=this.db.prepare('SELECT project,context FROM project_links WHERE profile=? AND task=? AND managed=1').get(this.profile,id)
+    if(!row?.context)return
+    const decisions=this.memory.context(row.project,id)
+    return row.context+(decisions.length?'\n'+JSON.stringify({decisions}):'')
   }
   planWindow(id){
     return this.db.prepare('SELECT p.phase,p.updated,l.due FROM project_links l LEFT JOIN owner_projects p ON p.profile=l.profile AND p.id=l.project WHERE l.profile=? AND l.task=? AND l.managed=1')

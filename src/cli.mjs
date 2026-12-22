@@ -43,6 +43,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   '    On install/refresh supply required model and bot credentials via environment.',
   '  plugin refresh|search|list|install|configure|enable|disable|update|rollback|uninstall|probe|queue|retry|tool|inject|attachment ID [TEXT]',
   '  project list | project show ID | project create --confirm (JSON stdin)',
+  '  project source|decide|accept|dismiss|withdraw ID --confirm (JSON stdin)',
   '  project note|link|grant|revoke|schedule|resume ID --confirm (JSON stdin) | project pause|wake|archive ID --confirm',
   '  runtime list | runtime register|unlock ID --confirm (JSON stdin) | runtime disable|enable|remove|evaluate ID --confirm',
   '  runtime review ID (JSON stdin) | runtime run ID TICKET --confirm | runtime scores',
@@ -91,6 +92,8 @@ const help = 'opencot-agent ' + version + '\n' + [
   '       [--channel ID] [--quiet 22:00-07:00] [--limit 20] [--watch FILE | --message TEXT]',
   '  task list | task show|history|run|pause|resume|cancel ID',
   '  dispatch list | dispatch show|result ID | dispatch cancel|retry|resume|revoke ID --confirm',
+  '  flow list | flow show ID | flow plan|create --confirm (JSON stdin)',
+  '  flow approve|authorize|revise ID REVISION --confirm (JSON stdin) | flow pause|resume|cancel ID REVISION --confirm',
   '  dispatch post|share --confirm (JSON stdin)',
   '  library list|show|history|logs [ID] | library search WORDS | library version ID REV',
   '  library edit|rollback|policy [ID] --confirm (JSON stdin) | library sync --confirm',
@@ -117,7 +120,7 @@ const allowed = {
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
-  project:['confirm'],runtime:['confirm'],mcp:['confirm'], dispatch:['confirm'], library:['confirm'], fleet:['confirm'], plugin: ['confirm'], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
+  project:['confirm'],runtime:['confirm'],mcp:['confirm'], flow:['confirm'], dispatch:['confirm'], library:['confirm'], fleet:['confirm'], plugin: ['confirm'], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
@@ -140,7 +143,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['project','runtime','mcp','dispatch','library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['project','runtime','mcp','flow','dispatch','library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -205,17 +208,30 @@ async function main() {
   if(cmd==='project'||cmd==='runtime'){
     const [op='list',id,ticket,...extra]=args
     const project=cmd==='project'
-    const ops=project?['list','show','create','note','link','grant','revoke','schedule','resume','pause','wake','archive']:
+    const ops=project?['list','show','create','note','link','grant','revoke','schedule','resume','source','decide','accept','dismiss','withdraw','pause','wake','archive']:
       ['list','register','enable','disable','remove','unlock','review','run','evaluate','scores']
     const read=['list','show','review','scores'].includes(op)
     if(extra.length||!ops.includes(op)||Boolean(flags.confirm)===read||Boolean(ticket)!==(op==='run')||
       Boolean(id)===['list','create','scores'].includes(op))throw Error('请核对命令、编号和确认选项。')
-    const json=['register','unlock','review','create','note','link','grant','revoke','schedule','resume'].includes(op)
+    const json=['register','unlock','review','create','note','link','grant','revoke','schedule','resume','source','decide','accept','dismiss','withdraw'].includes(op)
     if(json&&process.stdin.isTTY)throw Error('请通过标准输入传入 JSON。')
     const data=json?JSON.parse(await input(32000)):{}
     const options={...data,op,ticket,confirm:!!flags.confirm}
     const result=await request(home,project?'dispatch':'runtime',{action:project?'project':op,id,options})
     return console.log(JSON.stringify(result,null,flags.json?0:2))
+  }
+  if(cmd==='flow'){
+    const [op='list',id,rev,...more]=args
+    const read=['list','show'].includes(op)
+    const json=['create','revise','approve','authorize','plan'].includes(op)
+    if(more.length||!['list','show','create','plan','approve','authorize','pause','resume','cancel','revise'].includes(op)||
+      Boolean(flags.confirm)===read||Boolean(id)===['list','plan','create'].includes(op)||
+      (id&&!read?!Number.isSafeInteger(Number(rev)):!!rev)||json&&process.stdin.isTTY)throw Error('请核对工作流命令、版本、JSON 输入和确认选项。')
+    let data={}
+    if(json)try{data=JSON.parse(await input(32000))}catch{throw Error('请核对工作流 JSON 输入。')}
+    const options={...(op==='plan'||op==='approve'||op==='authorize'?data:{spec:data}),confirm:!!flags.confirm,revision:Number(rev)}
+    const result=await request(home,'dispatch',{action:op==='list'?op:'flow-'+op,id,options})
+    return console.log(JSON.stringify(op==='list'?result.work.items.filter(x=>x.kind==='workflow'):result,null,flags.json?0:2))
   }
   if(cmd==='dispatch'){
     const [action='list',id]=args

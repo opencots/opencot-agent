@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {randomUUID} from 'node:crypto'
+import {constraintsFor} from './goal-acceptance.mjs'
 import {ensure} from './work-files.mjs'
 import {badTool,inspectMaterials,selectTool,toolPrompt} from './goal-tools.mjs'
 import {modelMaterials} from './goal-files.mjs'
@@ -41,7 +42,7 @@ export function evidence(r){
 }
 
 export function context(r){
-  return {文件材料:r.materials?modelMaterials(r.materials):undefined,已审核记忆:r.memories?.map(m=>m.note),工具回执:evidence(r)}
+  return {...constraintsFor(r),文件材料:r.materials?modelMaterials(r.materials):undefined,已审核记忆:r.memories?.map(m=>m.note),工具回执:evidence(r)}
 }
 
 export function selectAction(r,tool){

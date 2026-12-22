@@ -47,7 +47,7 @@ await stage(join(nsis,'COPYING'),'LICENSE-NSIS.txt')
 for (const name of ['package.json','LICENSE','README.md','windows/shell.mjs','windows/Computer.ps1','runtime/opencot-host-core.exe',
   'runtime/opencot-service.exe','runtime/opencot-desktop.exe','runtime/platform.json','kernel/LICENSE','kernel/LICENSE-GPL-3.0',
   'kernel/NOTICE','kernel/THIRD-PARTY-RUST.html','kernel/native/opencot-llm-rs/NOTICE',
-  'src/web/index.html','src/web/app.js','src/web/models.js','src/web/extensions.js','src/web/work.js','src/web/engines.js','src/web/projects.js','src/web/roles.js','src/web/computer.js','src/web/fleet.js','src/web/library.js','src/web/dispatch.js','src/web/workbench.js','src/web/chat-tools.js','src/web/market.js','src/web/theme.css',
+  'src/web/index.html','src/web/app.js','src/web/models.js','src/web/extensions.js','src/web/work.js','src/web/engines.js','src/web/flows.js','src/web/projects.js','src/web/roles.js','src/web/computer.js','src/web/fleet.js','src/web/library.js','src/web/dispatch.js','src/web/workbench.js','src/web/chat-tools.js','src/web/market.js','src/web/theme.css',
   ...(await readdir(join(root,'src'))).filter(name=>/^[a-z][a-z0-9-]*\.mjs$/.test(name)).map(name=>'src/'+name)]) {
   await stage(join(root,name),name)
 }

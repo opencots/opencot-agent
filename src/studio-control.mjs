@@ -13,7 +13,16 @@ const remedies={
   team:['分工格式或人数超出限制','检查调用上限，或取消动态分工后新建目标。'],
   skill:['技能版本或启用状态已变更','核对技能版本，重新选择已启用的技能。'],
   uncertain:['工具执行结果不明','先检查文件或外部系统的实际状态，避免重复操作。'],
-  needs_review:['修订后仍未通过复核','查看最后一次复核意见，补充缺少的依据再新建目标。'],
+  source:['缺少可靠的文件依据','核对文件引文、表头、片段范围和去重编号。'],
+  sum:['原始明细重算未通过','核对总数和原始行，检查是否遗漏或重复。'],
+  literal:['遗漏主人指定内容','对照必含原文检查缺失部分。'],
+  expected:['总数与主人要求不符','核对原始要求与成品中的数值。'],
+  planned:['总数与计划不符','核对原始依据，必要时修订目标。'],
+  unsupported:['暂不能重算总数','请指定文件求和列并核对数据。'],
+  evidence:['缺少成品引文','需要逐条引用成品中的原文，请人工核对。'],
+  receipt:['工具回执不完整','在本机检查原始回执，避免重复执行。'],
+  effect:['外部结果未经证实','核对平台回执，请勿自动重试。'],
+  needs_review:['仍未通过复核','查看最后一次复核意见，补充缺少的依据再新建目标。'],
   interrupted:['运行在完成前中断','已保存的步骤可复用。核对最后一次调用后再继续。'],
   unknown:['上次请求的结果尚未确认','该请求可能已计费。请先核对已有结果，继续时只补跑未完成的部分。']
 }
@@ -23,7 +32,8 @@ export function diagnosis(row,changed){
   const r=row.request
   const remaining=row.kind==='goal'?r.limit-r.calls.length:undefined
   const incomplete=r.calls?.some(c=>c.status==='started')
-  const code=row.reason===changed?'skill':goalProblem(row.reason)||(incomplete?'unknown':row.state)
+  const detail=row.state==='needs_review'&&r.acceptance?.reason
+  const code=detail&&Object.hasOwn(remedies,detail)?detail:row.reason===changed?'skill':goalProblem(row.reason)||(incomplete?'unknown':row.state)
   const [title,tip]=remedies[code]
   const locked=remaining===0&&row.outputs.includes(null)&&(r.follow||r.limit>=15)
   const step=row.outputs.indexOf(null)
@@ -51,6 +61,8 @@ export function describe(row){
   const lines=[short(row.id)+' · '+row.title+' · '+labels[row.state]+' · '+row.done+'/'+row.total]
   if(d)lines.push(d.title+(d.step?' · 第 '+d.step+' 步':''),d.action)
   if(row.calls)lines.push('模型调用 '+row.calls.length+'/'+row.limit+' 次')
+  if(row.acceptance)lines.push(({checked:'指定条件通过',reviewed:'仅通过模型复核',pending:'待人工核对',failed:'验收未通过'})[row.acceptance.state])
+  if(row.usage)lines.push('已取得 '+row.usage.reported+' 次用量 · '+(row.usage.estimatedUSD==null?'费用未知':'估算 $'+row.usage.estimatedUSD))
   if(row.state==='approval'||row.state==='receipt')lines.push('请在本机控制台核对操作和回执。')
   return lines.join('\n')
 }

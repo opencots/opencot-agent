@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {randomUUID} from 'node:crypto'
+import {accepted} from './goal-acceptance.mjs'
 import {skill} from './skill.mjs'
 import {ensure} from './work-files.mjs'
 
@@ -8,8 +9,8 @@ const clean=s=>typeof s==='string'&&s.trim().length>=2&&s.length<=240&&
 const key=spec=>JSON.stringify(spec)
 
 export function canImprove(studio,row){
-  const {reference,lesson,passed}=row.request
-  if(row.kind!=='goal'||row.state!=='completed'||!passed||!reference||!clean(lesson))return false
+  const {reference,lesson}=row.request
+  if(row.kind!=='goal'||row.state!=='completed'||!accepted(row.request,row.outputs.at(-2))||!reference||!clean(lesson))return false
   const old=studio.row(reference.id)
   return old?.source==='local'&&!!old.enabled&&key(skill(JSON.parse(old.manifest)))===key(reference)&&!reference.steps.at(-1).includes(lesson.trim())
 }

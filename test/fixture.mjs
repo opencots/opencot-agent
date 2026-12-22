@@ -10,10 +10,11 @@ import { setTimeout as wait } from 'node:timers/promises'
 
 const cli = process.env.TEST_AGENT_CLI || fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
 
-export async function sandbox(t, respond) {
+export async function sandbox(t, respond, usage) {
   const root = await mkdtemp(join(tmpdir(), 'oc-agent-'))
   const home = join(root, 'new profile')
   const calls = []
+  if(process.env.OPENCOT_MEASURE_TRIALS==='1')t.after(()=>t.diagnostic('fixture-model-calls '+JSON.stringify([t.name,calls.length])))
   const blocked = Promise.withResolvers()
   const release = Promise.withResolvers()
   const server = createServer(async (req, res) => {
@@ -41,7 +42,7 @@ export async function sandbox(t, respond) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     for (const [delta, finish_reason] of [[message, null], [{}, message.tool_calls ? 'tool_calls' : 'stop']]) {
       const frame = { id: 'fixture', object: 'chat.completion.chunk', model: 'test-model',
-        created: 1, choices: [{ index: 0, delta, finish_reason }] }
+        created: 1, ...(finish_reason && usage ? { usage } : {}), choices: [{ index: 0, delta, finish_reason }] }
       res.write('data: ' + JSON.stringify(frame) + '\n\n')
     }
     res.end('data: [DONE]\n\n')

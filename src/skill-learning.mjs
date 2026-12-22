@@ -6,6 +6,7 @@ import {skill} from './skill.mjs'
 import {ProcessLearning,performanceBySkill} from './skill-processes.mjs'
 import {ensure} from './work-files.mjs'
 import {clock,nextCron} from './time.mjs'
+import {accepted} from './goal-acceptance.mjs'
 import {readMaterials} from './goal-files.mjs'
 
 const families=[
@@ -85,7 +86,7 @@ export class SkillLearning{
   observeGoal(row){
     try{
       const r=row.request
-      if(!this.enabled||r.follow||r.runtime||r.project||r.channel||r.external||!r.passed)return
+      if(!this.enabled||r.follow||r.runtime||r.project||r.channel||r.external||!accepted(r,row.outputs.at(-2)))return
       this.observe(r.input)
       this.studio.tasks.transaction(()=>this.processes.record(row.id,Date.now()))
     }catch{this.problem='流程摘要记录失败，已保留原任务。'}

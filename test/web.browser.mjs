@@ -196,7 +196,7 @@ test('Chrome: create a routed goal, download its answer and review a derived ski
     const content=prompt.includes('【规划】')?JSON.stringify({skillName:'校对进度',steps:[{
       title:'撰写摘要',task:'提取成果',level:'simple',method:'整理事项并明确成果'
     }],checks:['包含成果']}):prompt.includes('【复核】')?
-      JSON.stringify({results:[{pass:true,note:'已包含成果'}],lesson:'核对每项成果'}):'进度材料 <img src=x onerror=alert(1)>'
+      JSON.stringify({results:[{pass:true,note:'已包含成果',quote:'进度材料',sourceQuote:'周一完成接口联调'}],lesson:'核对每项成果'}):'进度材料 <img src=x onerror=alert(1)>'
     return {role:'assistant',content}
   })
   await run([...init,'--auth','none'])
@@ -219,6 +219,9 @@ test('Chrome: create a routed goal, download its answer and review a derived ski
   await page.click('[data-do=x-tab][data-id=studio]')
   await click('goal')
   await page.fill('dialog [name=input]','整理项目成果，写成汇报。已完成方案验证和交接。')
+  await page.click('#owner-rules summary')
+  await page.fill('dialog [name=requiredText]','进度材料')
+  await page.click('#owner-rules summary')
   await page.selectOption('dialog [name=expert]','expert')
   await page.fill('dialog [name=limit]','5')
   if(captures)await page.screenshot({path:join(captures,'goal-form.png')})
@@ -247,6 +250,13 @@ test('Chrome: create a routed goal, download its answer and review a derived ski
   await page.waitForSelector('.studio-run[data-state=completed]')
   await click('detail')
   await page.getByText('成果 · 已通过模型复核',{exact:true}).waitFor()
+  assert.match(await page.innerText('#goal-proof'),/指定条件通过/)
+  assert.match(await page.innerText('#goal-proof'),/费用未知/)
+  await click('reviseGoal')
+  assert.equal(await page.inputValue('[name=requiredText]'),'进度材料')
+  assert.equal(await page.inputValue('#goal-path'),'')
+  await page.click('dialog [data-do=close]')
+  await click('detail')
   assert.equal(await page.locator('dialog img').count(),0)
   assert.deepEqual(calls.map(c=>c.model),['quality-model','test-model','quality-model'])
   await page.locator('.studio-part summary').first().click()
@@ -294,7 +304,7 @@ test('Chrome: turn a local reminder into a goal, approve a named tool, release i
   const {run,init,home,calls}=await sandbox(t,(_,prompt)=>{
     const content=prompt.includes('【规划】')?JSON.stringify({steps:[{title:'列出版本',task:'汇报版本',level:'simple',method:'核对回执'}],
       tool:{name:'command',command:'runtime-version'},checks:['版本可核对']}):prompt.includes('【复核】')?
-      JSON.stringify({results:[{pass:true,note:'版本已确认'}],lesson:'检查版本时保留原始证据'}):'运行环境版本符合预期'
+      JSON.stringify({results:[{pass:true,note:'版本已确认',quote:'版本符合预期'}],lesson:'检查版本时保留原始证据'}):'运行环境版本符合预期'
     return {role:'assistant',content}
   })
   await run([...init,'--auth','none'])
@@ -367,7 +377,7 @@ test('Chrome: coordinate a team with an inspected file and an owner-only status 
     const content=p.includes('【规划】')?JSON.stringify({steps:[{title:'编写交付简报',task:'核对进度和风险后给出行动建议',level:'simple',method:'按清单检查'}],
       roles:[{role:'进度分析',task:'核对已交付的工作',level:'simple'},{role:'风险评估',task:'找出仍需关注的问题',level:'complex'}],
       tool:{name:'inspect'},checks:['列出进度和风险']}):
-      p.includes('【推进】')?'{"tool":null}':p.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'覆盖两项要求'}]}):
+      p.includes('【推进】')?'{"tool":null}':p.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'覆盖两项要求',quote:'接口联调',sourceQuote:'发布前需要复查新用户引导'}]}):
       p.includes('【分工】')?(p.includes('进度分析')?'本周完成接口联调和内部测试。':'新用户引导还需验证。'):'接口联调和内部测试已完成。发布前请复查新用户引导。'
     return {role:'assistant',content}
   })
@@ -425,7 +435,7 @@ test('Chrome: coordinate a team with an inspected file and an owner-only status 
 test('Chrome: schedule a follow-up and compare a local skill on a fresh sample before adoption', {skip:!driver,timeout:65000},async t=>{
   const {home,init,run,calls}=await sandbox(t,(_,p)=>{
     const content=p.includes('【规划】')?JSON.stringify({steps:[{title:'整理进展',task:'汇总进展与下一步',level:'simple',method:'按阶段列出成果'}],
-      checks:['已注明风险']}):p.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'风险已标注'}],lesson:'每一项风险都应注明负责人和截止日期'}):
+      checks:['已注明风险']}):p.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'风险已标注',quote:'联调'}],lesson:'每一项风险都应注明负责人和截止日期'}):
       p.includes('追加测试样例')?(p.includes('截止日期')?'入口联调已完成。验收风险由小周跟进，周五前确认。':'入口联调已完成，验收待确认。'):'本周完成接口联调，下周需核对验收范围。'
     return {role:'assistant',content}
   })

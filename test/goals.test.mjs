@@ -10,7 +10,7 @@ import {request} from '../src/ipc.mjs'
 
 const plan=(levels=['simple'])=>JSON.stringify({skillName:'周报编写',steps:levels.map((level,i)=>({
   title:'任务'+i,task:'完成任务'+i,level,method:'按进度、风险和后续计划整理'})),checks:['覆盖全部事项']})
-const review=pass=>JSON.stringify({results:[{pass,note:pass?'已覆盖':'遗漏计划'}],lesson:'逐项核对时间和负责人'})
+const review=(pass,quote='稿')=>JSON.stringify({results:[{pass,quote,note:pass?'已覆盖':'遗漏计划'}],lesson:'逐项核对时间和负责人'})
 function setup(t,respond){
   const db=new DatabaseSync(':memory:')
   t.after(()=>db.close())
@@ -113,7 +113,7 @@ test('malformed review and cancelled model call cannot pass or start an unauthor
 })
 
 test('learned skill is opt-in, checked again at dispatch and never sends its old trial example',async t=>{
-  const {runs,studio,calls}=setup(t,(_,n)=>[plan(),'新成品',review(true)][n-1])
+  const {runs,studio,calls}=setup(t,(_,n)=>[plan(),'新成品',review(true,'新成品')][n-1])
   const spec={id:'test-draft',name:'参考技能',description:'检查报告',version:'1.0.0',steps:['按清单复核 {{input}}'],example:'旧样例数据'}
   const row={enabled:0,manifest:JSON.stringify(spec)}
   studio.row=()=>row

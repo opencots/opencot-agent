@@ -1,6 +1,6 @@
 {
   "name": "opencot-agent",
-  "version": "0.9.25",
+  "version": "0.9.28",
   "opencotRuntime": 1,
   "description": "Standalone OpenCoT agent with a CLI and an optional authenticated HTTPS console",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "build:service": "node scripts/build-service.mjs",
     "prepack": "node scripts/check-pack.mjs",
     "test": "node --test test/*.test.mjs",
+    "benchmark": "node scripts/benchmark.mjs",
     "start": "node src/cli.mjs start --foreground"
   }
 }

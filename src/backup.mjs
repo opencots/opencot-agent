@@ -169,6 +169,9 @@ async function quarantine(home, draft, m) {
   })
   if (m.files['tasks.sqlite']) await database(join(draft,'tasks.sqlite'),false,db=>{
     const exists=name=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
+    // Revoke all outstanding workflow capabilities on restore, even when the
+    // restored snapshot predates a real external effect.
+    if(exists('workflows'))db.exec("UPDATE workflows SET state='cancelled' WHERE state NOT IN ('completed','cancelled')")
     if(exists('plans')) db.exec("UPDATE plans SET state='interrupted' WHERE state IN ('running','queued','cancelling')")
     if(exists('facts')) db.exec("UPDATE facts SET state='review' WHERE state='shared'")
     if(exists('reflection_policy')) db.exec("UPDATE reflection_policy SET active=0")
@@ -186,6 +189,7 @@ async function quarantine(home, draft, m) {
       "WHERE kind='job' AND json_extract(body,'$.state') NOT IN ('completed','failed','cancelled','paused','uncertain')")
     if(exists('goal_routes')) db.exec("UPDATE goal_routes SET enabled=0")
     if(exists('project_grants'))db.exec("DELETE FROM project_grants;DELETE FROM project_claims;UPDATE owner_projects SET session=NULL,wake=NULL,phase='sleep' WHERE phase!='archived'")
+    if(exists('project_sources'))db.exec("DELETE FROM project_sources;DELETE FROM project_audience;DELETE FROM project_context;DELETE FROM project_decisions WHERE state IN ('pending','conflict')")
     if(exists('skill_processes'))db.exec('DELETE FROM skill_processes')
     if(exists('execution_engines'))db.exec('DELETE FROM execution_engines')
     if(exists('local_mcp'))db.exec('DELETE FROM local_mcp')

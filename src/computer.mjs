@@ -154,7 +154,7 @@ export class Computer{
       const requirements=o.goal.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
       ensure(requirements.length>=1&&requirements.length<=8,'每行一条要求，最多 8 条。')
       r={id:randomUUID(),model:pin(model),target,lane,requirements,limit:o.limit,calls:0,plan:[],events:[],evidence:[],
-        tools:o.tools===true?goalTools(this.studio,false):[],files:o.files===true}
+        tools:o.tools===true?goalTools(this.studio,false).filter(t=>t.name!=='browser_flow'):[],files:o.files===true}
     }
     if(routing){
       r.routing=routing

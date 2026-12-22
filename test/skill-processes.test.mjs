@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
+import {assessGoal} from '../src/goal-acceptance.mjs'
 import {Studio} from '../src/studio.mjs'
 import {Tasks} from '../src/tasks.mjs'
 import {sandbox} from './fixture.mjs'
@@ -29,7 +30,7 @@ function fixture(t){
   const flow=async()=>invoke('workflow',(await ideas())[0].id)
   const calls=[]
   async function complete(n,session='primary'){
-    const results=[JSON.stringify(plan(n)),'只在本次使用的过程','只在本次使用的成品',JSON.stringify({results:[{pass:true,note:'完整'}]})]
+    const results=[JSON.stringify(plan(n)),'只在本次使用的过程','只在本次使用的成品',JSON.stringify({results:[{pass:true,note:'完整',quote:'只在本次使用的成品'}]})]
     studio.ask=async(_,role,prompt)=>{calls.push(prompt);return results.shift()}
     const job=await studio.runs.goal({input:'准备发布客户私有名称'+n},session)
     await studio.runs.tick({})
@@ -40,7 +41,9 @@ function fixture(t){
   }
   function seed(n,extra={},state='completed',created=Date.now()){
     const request={input:'准备发布包 '+n,passed:true,originSession:'alpha',plan:plan(n),...extra}
-    const {id}=studio.runs.insert('goal','工作',request,1)
+    request.acceptance=assessGoal({input:request.input,plan:request.plan},'成品',[{pass:true,evidence:'成品'}])
+    const {id}=studio.runs.insert('goal','工作',request,2)
+    db.prepare('UPDATE studio_runs SET outputs=? WHERE id=?').run(JSON.stringify(['成品','复核']),id)
     db.prepare('UPDATE studio_runs SET state=?,created=? WHERE id=?').run(state,created,id)
     const row=studio.runs.read(id)
     studio.learning.observeGoal(row)
@@ -218,7 +221,7 @@ test('sample must be independent, copying the input or exposing unresolved place
 test('CLI and isolated daemon retain a method-based suggestion on restart and revoke enrollment on backup restore',{timeout:90000},async t=>{
   let n=0
   const {home,run,init,calls}=await sandbox(t,(_,prompt)=>({role:'assistant',content:
-    prompt.includes('【规划】')?JSON.stringify(plan(n++)):prompt.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'完整'}]}):'已完成指定的文本步骤'}))
+    prompt.includes('【规划】')?JSON.stringify(plan(n++)):prompt.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'完整',quote:'已完成指定的文本步骤'}]}):'已完成指定的文本步骤'}))
   await run([...init,'--auth','none'])
   await run(['start'])
   await run(['studio','offer','--confirm'],{input:JSON.stringify({enabled:true,processes:true})})

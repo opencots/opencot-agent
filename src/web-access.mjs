@@ -22,6 +22,7 @@ const allowed = {
     'task.run','task.pause','task.resume','task.add','task.edit','task.cancel'],
 }
 const operations = new Set([
+  ...['show','plan','create','approve','pause','resume','cancel','revise'].map(x=>'dispatch.flow-'+x),
   'dispatch.project',...['list','scores','enable','disable','remove','review','run','evaluate'].map(x=>'runtime.'+x),
   'mcp.list','mcp.enable','mcp.disable','mcp.review','mcp.call','mcp.remove','plugin.external-queue','plugin.external-retry',
   'conversation.progress','conversation.cancel',

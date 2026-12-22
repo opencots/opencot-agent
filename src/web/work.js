@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 const titles={work_extension:'扩展操作',work_create:'新建文件',work_replace:'修改文件',work_plan:'执行计划',work_check:'校验文件',work_command:'运行预设命令',work_browser:'访问网页',work_search:'联网搜索',work_text:'处理文本'}
-const states={running:'处理中',completed:'已结束',planned:'已规划',verified:'已验证',denied:'已拒绝',expired:'审批已超时',cancelled:'已取消',failed:'未通过',waiting:'等待审批',executing:'执行中',issues:'部分操作未通过',interrupted:'已中断',no_action:'未收到执行结果'}
+const states={uncertain:'结果待核对',running:'处理中',completed:'已结束',planned:'已规划',verified:'已验证',denied:'已拒绝',expired:'审批已超时',cancelled:'已取消',failed:'未通过',waiting:'等待审批',executing:'执行中',issues:'部分操作未通过',interrupted:'已中断',no_action:'未收到执行结果'}
 const quote=x=>JSON.stringify(x,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16))
 const clock=n=>new Date(n).toLocaleTimeString('zh-CN',{hour12:false})
 export function workPanel({api,esc,showError}){
@@ -28,6 +28,7 @@ export function workPanel({api,esc,showError}){
         const p=r.pending
         const active=r.state==='running'
         const entries=r.events.filter(e=>!e.steps).map(e=>'<li><span>'+esc(titles[e.tool])+'</span> '+esc(e.path||e.command||'')+' <strong>'+esc(states[e.status]||e.status)+'</strong>'+
+          (e.receipts?.length?'<small> · '+e.receipts.map(r=>esc(({download:'下载回读',verify:'页面核对',upload:'上传响应',post:'提交回执'})[r.action]||r.action)+' '+esc(r.tab)).join(' · ')+'</small>':'')+
           (e.reason?'<div class="danger">'+esc(e.reason)+'</div>':'')+
           (e.sha256?'<div class="work-hash">SHA-256 '+esc(e.sha256)+'</div>':'')+'</li>').join('')
         const planHtml=plan?'<ol>'+plan.steps.map((x,i)=>'<li'+(active&&i+1===plan.current?' class="work-current"':'')+'>'+esc(x)+'</li>').join('')+'</ol>':''

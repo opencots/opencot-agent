@@ -433,7 +433,7 @@ export class Plugins {
         // Paired adapters only get one isolated model conversation. They cannot
         // issue local commands, inspect model configuration or approve actions.
         if(!group&&!adapter){
-          const project=this.tasks.dispatch?.projects?.inbound(binding.channel,binding.id,row.session,message.text)
+          const project=this.tasks.dispatch?.projects?.inbound(binding.channel,binding.id,row.session,message.text,row.run)
           if(project){
             if(!project.dispatch)return finish(project.body)
             return this.db.prepare("UPDATE mail SET state='reply',body=?,dispatch=? WHERE seq=? AND state='queued'").run(project.body,project.dispatch,row.seq)

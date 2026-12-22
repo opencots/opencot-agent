@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {draftGoal,goalRequest,executeGoal,goalDetail,extendBudget,isGoalError,goalProblem} from './goals.mjs'
+import {accepted} from './goal-acceptance.mjs'
 import {diagnosis} from './studio-control.mjs'
 import {checkRoles} from './execution.mjs'
 import {canImprove,improvement,compare,comparison,adopt} from './skill-evolution.mjs'
@@ -123,6 +124,13 @@ export class StudioRuns{
   async goal(options,session,preview=false){
     ensure(preview||(!options.runtime&&options.roles===undefined&&!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools&&!options.continuous&&!options.teamwork&&!options.channels),'请先预览材料、记忆和工具选项。')
     const request=await goalRequest(this.studio.plugins.models,options,session)
+    if(options.revisionOf!==undefined){
+      const prev=this.read(options.revisionOf)
+      ensure(prev.kind==='goal'&&['completed','needs_review'].includes(prev.state),'只可修订已结束的目标。')
+      // Immutable backlink only. Never forward prior prompts, files, approvals,
+      // role pins or results to a newly selected model.
+      request.revision={previous:prev.id,root:prev.request.revision?.root||prev.id,number:(prev.request.revision?.number||1)+1}
+    }
     if(options.runtime){
       ensure(preview&&this.studio.plugins.engines&&!options.roles&&!options.continuous&&!options.teamwork&&!options.fallback,
         '外部执行引擎需要单次预览，不支持额外分工、持续推进或备用模型。')
@@ -214,7 +222,7 @@ export class StudioRuns{
       return decideTool(this,row,action,options)
     }
     if(action==='lesson'){
-      ensure(row.kind==='goal'&&row.state==='completed'&&row.request.passed===true&&row.request.lesson,'没有可保存的复核经验。')
+      ensure(row.kind==='goal'&&row.state==='completed'&&accepted(row.request,row.outputs.at(-2))&&row.request.lesson,'没有可保存的复核经验。')
       return candidate(this.studio,'lesson',options.text,'目标复核 · '+id.slice(0,8))
     }
     let state
@@ -291,7 +299,7 @@ export class StudioRuns{
           finish('completed')
           if(!request.follow&&!request.runtime&&!request.project&&!request.external&&!request.channel)this.studio.learning?.observeGoal(row)
         }
-        else finish('needs_review','修订后仍有未通过项，请查看复核意见。')
+        else finish('needs_review',request.acceptance?.checks.find(c=>!c.pass)?.note||'有未通过项，请查看复核意见。')
         return
       }
       if(kind==='team'){

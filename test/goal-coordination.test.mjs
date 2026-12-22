@@ -13,7 +13,7 @@ import {operation,permitted} from '../src/web-access.mjs'
 
 const roles=[{role:'风险分析',task:'排查风险',level:'complex'},{role:'进度分析',task:'核对时间',level:'simple'}]
 const plan=overrides=>JSON.stringify({steps:[{title:'交付',task:'综合意见',level:'simple',method:'逐条检查'}],checks:['有依据'],...overrides})
-const pass=JSON.stringify({results:[{pass:true,note:'证据齐全'}]})
+const pass=JSON.stringify({results:[{pass:true,note:'证据齐全',quote:'已完成'}]})
 const defaultAnswer=prompt=>prompt.startsWith('【规划】')?plan():prompt.startsWith('【复核】')?pass:'已完成'
 function setup(t,reply=defaultAnswer){
   const db=new DatabaseSync(':memory:')
@@ -279,7 +279,7 @@ test('declining extra permissions prevents unrequested roles, notifications or r
 
 test('real local loopback delivers a single status, denies remote changes and does not leak goal or role content',async t=>{
   const {run,home,init,calls}=await sandbox(t,(_,p)=>({role:'assistant',content:p.includes('【规划】')?plan({roles}):
-    p.includes('【复核】')?pass:'私有分工结果'}))
+    p.includes('【复核】')?pass.replace('已完成','私有分工结果'):'私有分工结果'}))
   await run([...init,'--auth','none'])
   await run(['start'])
   const channel=(action,options)=>request(home,'plugin',{action,id:'loopback',options})

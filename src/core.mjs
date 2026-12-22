@@ -145,14 +145,16 @@ export class Core {
   }
 }
 
-export async function answer(core, sessionId, runId) {
+export async function answer(core, sessionId, runId, onUsage) {
   let afterSeq = 0
   let last, final
   do {
     const page = await core.call('event.replay', { sessionId, runId, afterSeq, limit: 200 })
     for (const event of page.events) {
       const data = event.payload
-      if (event.runId !== runId || event.type !== 'assistant.completed' || !data?.text?.trim()) continue
+      if (event.runId !== runId || event.type !== 'assistant.completed') continue
+      onUsage?.(data?.usage)
+      if (!data?.text?.trim()) continue
       if (data.answerRound === true) final = data.text
       else if (!data.toolCalls?.length) last = data.text
     }
@@ -216,7 +218,8 @@ export async function chat(core, session, prompt, timeoutMs = 300_000, override,
   await prepareSession(core, sessionId, false, !!options.isolated, work)
   const notes = session.startsWith('probe-') || options.isolated ? undefined : await recall(core, prompt)
   const injectedContext = [work?.context, notes, options.context].filter(Boolean).join('\n') || undefined
-  const input={sessionId,model,prompt,metadata:{workspaceId,providerId,injectedContext,ownerMemory:options.ownerMemory,agentInlineImage:options.image}}
+  const ownerMemory=typeof options.ownerMemory==='function'?options.ownerMemory():options.ownerMemory
+  const input={sessionId,model,prompt,metadata:{workspaceId,providerId,injectedContext,ownerMemory,agentInlineImage:options.image}}
   options.signal?.throwIfAborted()
   work?.controller.signal.throwIfAborted()
   const start = work ? await core.call('work.start',{input,key:work.key}) : await core.call('run.start',input)
@@ -235,7 +238,7 @@ export async function chat(core, session, prompt, timeoutMs = 300_000, override,
       options.ticket?.progress(updatedAt)
       if (status === 'completed') {
         terminal = true
-        return { session, runId, reply: await answer(core, sessionId, runId) }
+        return { session, runId, reply: await answer(core, sessionId, runId, options.onUsage) }
       }
       if (['failed', 'cancelled', 'interrupted'].includes(status)) {
         terminal = true

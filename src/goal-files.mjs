@@ -93,7 +93,8 @@ export class FileReviews{
     this.#entries.set(ticket,{expires,timer,request:{...request,materials}})
     const models=[...new Set(Object.values(request.models).filter(Boolean).map(s=>s.name+' · '+s.model))]
     return {ticket,expires,models,runtime:request.runtime,roles:request.routing&&structuredClone(request.routing),continuous:request.continuous,teamwork:request.teamwork,
-      routes:request.routes?.map(({channel,name,quiet,zone})=>({channel,name,quiet,zone})),memories:request.memories?.map(m=>m.note),tools:publicTools(request.tools),limit:request.limit,input:request.input,materials,reference:request.reference?.steps}
+      routes:request.routes?.map(({channel,name,quiet,zone})=>({channel,name,quiet,zone})),memories:request.memories?.map(m=>m.note),tools:publicTools(request.tools),limit:request.limit,input:request.input,
+      ...structuredClone({required:request.required,sum:request.sum,rates:request.rates,revision:request.revision,materials,reference:request.reference?.steps})}
   }
   take(ticket){
     const pending=this.#release(ticket)

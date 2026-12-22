@@ -113,7 +113,10 @@ export async function invokeStage({models,core,request:r,stage,route,signal,save
     if(r.attempts)r.calls=journal.length
     save()
     try{
-      const result=await invoke(selected)
+      const start=Date.now()
+      let result
+      try{result=await invoke(selected,entry)}
+      finally{entry.elapsedMs=Math.max(0,Date.now()-start)}
       signal.throwIfAborted()
       check()
       entry.status='completed'

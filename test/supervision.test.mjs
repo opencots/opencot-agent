@@ -15,7 +15,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 
 const answer=(_,role,prompt)=>prompt.includes('【规划】')?
   JSON.stringify({steps:[{title:'分解',task:'列出明细',level:'simple',method:'检查'}],checks:['合计']}):
-  prompt.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'通过'}]}):'第一部分'
+  prompt.includes('【复核】')?JSON.stringify({results:[{pass:true,note:'通过',quote:'第一部分'}]}):'第一部分'
 function setup(t){
   const db=new DatabaseSync(':memory:')
   const tasks=new Tasks(db,{workspace:process.cwd(),providerId:'p'},()=>null,()=>null)

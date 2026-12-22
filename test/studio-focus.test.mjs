@@ -33,7 +33,7 @@ async function setup(t,tool){
   studio.ask=async(_,role,prompt)=>{
     calls.push(prompt)
     if(prompt.startsWith('【规划】'))return JSON.stringify({steps:[{title:'汇总',task:'检查证据',level:'simple',method:'核实来源'}],checks:['可溯源'],tool})
-    if(prompt.startsWith('【复核】'))return JSON.stringify({results:[{pass:true,note:'已核对'}],lesson:'版本对比保留原始回执'})
+    if(prompt.startsWith('【复核】'))return JSON.stringify({results:[{pass:true,note:'已核对',quote:'成品',sourceQuote:'[1,2,3]'}],lesson:'版本对比保留原始回执'})
     return '成品'
   }
   const {runs,focus}=studio
