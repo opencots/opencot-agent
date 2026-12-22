@@ -16,18 +16,7 @@ export async function conversations(core, action, name, busy, target) {
   }
   if (action !== 'history') throw new Error('Unknown conversation action.')
   checkSession(name)
-  const sessionId = target ?? 'agent-' + name
-  let result
-  try { result = await core.call('session.get', {workspaceId, sessionId}) }
-  catch (e) {
-    if (/^session\.get failed \((NOT_FOUND|-32004)\)\.$/.test(e.message)) return {messages:[], busy:busy.has(name)}
-    throw e
-  }
-  const {session, messages} = result
-  if (session.id !== sessionId || session.workspaceId !== workspaceId || (session.parentSessionId && (!target||target==='agent-'+name||!target.startsWith('agent-'+name+'-rot-'))) || session.ownerTaskId) {
-    throw new Error('Conversation unavailable.')
-  }
-  const visible = messages.filter(m => ['user','assistant'].includes(m.role) && typeof m.text === 'string' && m.text.trim())
+  const {visible}=await readSegment(core,name,target)
   // Bound the serialized reply as well as the number of messages.
   const recent = []
   let budget = 2 * 1024 * 1024
@@ -38,4 +27,22 @@ export async function conversations(core, action, name, busy, target) {
     recent.push(item)
   }
   return {messages:recent.reverse(), busy:busy.has(name), truncated:visible.length > recent.length}
+}
+
+export async function readSegment(core,name,target){
+  checkSession(name)
+  const workspaceId='agent'
+  const sessionId = target ?? 'agent-' + name
+  let result
+  try { result = await core.call('session.get', {workspaceId, sessionId}) }
+  catch (e) {
+    if (/^session\.get failed \((NOT_FOUND|-32004)\)\.$/.test(e.message)) return {visible:[]}
+    throw e
+  }
+  const {session, messages} = result
+  if (session.id !== sessionId || session.workspaceId !== workspaceId || (session.parentSessionId && (!target||target==='agent-'+name||!target.startsWith('agent-'+name+'-rot-'))) || session.ownerTaskId) {
+    throw new Error('Conversation unavailable.')
+  }
+  const visible = messages.filter(m => ['user','assistant'].includes(m.role) && typeof m.text === 'string' && m.text.trim())
+  return {visible,parent:session.parentSessionId}
 }

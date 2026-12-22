@@ -46,7 +46,14 @@ test('companion → authenticated Web → original thread, draft copy, file appr
   const session='pet-'+randomUUID().replaceAll('-',''),draft='明天继续讨论。'
   const task=pet({op:'send',session,execute:true,requestId:randomUUID(),prompt:'生成本周周报'})
   task.catch(()=>{})
-  const url=await open('chat '+Buffer.from(JSON.stringify({session,draft,review:true})).toString('base64'))
+  let pending
+  for(let i=0;i<80&&!pending?.approvalId;i++){
+    pending=await pet({op:'state',session})
+    if(!pending.approvalId)await new Promise(ok=>setTimeout(ok,100))
+  }
+  assert.ok(pending.approvalId&&pending.taskId)
+  const link={session,draft,review:true,taskId:pending.taskId,approvalId:pending.approvalId}
+  const url=await open('chat '+Buffer.from(JSON.stringify(link)).toString('base64'))
   assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/#[a-f0-9]{64}$/)
   const page=await tab(url)
   await page.waitForSelector('[data-work=approve]')
@@ -63,6 +70,11 @@ test('companion → authenticated Web → original thread, draft copy, file appr
   await page.locator('.stream').getByText('本次工作已经结束。',{exact:true}).waitFor()
   assert.equal((await pet({op:'state',session})).workState,'completed')
   assert.equal(await other.inputValue('#compose textarea'),'网页原有的内容')
+  await page.waitForSelector('[data-msg=work]')
+  const expired=await tab(await open('chat '+Buffer.from(JSON.stringify(link)).toString('base64')))
+  await expired.getByText('原审批已处理或失效，请以本次记录为准。').waitFor()
+  assert.equal(await expired.locator('[data-work=approve]').count(),0)
+  await expired.close()
   await page.click('[data-ib=edit]')
   await page.fill('.ib-edit input','本周周报')
   await page.click('.ib-edit .primary')

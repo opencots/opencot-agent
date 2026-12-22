@@ -90,6 +90,21 @@ namespace OpenCoT {
                     var history=Field<PetConversation>(chat,"history");
                     var choices=Field<PetChoice>(chat,"models");
                     Func<bool> ready=()=>!Field<bool>(chat,"busy");
+                    using(var reading=new PetConversation("test")){
+                        reading.Size=new Size(400,230);
+                        var rows=Enumerable.Range(1,32).Select(i=>new PetItem{id="m"+i,role="assistant",text="模拟消息 "+i}).ToArray();
+                        using(var image=new Bitmap(400,230)){
+                            reading.Sync(rows);reading.DrawToBitmap(image,reading.ClientRectangle);
+                            var scroll=Field<VScrollBar>(reading,"bar");
+                            scroll.Value=120;
+                            reading.Sync(rows.Concat(new[]{new PetItem{id="new",role="assistant",text="新消息"}}).ToArray());
+                            reading.DrawToBitmap(image,reading.ClientRectangle);
+                            Require(scroll.Value==120&&!reading.AtEnd,"reader retains scroll anchor");
+                            scroll.Value=Math.Max(0,scroll.Maximum-scroll.LargeChange+1);
+                            reading.Sync(rows);reading.DrawToBitmap(image,reading.ClientRectangle);
+                            Require(reading.AtEnd,"follow bottom");
+                        }
+                    }
                     chat.Status(check);
                     draft.Text="草稿待确认";
                     Call(chat,"Continue",true);

@@ -41,13 +41,68 @@ namespace OpenCoT {
         readonly Dictionary<string,string> drafts=new Dictionary<string,string>();
         string current,requestId,replySoFar,character;
         bool busy,checking,cancelling,disposed,executing,peerBusy;
-        string revision,workState;
+        string revision,workState,taskId,approvalId,quoteId,copyText,copyId,receipt;
+        int readRev,ack;
+        readonly Button context=Btn(""),photo=Btn("贴图");
+        readonly Dictionary<string,string> quotes=new Dictionary<string,string>();
+        readonly Dictionary<string,string> images=new Dictionary<string,string>();
+        string picture;
+        readonly Dictionary<string,string> checks=new Dictionary<string,string>();
+        internal string DraftId {get{return copyId;}}
+        void ContextBar(){
+            context.Text=(quoteId!=null?"引用原文  ×":"")+(picture!=null?"  截图预览  ×":"");
+            context.Visible=picture!=null||quoteId!=null;
+            execute.Enabled=!context.Visible&&!busy&&!peerBusy;
+            if(picture!=null||quoteId!=null)execute.Checked=false;
+            Arrange();
+        }
+        void Cite(string id,string text){
+            if(busy)return;
+            quoteId=id;ContextBar();
+            Note("引用 · "+text.Replace("\n"," ").Substring(0,Math.Min(text.Length,32)));
+            draft.Focus();
+        }
+        static bool HasClipboardImage(){
+            try{return Clipboard.ContainsImage();}catch{return false;}
+        }
+        void Screenshot(){
+            if(busy||peerBusy)return;
+            try {
+                using(var image=Clipboard.GetImage()){
+                    if(image==null){Note("请先复制一张截图。",true);return;}
+                    if((long)image.Width*image.Height>24000000){Note("截图过大，请先裁剪。",true);return;}
+                    using(var bytes=new System.IO.MemoryStream()){
+                        image.Save(bytes,System.Drawing.Imaging.ImageFormat.Png);
+                        if(bytes.Length>1048576){Note("截图超过 1 MiB，请先裁剪。",true);return;}
+                        if(!Preview(image,"添加到草稿"))return;
+                        picture=Convert.ToBase64String(bytes.ToArray());
+                        ContextBar();Note("截图已添加，发送前可取消。");draft.Focus();
+                    }
+                }
+            }catch{Note("无法读取剪贴板图片。",true);}
+        }
+        bool Preview(Image image,string label){
+            using(var view=new Form{Text="截图 · "+Agent.InstanceName,StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(Px(460),Px(360)),MinimizeBox=false}){
+                var preview=new PictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Image=image};
+                var next=Btn(label,true);next.Dock=DockStyle.Bottom;next.Height=Px(38);next.DialogResult=DialogResult.OK;
+                view.Controls.Add(preview);view.Controls.Add(next);
+                return view.ShowDialog(this)==DialogResult.OK;
+            }
+        }
+        async void MarkSeen(){
+            if(disposed||!Visible||!ContainsFocus||WindowState==FormWindowState.Minimized||!history.AtEnd||readRev<=ack)return;
+            int rev=readRev;
+            string name=current;
+            ack=rev;
+            try{await bridge.Call("seen",new {session=name,patch=new {rev}});}
+            catch{if(name==current&&ack==rev)ack=0;}
+        }
         bool HasReview {get{return waiting.Length>0||workState=="waiting"||workState=="running";}}
         float scale;
         PetItem[] waiting=new PetItem[0];
 
         sealed class Option {
-            internal string key,text;
+            internal string key,text,detail;
             public override string ToString(){return text;}
         }
         static Button Btn(string text,bool primary=false) {
@@ -78,8 +133,19 @@ namespace OpenCoT {
             head.Controls.AddRange(new Control[]{face,caption,subtitle,manager,open,sessions,add});
             body.BackColor=surface;
             body.Controls.Add(history);
+            history.ReachedEnd+=MarkSeen;
+            history.Quote=Cite;
+            history.Open=(id,task)=>Transfer(id,task,null);
+            history.Answer=(id,value)=>{
+                if(busy||draft.TextLength!=0){Note("请先处理当前草稿。");return;}
+                Cite(id,value);draft.Text="补充回答："+value;draft.SelectionStart=draft.TextLength;
+            };
+            Activated+=(s,e)=>MarkSeen();
+            photo.Click+=(s,e)=>Screenshot();
+            context.Visible=false;
+            context.Click+=(s,e)=>{quoteId=picture=null;ContextBar();Note("已移除引用和截图。");};
             composer.BackColor=Color.White;
-            composer.Controls.AddRange(new Control[]{placeholder,draft,hint,models,submit,execute});
+            composer.Controls.AddRange(new Control[]{placeholder,draft,hint,models,submit,execute,photo,context});
             placeholder.Click+=(s,e)=>draft.Focus();
             draft.TextChanged+=(s,e)=>{placeholder.Visible=draft.TextLength==0;Arrange();};
             placeholder.Cursor=Cursors.IBeam;
@@ -102,6 +168,9 @@ namespace OpenCoT {
             submit.Click+=(s,e)=>SendOrCancel();
             draft.KeyDown+=(s,e)=>{
                 if(draft.Composing)return;
+                if(e.Control&&e.KeyCode==Keys.V&&HasClipboardImage()){
+                    e.SuppressKeyPress=true;Screenshot();return;
+                }
                 if(e.KeyCode==Keys.Enter&&!e.Shift){
                     e.SuppressKeyPress=true;
                     if(!busy&&requestId==null)SendOrCancel();
@@ -130,23 +199,32 @@ namespace OpenCoT {
             add.SetBounds(right-Px(76),Px(57),Px(76),Px(30));
             sessions.SetBounds(left,Px(56),Math.Max(0,add.Left-left-gap),Px(32));
             review.SetBounds(gap,head.Bottom+gap,w-2*gap,Px(33));
-            int height=Px(draft.Lines.Length>2?166:123);
+            int extra=Px(quoteId!=null||picture!=null?31:0);
+            int height=Px(draft.Lines.Length>2?166:123)+extra;
+            context.SetBounds(Px(10),Px(3),w-2*gap-Px(20),Px(28));
             composer.SetBounds(gap,h-height-gap,w-2*gap,height);
-            draft.SetBounds(Px(13),Px(10),composer.Width-Px(24),height-Px(82));
+            draft.SetBounds(Px(13),Px(10)+extra,composer.Width-Px(24),height-extra-Px(82));
             placeholder.Bounds=new Rectangle(draft.Left+Px(5),draft.Top+Px(1),draft.Width-Px(7),Px(26));
             hint.SetBounds(Px(13),draft.Bottom+Px(3),composer.Width-Px(135),Px(22));
             execute.SetBounds(composer.Width-Px(117),hint.Top,Px(111),Px(22));
             submit.SetBounds(composer.Width-Px(92),height-Px(42),Px(80),Px(32));
-            models.SetBounds(Px(12),submit.Top,submit.Left-Px(22),Px(32));
+            photo.SetBounds(submit.Left-Px(61),submit.Top,Px(54),Px(32));
+            models.SetBounds(Px(12),submit.Top,photo.Left-Px(20),Px(32));
             int top=(HasReview?review.Bottom:head.Bottom)+gap;
             body.SetBounds(0,top-gap,w,Math.Max(0,composer.Top-top+gap));
             history.SetBounds(0,HasReview?gap:0,body.Width,Math.Max(0,body.Height-(HasReview?gap:0)));
         }
         void Continue(bool reviewTask) {
+            Transfer(null,reviewTask?taskId:null,reviewTask?approvalId:null,reviewTask);
+        }
+        void Transfer(string anchor,string task,string request,bool reviewTask=false) {
             if(owner.ContinueChat==null){console();return;}
             // The private stdin pipe carries the payload. No draft, session ID
             // or capability is appended to a command line or to the page URL.
-            var json=new JavaScriptSerializer().Serialize(new {session=current,draft=draft.Text,review=reviewTask});
+            copyText=draft.Text;
+            copyId=copyText.Length>0?Guid.NewGuid().ToString():null;
+            var json=new JavaScriptSerializer().Serialize(new {session=current,draft=copyText,review=reviewTask,draftId=copyId,anchor,taskId=task,approvalId=request});
+            if(picture!=null||quoteId!=null)Note("只复制文字，截图和引用保留在小窗。");
             owner.ContinueChat(Convert.ToBase64String(Encoding.UTF8.GetBytes(json)));
         }
         internal void Appear(Rectangle? near) {
@@ -184,6 +262,13 @@ namespace OpenCoT {
             waiting=d.approvals??new PetItem[0];
             bool online=d.state=="ready";
             workState=d.workState;
+            taskId=d.taskId;approvalId=d.approvalId;
+            if(d.draftSent&&copyId!=null&&d.draftId==copyId){
+                Note(draft.Text==copyText?"这份草稿已在网页发送。":"旧草稿已发送，新内容已保留。");
+                if(draft.Text==copyText&&picture==null&&quoteId==null)draft.Clear();
+                copyId=null;
+            }
+            MarkSeen();
             execute.Visible=online&&d.canRun;
             if(!online||!d.canRun)execute.Checked=false;
             review.Visible=HasReview;
@@ -218,9 +303,11 @@ namespace OpenCoT {
             busy=value;
             sessions.Enabled=add.Enabled=!value;
             open.Enabled=!value||requestId!=null;
-            models.Enabled=execute.Enabled=!value&&!peerBusy;
+            models.Enabled=photo.Enabled=!value&&!peerBusy;
+            context.Enabled=!value;
+            execute.Enabled=!value&&!peerBusy&&quoteId==null&&picture==null;
             submit.Enabled=(!value&&!peerBusy)||(requestId!=null&&!cancelling&&!executing);
-            submit.Text=executing?"执行中":requestId!=null?(cancelling?"停止中":"停止"):"发送";
+            submit.Text=receipt!=null&&requestId==null?"核对":executing?"执行中":requestId!=null?(cancelling?"停止中":"停止"):"发送";
             submit.AccessibleName=submit.Text;
             submit.BackColor=requestId==null?mint:Color.FromArgb(177,68,53);
         }
@@ -231,10 +318,7 @@ namespace OpenCoT {
         }
         void Fault(Exception e){Note(e.Message,true);}
         void Render(PetData d) {
-            history.ClearMessages();
-            foreach(var m in d.messages??new PetItem[0]){
-                history.Add(m.text,m.role=="user");
-            }
+            history.Sync(d.messages??new PetItem[0]);
         }
         void Fill(PetChoice box,IEnumerable<Option> items,string selected,string fallback) {
             box.Clear();
@@ -244,7 +328,7 @@ namespace OpenCoT {
                 var text=item.text;
                 bool match=key==selected;
                 if(match)box.Text=text;
-                box.Add(text,match,()=>{
+                box.Add(item.detail??text,match,()=>{
                     if(box==sessions){if(key!=current)SelectSession(key);}
                     else SelectModel(key);
                 });
@@ -261,7 +345,7 @@ namespace OpenCoT {
         async Task Sessions() {
             var d=await bridge.Call("sessions");
             if(disposed)return;
-            Fill(sessions,(d.items??new PetItem[0]).Select(m=>new Option{key=m.id,text=String.IsNullOrWhiteSpace(m.title)?m.id:m.title}),
+            Fill(sessions,(d.items??new PetItem[0]).Select(m=>new Option{key=m.id,detail=m.title+"   "+m.detail,text=String.IsNullOrWhiteSpace(m.title)?m.id:m.title}),
                 current,current=="pet"?"桌宠会话":"新会话 · "+current.Substring(0,Math.Min(10,current.Length)));
         }
         async Task LoadConversation() {
@@ -271,7 +355,7 @@ namespace OpenCoT {
             Render(d);
             revision=d.boot+":"+d.rev;
             peerBusy=d.busy;
-            if(Visible&&ContainsFocus&&d.rev>0)await bridge.Call("seen",new {session=current,patch=new {rev=d.rev}});
+            readRev=d.rev;
             await Sessions();
             await Catalog();
             Note(peerBusy?"另一窗口正在处理此会话…":"Enter 发送 · Shift + Enter 换行");
@@ -294,7 +378,15 @@ namespace OpenCoT {
                 review.Visible=false;
                 if(draft.TextLength>0)drafts[current]=draft.Text;
                 else drafts.Remove(current);
+                if(quoteId!=null)quotes[current]=quoteId;else quotes.Remove(current);
+                if(picture!=null)images[current]=picture;else images.Remove(current);
+                if(receipt!=null)checks[current]=receipt;else checks.Remove(current);
                 current=id;
+                checks.TryGetValue(current,out receipt);
+                copyId=taskId=approvalId=null;
+                ack=readRev=0;
+                quotes.TryGetValue(id,out quoteId);images.TryGetValue(id,out picture);
+                ContextBar();
                 string pending;
                 draft.Text=drafts.TryGetValue(current,out pending)?pending:"";
                 history.ClearMessages();
@@ -351,7 +443,28 @@ namespace OpenCoT {
             }
             var prompt=draft.Text.Trim();
             if(busy||peerBusy||prompt.Length==0)return;
-            executing=execute.Checked;
+            if(receipt!=null){
+                Lock(true);
+                try{
+                    var prior=await bridge.Call("receipt",new {session=current,requestId=receipt});
+                    if(prior.state=="done"){await LoadConversation();Note("已送达，未重复发送。");}
+                    else if(prior.state=="missing")Note("服务未接收，请核对后再发送。");
+                    else {
+                        if(MessageBox.Show(this,"上次请求可能已生效。请到网页核对回执。已核对并结束跟踪？本次不会重发。",Text,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                        Note("已结束跟踪，未重发。");
+                    }
+                    receipt=null;
+                }catch(Exception error){Fault(error);}
+                finally{Lock(false);}
+                return;
+            }
+            if(picture!=null){
+                using(var bytes=new System.IO.MemoryStream(Convert.FromBase64String(picture)))
+                using(var image=Image.FromStream(bytes)){
+                    if(!Preview(image,"确认发给 "+models.Text+" · 可能保留在会话和备份中"))return;
+                }
+            }
+            executing=execute.Checked&&quoteId==null&&picture==null;
             execute.Checked=false;
             requestId=Guid.NewGuid().ToString("N");replySoFar="";
             owner.Thinking(true);
@@ -364,15 +477,18 @@ namespace OpenCoT {
             Note(executing?"正在执行，审批请到网页核对":"正在生成…");
             if(!executing)progress.Start();
             try {
-                var result=await bridge.Call("send",new {session=current,prompt,requestId,execute=executing});
+                var attachment=picture==null?null:new {name="截图.png",type="image/png",data=picture};
+                var result=await bridge.Call("send",new {session=current,prompt,requestId,execute=executing,quote=quoteId,attachment});
                 if(disposed)return;
+                picture=quoteId=null;ContextBar();
                 history.ReplaceLast(result.reply);
+                try{await LoadConversation();}catch{ /* Keep the final bubble when the history refresh fails. */ }
                 Note("Enter 发送 · Shift + Enter 换行");
             }catch(Exception e){
                 if(disposed)return;
                 history.ReplaceLast((String.IsNullOrEmpty(replySoFar)?"":replySoFar+"\n")+
                     (cancelling?"[已请求停止]":"[未获取完整回复]"));
-                if(!cancelling&&draft.TextLength==0)draft.Text=prompt;
+                if(!cancelling){receipt=requestId;if(draft.TextLength==0)draft.Text=prompt;}
                 Fault(e);
             }finally{
                 if(!disposed){

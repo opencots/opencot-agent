@@ -16,7 +16,7 @@
 .ib-mark {display:grid;place-items:center;width:39px;height:39px;border-radius:13px;color:#087760;background:#d4f4e9;flex:none}
 .ib-new {justify-content:center;background:white}
 .ib-side #pick {position:relative;margin:0;gap:0}
-.ib-side #thread {width:100%;max-width:none;min-width:0;padding:8px 32px 8px 10px;font-size:13px;background:white}
+.ib-side #thread {width:100%;max-width:none;min-width:0;padding:8px 84px 8px 10px;font-size:13px;background:white}
 .ib-side #pick button {position:absolute;right:2px;padding:7px}
 .ib-tabs {gap:17px;border-bottom:1px solid var(--line)}
 .ib-tabs button {font-size:13px;padding:5px 1px 10px;color:#596b81;border-radius:0}
@@ -123,3 +123,27 @@
  .inbox .btn.text {color:#7ce0cb}
  .ib-work.pending .ib-status {background:#563f28;color:#ffe8bc}
 }
+.ib-side #pick button {font-size:12px}
+.ib-flags button,.ib-receipt button,.ib-pane [data-msg],.ib-jump {color:var(--brand);font-size:12px;line-height:1.6;padding:5px 8px;border-radius:8px;overflow-wrap:anywhere}
+.ib-flags button:hover,.ib-pane [data-msg]:hover,.ib-jump,.ib-question button,.ib-pane [data-msg=work] {background:#24ac8a17}
+.ib-pane [data-msg=source],.ib-pane [data-msg=work] {display:block;margin:5px 0;max-width:100%;text-align:left}
+.ib-pane .mine [data-msg=source],.ib-pane .mine [data-msg=work] {margin-left:auto}
+.ib-group {padding:6px 10px}
+.ib-quote,.ib-receipt,.ib-question,.ib-pane [data-msg=source] {text-align:left;border-left:3px solid var(--brand);padding:7px 10px;background:#24ac8a0c;overflow-wrap:anywhere;line-height:1.6;font-size:13px}
+.ib-question small {display:block;margin-bottom:6px}
+.ib-question button {margin:2px}
+.ib-receipt {border-color:#d99936}
+.ib-jump,.ib-divider,.ib-pane [data-msg=older],.ib-pane [data-msg=latest] {align-self:center;flex:none}
+.ib-jump {margin:4px}
+.ib-divider {color:var(--brand)}
+.ib-found {outline:2px solid #1fab8e80;outline-offset:4px;border-radius:10px}
+.ib-pane mark {background:#ffe299;color:#322713;border-radius:3px}
+.ib-pane .msg-actions {display:flex;align-items:center;gap:1px;flex-wrap:wrap}
+.ib-pane .msg-actions button {margin:0;color:var(--muted);font-size:12px}
+.ib-pane .mine .msg-actions {justify-content:flex-end}
+.ib-fold summary {overflow-wrap:anywhere;cursor:pointer;padding:12px;background:#42ae9015;border-radius:12px}
+.ib-pane #ct-preview {max-height:22vh;overflow:auto;flex:none}
+.ib-pane .upload b {overflow-wrap:anywhere}
+.ib-diff pre {background:#16886214;color:var(--ink);border-left:3px solid #219c72}
+.ib-diff .removed {background:#c9424214;border-color:#c94242}
+.ib-work small {overflow-wrap:anywhere}

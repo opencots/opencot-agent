@@ -1,5 +1,7 @@
 import {conversationSources} from './conversation-sources.mjs'
-import {ConversationIndex,messageKeys} from './conversation-index.mjs'
+import {history,findText,citation} from './transcript.mjs'
+import {questionHint} from './chat-question.mjs'
+import {ConversationIndex} from './conversation-index.mjs'
 import {activity} from './pet-activity.mjs'
 import {reserveAccount} from './instance-lease.mjs'
 import { LiveChat,readUpload } from './live-chat.mjs'
@@ -143,7 +145,7 @@ export async function serve(home, report, transport, host, system) {
     }
   }
 
-  const handle = async ({ method, session, prompt, id, action, text, options, loginOptions, remote, execute, requestId, attachment }, postId) => {
+  const handle = async ({ method, session, prompt, id, action, text, options, loginOptions, remote, execute, requestId, attachment, quote, draftId }, postId) => {
     if (!accepting) throw new Error('Service is starting.')
     if (method === 'status') return snapshot()
     if (method === 'health') return health.sample()
@@ -173,7 +175,7 @@ export async function serve(home, report, transport, host, system) {
       checkSession(session)
       const model=chatModels.current('agent-'+session)
       const job=!host?work.status(session):null
-      return {state,...inbox.view(session),busy:busy.has(session),canRun:!host,workState:job?.pending?'waiting':job?.state||'idle',model:model.unavailable?'':model.source?.model||'',...activity(tasks,work,telegram)}
+      return {state,...inbox.view(session),busy:busy.has(session),canRun:!host,taskId:job?.id,approvalId:job?.pending?.id,draftId,draftSent:inbox.sent(session,draftId),workState:job?.pending?'waiting':job?.state||'idle',model:model.unavailable?'':model.source?.model||'',...activity(tasks,work,telegram)}
     }
     if(method==='progress'){
       if(remote)throw Error('仅限本机对话。')
@@ -253,15 +255,23 @@ export async function serve(home, report, transport, host, system) {
     if (method === 'conversation') {
       if(action!=='list')checkSession(session)
       if(!remote&&action==='pulse')return {...inbox.view(session),busy:busy.has(session),model:chatModels.current('agent-'+session).source?.model}
-      if(!remote&&['rename','seen'].includes(action))return inbox.update(session,action,options)
-      const result=await conversations(core, action, session, busy, continuity.thread('agent-'+session).target)
+      if(!remote&&action==='receipt')return inbox.receipt(session,options?.requestId)
+      if(!remote&&action==='search'){
+        const list=await conversations(core,'list',session,busy)
+        const names=inbox.list(list.sessions).map(s=>s.name)
+        return findText(core,names,name=>continuity.thread('agent-'+name).target,options?.query)
+      }
+      if(!remote&&['rename','seen','flags'].includes(action))return inbox.update(session,action,options)
+      const result=!remote&&action==='history'?
+        {...await history(core,session,continuity.thread('agent-'+session).target,options),busy:busy.has(session)}:
+        await conversations(core, action, session, busy, continuity.thread('agent-'+session).target)
       if(!remote&&action==='list'){
-        result.sessions=inbox.list(result.sessions)
+        result.sessions=inbox.list(result.sessions).map(s=>({...s,busy:busy.has(s.name),waiting:!!work.live.get(s.name)?.pending}))
         result.channels=conversationSources(plugins.list(),telegram?.snapshot())
       }
       if (!remote && action==='history') {
         inbox.seed(session,result.messages)
-        messageKeys(session,result.messages)
+        if(!host)for(const m of result.messages)if(m.workId)m.task=work.summary(session,m.workId)
         if(options?.after){
           const pos=result.messages.findIndex(m=>m.id===options.after)
           if(pos>=0){
@@ -301,13 +311,15 @@ export async function serve(home, report, transport, host, system) {
       throw new Error('Provide a nonempty prompt of at most 100000 bytes.')
     }
     if (busy.has(session)) throw new Error('This session is already running. Wait or choose another --session.')
-    if((requestId!==undefined||attachment)&&(remote||postId||session.startsWith('probe-')||(execute&&attachment)))throw Error('仅限本机普通对话。')
+    if((requestId!==undefined||attachment||quote||draftId)&&(remote||postId||session.startsWith('probe-')||(execute&&attachment)))throw Error('仅限本机普通对话。')
+    if(quote&&(execute||typeof quote!=='string'||!/^[a-f0-9]{28}-0$/.test(quote)))throw Error('请在普通聊天中引用原文。')
     const upload=attachment===undefined?null:readUpload(attachment)
-    const delivery=requestId===undefined?null:inbox.claim(core,requestId,session,prompt,execute,attachment)
+    const delivery=requestId===undefined?null:inbox.claim(core,requestId,session,prompt,execute,attachment,draftId,quote)
     if(delivery?.replay)return delivery.replay
     const live=requestId===undefined||execute?null:streams.begin(session,requestId)
     busy.add(session)
     try {
+      const excerpt=quote?await citation(core,session,continuity.thread('agent-'+session).target,quote):''
       const source=postId?'post':remote?'remote':'local'
       const capture=source==='local'&&!execute&&!host&&!upload&&tasks.dispatch.projects.memory.observe(session,prompt)
       const response=await tasks.dispatch.turn({source,id:postId,key:randomUUID(),lane:session,cancellable:!execute&&!remote},async ticket=>{
@@ -319,7 +331,7 @@ export async function serve(home, report, transport, host, system) {
         signal.throwIfAborted()
         if(!instance||state!=='ready'||ops?.copying||shuttingDown)throw Error('实例当前不可用。')
         if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
-        if (!remote && !postId && !upload && !session.startsWith('probe-')) {
+        if (!remote && !postId && !upload && !quote && !session.startsWith('probe-')) {
           if(!execute){
             const project=tasks.dispatch.projects.chat(prompt,session)
             if(project)return {session,reply:project,control:'project'}
@@ -359,7 +371,7 @@ export async function serve(home, report, transport, host, system) {
         const turn=execute?work.start(instance,session,cursor.target,prompt,selection):null
         let executionState='interrupted'
         try{
-          const result=await chat(instance,session,prompt+(upload?.suffix||''),300_000,selection,{target:cursor.target,context:continuity.context('local',false,!remote),ownerMemory:remote?undefined:
+          const result=await chat(instance,session,prompt+excerpt+(upload?.suffix||''),300_000,selection,{target:cursor.target,context:[continuity.context('local',false,!remote),!execute&&!remote&&!postId&&requestId?questionHint:''].filter(Boolean).join('\n'),ownerMemory:remote?undefined:
             ()=>tasks.dispatch.projects.ownerContext(prompt,session),
             signal,ticket,live,image:upload?.image,work:turn})
           if(!remote){

@@ -7,6 +7,14 @@ const names={'tool.requested':'请求使用工具','tool.started':'正在执行�
 const check=(ok,msg='请重新选择支持的文本或图片。')=>{if(!ok)throw Error(msg)}
 const types=new Map([['png','image/png'],['jpg','image/jpeg'],['jpeg','image/jpeg'],['webp','image/webp'],['txt','text/plain'],['md','text/markdown']])
 export function readUpload(upload) {
+  if(Array.isArray(upload)){
+    check(upload.length>0&&upload.length<=6&&upload.every(f=>!Array.isArray(f)))
+    const files=upload.map(readUpload)
+    const pictures=files.filter(f=>f.image)
+    const suffix=files.map(f=>f.suffix).join('')
+    check(pictures.length<=1&&Buffer.byteLength(suffix)<=64000,'文本附件合计过长或图片尚未合并。')
+    return {suffix,image:pictures[0]?.image}
+  }
   const {type,name,data}=upload??{}
   check(typeof name==='string'&&name.length<=120&&name.includes('.')&&!/[\\/:*?"<>|\x00-\x1f\u202a-\u202e\u2066-\u2069]/u.test(name))
   check(typeof type==='string'&&types.get(name.toLowerCase().split('.').at(-1))===type&&

@@ -86,7 +86,17 @@ namespace OpenCoT {
     internal sealed class PetConversation : Control {
         sealed class Blurb {
             internal string Text;
-            internal bool Mine;
+            internal bool Mine,Expanded;
+            internal string Id,TaskId;
+            internal string[] Choices;
+            internal bool Long {get{return Text.Length>760||Text.Split('\n').Length>18||Text.Contains("|---");}}
+            internal string Display {get{
+                if(String.IsNullOrEmpty(Text))return "正在思考…";
+                string value=!Expanded&&Long?String.Join("\n",Text.Substring(0,Math.Min(Text.Length,290)).Split('\n').Take(8))+"…\n点按展开全文":Text;
+                if(Choices!=null)value+="\n点按选择回答  ›";
+                if(TaskId!=null)value+="\n右键查看任务回执  ›";
+                return value;
+            }}
             internal RectangleF Bounds;
         }
         readonly List<Blurb> messages=new List<Blurb>();
@@ -96,6 +106,35 @@ namespace OpenCoT {
         readonly Font description=new Font("Microsoft YaHei UI",9);
         readonly StringFormat flow=new StringFormat{Trimming=StringTrimming.None,FormatFlags=StringFormatFlags.MeasureTrailingSpaces};
         Image avatar;
+        Blurb anchor;
+        float offset;
+        int unseen;
+        readonly PetButton jump=new PetButton{Visible=false,AccessibleName="回到最新消息"};
+        internal Action<string,string> Quote,Open,Answer;
+        internal bool AtEnd {get{return !layout&&bar.Value>=Math.Max(0,bar.Maximum-bar.LargeChange-9);}}
+        internal event Action ReachedEnd;
+        internal void Sync(PetItem[] rows){
+            bool follow=end||messages.Count==0||AtEnd;
+            var old=messages.Where(x=>x.Id!=null).ToDictionary(x=>x.Id);
+            if(!follow){
+                anchor=messages.FirstOrDefault(m=>m.Bounds.Bottom>bar.Value&&m.Id!=null);
+                if(anchor!=null)offset=anchor.Bounds.Top-bar.Value;
+                unseen+=rows.Count(m=>m.id!=null&&!old.ContainsKey(m.id));
+            }
+            messages.Clear();
+            foreach(var m in rows){
+                Blurb item;
+                if(m.id==null||!old.TryGetValue(m.id,out item))item=new Blurb{Id=m.id};
+                item.Mine=m.role=="user";item.Text=m.text??"";item.Choices=m.choices;item.TaskId=m.taskId;
+                messages.Add(item);
+            }
+            end=follow;layout=true;Invalidate();
+        }
+        void UpdateJump(){
+            if(AtEnd){unseen=0;if(ReachedEnd!=null)ReachedEnd();}
+            jump.Text=unseen>0?"↓ "+unseen+" 条新消息":"↓ 回到最新";
+            jump.Visible=!AtEnd&&messages.Count>0;
+        }
         bool layout=true,end=true;
         readonly string title;
         float z;
@@ -108,11 +147,13 @@ namespace OpenCoT {
             SetStyle(ControlStyles.Selectable,true);
             TabStop=true;
             BackColor=PetStyle.Surface;
-            bar.ValueChanged+=(s,e)=>Invalidate();
+            bar.ValueChanged+=(s,e)=>{Invalidate();if(!layout)UpdateJump();};
+            jump.Click+=(s,e)=>{bar.Value=Math.Max(0,bar.Maximum-bar.LargeChange+1);UpdateJump();};
+            Controls.Add(jump);
             Controls.Add(bar);
         }
         internal void Portrait(Image image) {avatar=image;Invalidate();}
-        internal void ClearMessages(){messages.Clear();layout=end=true;Invalidate();}
+        internal void ClearMessages(){jump.Hide();anchor=null;unseen=0;messages.Clear();layout=end=true;Invalidate();}
         internal void Add(string text,bool mine) {
             messages.Add(new Blurb{Text=text??"",Mine=mine});
             layout=end=true;Invalidate();
@@ -124,10 +165,10 @@ namespace OpenCoT {
             layout=true;Invalidate();
         }
         void Arrange(Graphics g) {
-            layout=false;z=g.DpiX/96;
+            z=g.DpiX/96;
             float y=16*z,max=Math.Max(80*z,Width-104*z);
             foreach(var m in messages){
-                var size=g.MeasureString(String.IsNullOrEmpty(m.Text)?"正在思考…":m.Text,Font,(int)max,flow);
+                var size=g.MeasureString(m.Display,Font,(int)max,flow);
                 float w=Math.Min(max,(float)Math.Ceiling(size.Width)+1)+27*z;
                 float h=(float)Math.Ceiling(size.Height)+18*z;
                 float x=m.Mine?Width-w-28*z:58*z;
@@ -141,8 +182,10 @@ namespace OpenCoT {
             bar.SmallChange=24;
             bar.Maximum=(int)Math.Ceiling(y);
             int limit=Math.Max(0,bar.Maximum-hgt+1);
-            bar.Value=end?limit:Math.Min(limit,bar.Value);
-            end=false;
+            int scroll=anchor!=null&&messages.Contains(anchor)?(int)Math.Round(anchor.Bounds.Top-offset):bar.Value;
+            bar.Value=end?limit:Math.Max(0,Math.Min(limit,scroll));
+            jump.SetBounds((Width-(int)(122*z))/2,Math.Max(0,Height-(int)(39*z)),(int)(122*z),(int)(31*z));
+            anchor=null;layout=end=false;UpdateJump();
         }
         protected override void OnResize(EventArgs e) {base.OnResize(e);layout=true;}
         protected override void OnMouseWheel(MouseEventArgs e) {
@@ -156,11 +199,26 @@ namespace OpenCoT {
         }
         protected override void OnMouseUp(MouseEventArgs e) {
             base.OnMouseUp(e);
-            if(e.Button!=MouseButtons.Right)return;
+            if(e.Button!=MouseButtons.Right&&e.Button!=MouseButtons.Left)return;
             var m=messages.FirstOrDefault(v=>v.Bounds.Contains(e.X,e.Y+bar.Value));
             if(m==null||String.IsNullOrEmpty(m.Text))return;
             string text=m.Text;
             while(popup.Items.Count>0)popup.Items[0].Dispose();
+            if(e.Button==MouseButtons.Left&&m.Choices==null){
+                if(m.Long){anchor=m;offset=Math.Max(0,m.Bounds.Top-bar.Value);m.Expanded=!m.Expanded;layout=true;Invalidate();}
+                return;
+            }
+            if(m.Choices!=null&&Answer!=null){
+                foreach(var option in m.Choices){
+                    string answer=option;
+                    popup.Items.Add(answer.Replace("&","&&"),null,(s,a)=>Answer(m.Id,answer));
+                }
+                popup.Items.Add("自己填写",null,(s,a)=>Answer(m.Id,""));
+                popup.Items.Add(new ToolStripSeparator());
+            }
+            if(m.Id!=null&&Quote!=null)popup.Items.Add("引用回复",null,(s,a)=>Quote(m.Id,text));
+            if(m.Id!=null&&Open!=null)popup.Items.Add("到网页看这条",null,(s,a)=>Open(m.Id,null));
+            if(m.TaskId!=null&&Open!=null)popup.Items.Add("查看任务回执",null,(s,a)=>Open(m.Id,m.TaskId));
             popup.Items.Add("复制内容",null,(from,item)=>{
                 try {Clipboard.SetText(text);}
                 catch(System.Runtime.InteropServices.ExternalException){System.Media.SystemSounds.Beep.Play();}
@@ -190,7 +248,7 @@ namespace OpenCoT {
                 PetStyle.Box(g,r,13*z,m.Mine?PetStyle.Mint:Color.White,m.Mine?Color.Empty:Color.FromArgb(224,234,235));
                 var box=new RectangleF(r.Left+13*z,r.Top+9*z,r.Width-24*z,r.Height-12*z);
                 using(var brush=new SolidBrush(m.Mine?Color.White:PetStyle.Ink))
-                    g.DrawString(String.IsNullOrEmpty(m.Text)?"正在思考…":m.Text,Font,brush,box,flow);
+                    g.DrawString(m.Display,Font,brush,box,flow);
             }
             g.Restore(snapshot);
         }

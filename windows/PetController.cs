@@ -118,7 +118,7 @@ namespace OpenCoT {
             try {
                 PetData result;
                 var selected=Profile.session;
-                try { result=await bridge.Call("state",new {session=selected}); }
+                try { result=await bridge.Call("state",new {session=selected,draftId=chat==null?null:chat.DraftId}); }
                 catch { result=new PetData { state="offline" }; }
                 if(closed)return;
                 if(selected!=Profile.session)return;
@@ -162,7 +162,7 @@ namespace OpenCoT {
         readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
         PetConfig profile;
         Point anchor,origin;
-        bool held,dragging,hover,online,approval;
+        bool held,dragging,hover,online,approval,running;
         string bubble;
         double until;
         internal bool Thinking;
@@ -231,14 +231,15 @@ namespace OpenCoT {
         }
         internal void Status(PetData state){
             online=state.state=="ready";
-            approval=state.approvals!=null&&state.approvals.Length>0;
+            approval=state.workState=="waiting"||state.approvals!=null&&state.approvals.Length>0;
+            running=state.busy||state.workState=="running";
         }
         internal void Bubble(string text){bubble=text;until=clock.Elapsed.TotalSeconds+5;}
         void Draw() {
             if(!Visible||IsDisposed||profile==null)return;
             double t=clock.Elapsed.TotalSeconds;
             string line=t<until?bubble:hover?(online?"单击聊天 · 右键设置":"当前离线 · 双击配置"):null;
-            string state=Thinking?"thinking":approval&&profile.notifications?"approval":!online?"offline":t<until?"done":"ready";
+            string state=!online?"offline":approval&&profile.notifications?"approval":Thinking||running?"thinking":t<until?"done":"ready";
             animate.Interval=held||Thinking||hover||t<until?65:135;
             using(var bitmap=PetArt.Frame(scale,profile.character,Agent.InstanceName,state,t,dragging,hover,line)) {
                 var dc=CreateCompatibleDC(IntPtr.Zero);

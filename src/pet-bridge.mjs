@@ -58,23 +58,24 @@ export function companion(home,ask=request){
   const config=settings(home)
   const active=new Map()
   const sent=new Set()
-  return async ({op,session,prompt,requestId,name,execute,patch:changes})=>{
+  return async ({op,session,prompt,requestId,name,execute,patch:changes,quote,attachment,draftId})=>{
     if(op==='get')return config()
     if(op==='set')return config(changes)
     if(op==='state'){
       if(session!==undefined)checkSession(session)
-      try{return await ask(home,'pet',{session:session||'main'})}
+      try{return await ask(home,'pet',{session:session||'main',draftId})}
       catch(e){return {state:['ENOENT','ECONNREFUSED'].includes(e.code)?'stopped':'offline',model:'',notifications:[],approvals:[]}}
     }
     if(op==='sessions'){
       const {sessions}=await ask(home,'conversation',{action:'list'})
-      return {items:sessions.map(({name,title,unread})=>({id:name,title:(unread?'●  ':'')+(title||name)}))}
+      return {items:sessions.map(({name,title,unread,snippet,updated,archived})=>({id:name,title:(unread?'●  ':'')+(archived?'[归档] ':'')+(title||name),
+        detail:[updated?new Date(updated).toLocaleString('zh-CN',{hour12:false}):'',snippet?.slice(0,25)].filter(Boolean).join(' · ')}))}
     }
     checkSession(session)
     if(op==='seen')return ask(home,'conversation',{action:'seen',session,options:{rev:changes?.rev}})
     if(op==='history'||op==='models'){
       const {messages,chatModel,rev,boot,busy,notice}=await ask(home,'conversation',{action:'history',session})
-      if(op==='history')return {rev,boot,busy,messages:[...messages.map(({role,text,id})=>({role,text,id})),...(notice?[{role:'assistant',text:notice.text}]:[])]}
+      if(op==='history')return {rev,boot,busy,messages:[...messages.map(({role,text,id,choices,task})=>({role,text,id,choices,taskId:task?.id})),...(notice?[{role:'assistant',text:notice.text}]:[])]}
       return {current:chatModel.unavailable?'':chatModel.name||'',items:chatModel.choices.map(({name,model})=>({name,model}))}
     }
     if(op==='model'){
@@ -84,6 +85,7 @@ export function companion(home,ask=request){
       return {current:data.chatModel.name||'',reply:data.reply}
     }
     const key=requestKey(requestId)
+    if(op==='receipt')return ask(home,'conversation',{action:'receipt',session,options:{requestId:key}})
     if(op==='progress'||op==='cancel'){
       if(active.get(key)!==session)return {status:'idle',text:''}
       const result=await ask(home,'progress',{action:op,session,requestId:key})
@@ -95,7 +97,7 @@ export function companion(home,ask=request){
     sent.add(key)
     active.set(key,session)
     try{
-      const {reply}=await ask(home,'chat',{session,prompt,requestId:key,execute:execute===true})
+      const {reply}=await ask(home,'chat',{session,prompt,requestId:key,execute:execute===true,quote:quote??undefined,attachment:attachment??undefined})
       return {reply}
     }finally{active.delete(key)}
   }
@@ -115,7 +117,7 @@ export async function runPet(args=process.argv.slice(2),home=directory()){
   lines.on('line',async line=>{
     let id
     try{
-      if(line.length>100000)return
+      if(line.length>1600000)return
       const data=JSON.parse(line.replace(/^\uFEFF/,''))
       if(!Number.isSafeInteger(data.id)||pending.has(data.id))return
       id=data.id

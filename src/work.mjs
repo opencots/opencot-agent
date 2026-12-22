@@ -49,7 +49,15 @@ export class Work {
     t.state=t.stop||state
     this.save(t)
   }
-  status(session){
+  summary(session,id){
+    return this.db.prepare('SELECT id,started,state FROM work_log WHERE profile=? AND session=? AND id=?').get(this.tasks.profile,session,id)
+  }
+  status(session,id){
+    if(id!==undefined){
+      ensure(typeof id==='string'&&this.summary(session,id),'找不到该会话中的任务。')
+      const row=this.db.prepare('SELECT id,started,state,events FROM work_log WHERE profile=? AND session=? AND id=?').get(this.tasks.profile,session,id)
+      return {...row,session,events:JSON.parse(row.events),pending:this.live.get(session)?.id===id?this.live.get(session)?.pending?.view:undefined}
+    }
     const row=this.db.prepare('SELECT id,started,state,events FROM work_log WHERE profile=? AND session=? ORDER BY rowid DESC LIMIT 1').get(this.tasks.profile,session)
     if(!row)return {session,state:'idle',events:[]}
     return {...row,session,...(this.live.get(session)?.stop?{stopping:true}:{}),events:JSON.parse(row.events),pending:this.live.get(session)?.pending?.view}
@@ -72,7 +80,7 @@ export class Work {
   }
   command(action,session,id,channel){
     ensure(validSession(session))
-    if(action==='status')return this.status(session)
+    if(action==='status')return this.status(session,id)
     const t=this.live.get(session)
     ensure(t&&!t.stop,'没有待处理的执行任务。')
     if(action==='cancel'){
@@ -107,12 +115,20 @@ export class Work {
     const expires=Date.now()+timeout
     const view={id:randomUUID(),runId:t.id,session:t.session,goal:t.goal,workspace:this.tasks.config.workspace,tool,details,expires,destinations:this.plugins.destinations?.()||[]}
     return new Promise(resolve=>{
+      const event=t.events?.at(-1)
+      if(event){
+        event.approval=view.id
+        if(['work_create','work_replace'].includes(tool))event.change=details
+        this.save(t)
+      }
       const timer=setTimeout(()=>t.pending?.resolve('expired'),timeout)
       t.pending={view,resolve:decision=>{
         if(t.pending?.view!==view)return
         clearTimeout(timer)
         t.pending=null
-        resolve(Date.now()>=expires?'expired':decision)
+        const outcome=Date.now()>=expires?'expired':decision
+        if(event)event.decision=outcome
+        resolve(outcome)
       }}
     })
   }

@@ -36,6 +36,7 @@ const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js
   ['/computer.js', ['computer.js', 'text/javascript']],
   ['/extensions.js', ['extensions.js', 'text/javascript']],
   ['/inbox.css', ['inbox.css', 'text/css']],
+  ['/transcript.js',['transcript.js','text/javascript']],
   ['/inbox.js', ['inbox.js', 'text/javascript']],
   ['/work.js', ['work.js', 'text/javascript']],
   ['/models.js', ['models.js', 'text/javascript']],
@@ -140,8 +141,8 @@ async function action(home, route, body, initial, remote) {
     const {action,session,id}=body
     checkSession(session)
     if(action==='run'){
-      allow(body,['action','session','prompt','requestId'])
-      return request(home,'chat',{session,prompt:text(body.prompt,12000,true),execute:true,requestId:body.requestId})
+      allow(body,['action','session','prompt','requestId','draftId'])
+      return request(home,'chat',{session,prompt:text(body.prompt,12000,true),execute:true,requestId:body.requestId,draftId:body.draftId})
     }
     allow(body,['action','session','id','channel'])
     return request(home,'work',{action,session,id,options:{channel:body.channel}})
@@ -176,15 +177,21 @@ async function action(home, route, body, initial, remote) {
       return request(home,'conversation',{action,remote})
     }
     checkSession(session)
+    if(['search','receipt','flags'].includes(action)){
+      requireInput(!remote,'请使用本机控制台。',403)
+      allow(body,['action','session',...(action==='search'?['query']:action==='receipt'?['requestId']:['pinned','archived'])])
+      return request(home,'conversation',{action,session,options:body})
+    }
     if(['seen','rename','pulse'].includes(action)){
       requireInput(!remote,'请使用本机控制台。',403)
       allow(body,['action','session',...(action==='seen'?['rev']:action==='rename'?['title']:[])])
       return request(home,'conversation',{action,session,options:{rev:body.rev,title:body.title}})
     }
     if (action==='history') {
-      allow(body,remote?['action','session']:['action','session','after'])
+      allow(body,remote?['action','session']:['action','session','after','before','anchor'])
+      for(const id of [body.anchor,body.before])if(id!==undefined)requireInput(typeof id==='string'&&/^[a-f0-9]{28}-0$/.test(id))
       if(body.after!==undefined)requireInput(typeof body.after==='string'&&/^[a-f0-9]{28}-[0-9]{1,3}$/.test(body.after))
-      return request(home,'conversation',{action,session,remote,options:{after:body.after}})
+      return request(home,'conversation',{action,session,remote,options:{after:body.after,anchor:body.anchor,before:body.before}})
     }
     if(['progress','cancel'].includes(action)){
       requireInput(!remote,'请使用本机控制台。',403)
@@ -192,8 +199,8 @@ async function action(home, route, body, initial, remote) {
       return request(home,'progress',{session,action,requestId:body.requestId})
     }
     requireInput(action==='send')
-    allow(body,remote?['action','session','prompt']:['action','session','prompt','requestId','attachment'])
-    return request(home,'chat',{session,prompt:text(body.prompt,12000,true),remote,requestId:body.requestId,attachment:body.attachment})
+    allow(body,remote?['action','session','prompt']:['action','session','prompt','requestId','attachment','quote','draftId'])
+    return request(home,'chat',{session,prompt:text(body.prompt,12000,true),remote,requestId:body.requestId,attachment:body.attachment,quote:body.quote,draftId:body.draftId})
   }
   if (route==='notes') {
     requireInput(['list','add'].includes(body.action))
@@ -412,7 +419,7 @@ export async function openConsole(home, port, flags = {}) {
       if(route==='fleet')requireInput(fleet,'未开放电脑调度。',403)
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
-      const read=['runtime.list','runtime.scores','runtime.review','runtime.route','runtime.dialog','mcp.list','plugin.external-client-health','plugin.external-client-review','plugin.external-queue','studio.learning','studio.workflow','plugin.external-list','plugin.external-catalog','plugin.external-updates','conversation.progress','dispatch.list','dispatch.result','dispatch.show','dispatch.flow-show','dispatch.tool-skill-list','dispatch.tool-skill-show','library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
+      const read=['runtime.list','runtime.scores','runtime.review','runtime.route','runtime.dialog','mcp.list','plugin.external-client-health','plugin.external-client-review','plugin.external-queue','studio.learning','studio.workflow','plugin.external-list','plugin.external-catalog','plugin.external-updates','conversation.search','conversation.receipt','conversation.progress','dispatch.list','dispatch.result','dispatch.show','dispatch.flow-show','dispatch.tool-skill-list','dispatch.tool-skill-show','library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','conversation.pulse','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
@@ -472,7 +479,7 @@ export async function openConsole(home, port, flags = {}) {
         requireInput(typeof chat.draft==='string'&&chat.draft.length<=12000&&!chat.draft.includes('\0'))
       }
       clearTimeout(discardChat)
-      pendingChat=chat?{session:chat.session,draft:chat.draft,review:chat.review===true}:undefined
+      pendingChat=chat?{session:chat.session,draft:chat.draft,review:chat.review===true,...Object.fromEntries(['draftId','anchor','taskId','approvalId'].filter(k=>typeof chat[k]==='string'&&/^[a-z0-9-]{20,48}$/.test(chat[k])).map(k=>[k,chat[k]]))}:undefined
       if(chat)discardChat=setTimeout(()=>{pendingChat=undefined},90000).unref()
       login=token()
       loginUntil=Date.now()+(chat?90000:600000)

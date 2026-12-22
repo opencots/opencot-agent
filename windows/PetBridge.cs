@@ -20,6 +20,8 @@ namespace OpenCoT {
         public string detail { get; set; }
         public string role { get; set; }
         public string text { get; set; }
+        public string[] choices { get; set; }
+        public string taskId { get; set; }
         public string accent { get; set; }
     }
     internal sealed class PetConfig {
@@ -37,6 +39,10 @@ namespace OpenCoT {
         public int rev { get; set; }
         public bool busy { get; set; }
         public bool canRun { get; set; }
+        public string taskId { get; set; }
+        public string approvalId { get; set; }
+        public string draftId { get; set; }
+        public bool draftSent { get; set; }
         public string workState { get; set; }
         public string reply { get; set; }
         public string status { get; set; }

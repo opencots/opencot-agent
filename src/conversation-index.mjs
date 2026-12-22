@@ -18,6 +18,8 @@ export class ConversationIndex {
     this.boot=randomUUID()
     this.notices=new Map()
     this.db.exec(
+      'CREATE TABLE IF NOT EXISTS chat_flags(scope TEXT, name TEXT, pinned INTEGER, archived INTEGER, PRIMARY KEY(scope,name));'+
+      'CREATE TABLE IF NOT EXISTS chat_receipt(scope TEXT, id TEXT, name TEXT, draft TEXT, PRIMARY KEY(scope,id));'+
       'CREATE TABLE IF NOT EXISTS chat_index(scope TEXT, name TEXT, title TEXT, snippet TEXT, changed INTEGER, rev INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, PRIMARY KEY(scope,name));'+
       'CREATE TABLE IF NOT EXISTS chat_delivery(scope TEXT, id TEXT, fingerprint TEXT, state TEXT, target TEXT, run TEXT, PRIMARY KEY(scope,id))')
   }
@@ -26,19 +28,21 @@ export class ConversationIndex {
   }
   view(name) {
     const r=this.row(name)
-    return {title:r?.title||titleOf(name),rev:r?.rev||0,boot:this.boot}
+    return {title:r?.title||titleOf(name),unseen:(r?.rev||0)-(r?.seen||0),rev:r?.rev||0,boot:this.boot}
   }
   list(sessions) {
     const map=new Map(sessions.map(s=>[s.name,s]))
     if(!map.has('main'))map.set('main',{name:'main'})
     const rows=this.db.prepare('SELECT * FROM chat_index WHERE scope=? ORDER BY changed DESC LIMIT 200').all(this.scope)
+    const flags=new Map(this.db.prepare('SELECT * FROM chat_flags WHERE scope=?').all(this.scope).map(r=>[r.name,r]))
     const meta=new Map(rows.map(r=>[r.name,r]))
     for(const r of rows)if(!map.has(r.name))map.set(r.name,{name:r.name})
     return [...map.values()].map(s=>{
       const r=meta.get(s.name)??this.row(s.name)
-      return {...s,title:r?.title||titleOf(s.name),snippet:r?.snippet||'',unread:!!r&&r.rev>r.seen,
+      const flag=flags.get(s.name)
+      return {...s,pinned:flag?!!flag.pinned:s.name==='main',archived:!!flag?.archived,title:r?.title||titleOf(s.name),snippet:r?.snippet||'',unread:!!r&&r.rev>r.seen,
         updated:r?.changed?new Date(r.changed).toISOString():s.updated}
-    }).sort((a,b)=>Number(b.name==='main')-Number(a.name==='main')||
+    }).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||Number(b.name==='main')-Number(a.name==='main')||
       (Date.parse(b.updated)||0)-(Date.parse(a.updated)||0))
   }
   // Seed older conversations lazily without touching dates, transcript or IDs.
@@ -50,7 +54,9 @@ export class ConversationIndex {
   }
   update(name,action,options={}) {
     checkSession(name)
-    if(action==='seen'&&Number.isSafeInteger(options.rev)&&options.rev>=0){
+    if(action==='flags'&&typeof options.pinned==='boolean'&&typeof options.archived==='boolean'){
+      this.db.prepare('INSERT OR REPLACE INTO chat_flags VALUES(?,?,?,?)').run(this.scope,name,+options.pinned,+options.archived)
+    }else if(action==='seen'&&Number.isSafeInteger(options.rev)&&options.rev>=0){
       this.db.prepare('UPDATE chat_index SET seen=? WHERE scope=? AND name=? AND rev=?').run(options.rev,this.scope,name,options.rev)
     }else if(action==='rename'&&typeof options.title==='string'&&options.title.length<=100&&clean(options.title,48)){
       this.db.prepare('INSERT INTO chat_index(scope,name,title,changed) VALUES(?,?,?,?) ON CONFLICT(scope,name) DO UPDATE SET title=excluded.title')
@@ -69,10 +75,20 @@ export class ConversationIndex {
       'ON CONFLICT(scope,name) DO UPDATE SET snippet=excluded.snippet,changed=excluded.changed,rev=chat_index.rev+1')
       .run(this.scope,name,titleOf(name,result.control?'':prompt),snippet,Date.now())
   }
-  claim(core,id,name,prompt,execute,attachment) {
+  receipt(name,id){
+    checkSession(name)
+    if(typeof id!=='string'||!uuid.test(id))throw Error('无效的请求编号。')
+    const record=this.db.prepare('SELECT d.state,d.run FROM chat_delivery d JOIN chat_receipt r USING(scope,id) WHERE scope=? AND id=? AND r.name=?').get(this.scope,id.toLowerCase(),name)
+    return record||{state:this.db.prepare('SELECT 1 FROM chat_delivery WHERE scope=? AND id=?').get(this.scope,id.toLowerCase())?'unknown':'missing'}
+  }
+  sent(name,draftId){
+    if(typeof draftId!=='string'||!uuid.test(draftId))return false
+    return !!this.db.prepare("SELECT 1 FROM chat_receipt r JOIN chat_delivery d USING(scope,id) WHERE r.scope=? AND r.name=? AND r.draft=? AND d.state='done'").get(this.scope,name,draftId)
+  }
+  claim(core,id,name,prompt,execute,attachment,draftId,quote) {
     if(!id||typeof id!=='string'||!uuid.test(id))throw Error('无效的消息编号。')
     id=id.toLowerCase()
-    const fingerprint=digest([name,prompt,!!execute,attachment])
+    const fingerprint=digest([name,prompt,!!execute,attachment,...(quote?[quote]:[])])
     const old=this.db.prepare('SELECT * FROM chat_delivery WHERE scope=? AND id=?').get(this.scope,id)
     if(old){
       if(old.fingerprint!==fingerprint)throw Error('消息编号已用于其他内容。')
@@ -80,18 +96,10 @@ export class ConversationIndex {
       return { replay:answer(core,old.target,old.run).then(reply=>({session:name,runId:old.run,reply,replayed:true})) }
     }
     this.db.prepare("INSERT INTO chat_delivery(scope,id,fingerprint,state) VALUES(?,?,?,'accepted')").run(this.scope,id,fingerprint)
+    this.db.prepare('INSERT INTO chat_receipt VALUES(?,?,?,?)').run(this.scope,id,name,typeof draftId==='string'&&uuid.test(draftId)?draftId:null)
     return { finish:(result,target)=>{
       this.db.prepare("UPDATE chat_delivery SET state='done',target=?,run=? WHERE scope=? AND id=?")
         .run(target,result.runId||null,this.scope,id)
     }}
-  }
-}
-export function messageKeys(name,messages){
-  const counts=new Map()
-  for(const m of messages){
-    const base=digest([name,m.role,m.at,m.text]).slice(0,28)
-    const n=counts.get(base)||0
-    counts.set(base,n+1)
-    m.id=base+'-'+n
   }
 }

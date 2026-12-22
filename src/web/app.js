@@ -3,7 +3,8 @@ import { inboxView } from './inbox.js'
 import { marketPanel } from './market.js'
 import { dispatchPanel } from './dispatch.js'
 import { workbench } from './workbench.js'
-import { chatTools,markdown,userText } from './chat-tools.js'
+import {transcript} from './transcript.js'
+import { chatTools } from './chat-tools.js'
 import { memoryPanel } from './library.js'
 import { fleetPanel } from './fleet.js'
 import { extensions } from './extensions.js'
@@ -216,7 +217,8 @@ const explain = error => errors.find(([regex]) => regex.test(error.message))?.[1
 
 function disconnected() {
   board.clear()
-  chatUI.reset()
+  for(const client of clients.values())client.reset()
+  clients.clear();inflight.clear();book.clear()
   modelPanel.reset()
   clearInterval(timer)
   inbox.reset()
@@ -227,7 +229,6 @@ function disconnected() {
   workspaceEpoch++
   thread='main'
   noteDraft=''
-  sending=false
   if (!remote) sessionStorage.removeItem('session')
   data=service=policy=taskDetail=modal=undefined
   page='overview'
@@ -551,17 +552,23 @@ const library=memoryPanel({api,esc,btn,heading,open,confirmAction,notify,render,
 const fleet=fleetPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close:()=>dialogs.close()})
 const ext=extensions({api,service:()=>data?.instance?.service,esc,btn,heading,open,confirmAction,notify,render,updateCount:n=>{attention=n;bar()},thread:()=>thread,ready,offline,bound:()=>data.config?.bound,close:()=>dialogs.close()})
 const workspacePage = key=>['conversation','notes'].includes(key)
-let thread='main', noteDraft='', workspaceEpoch=0, sending=false
+let thread='main', noteDraft='', workspaceEpoch=0
+const clients=new Map(),inflight=new Map()
+const sending=()=>inflight.has(thread)
 const drafts=new Map()
 const modelNotices=new Map()
 const watchWork=workPanel({api,esc,showError})
 const board=workbench({api,esc,icon,btn,label,badge,stamp,power})
-const chatUI=chatTools({api,btn,icon,notify,confirmAction,showError,close:()=>dialogs.close(),thread:()=>thread,
-  active:()=>!remote&&!!session&&page==='conversation'&&ready(),remember:value=>remember(thread,value)})
-
-const inbox=inboxView({api,esc,icon,stamp,notify,drafts,remote,open(name){
-  if(sending)return notify('请等待当前回复结束，或先停止生成。',true)
-  if(name!==thread&&(chatUI.payload()||chatUI.pending()))return notify('请先移除附件或停止听写。',true)
+function chatUI(){
+  const name=thread
+  if(!clients.has(name))clients.set(name,chatTools({api,btn,icon,notify,confirmAction,showError,close:()=>dialogs.close(),thread:()=>name,
+    active:()=>thread===name&&!remote&&!!session&&page==='conversation'&&ready(),remember:value=>remember(name,value)}))
+  return clients.get(name)
+}
+const book=transcript({api,esc,stamp,notify,remember,remote,openWork:(name,target)=>watchWork($('#work-log'),name,target)})
+const inbox=inboxView({api,esc,icon,stamp,notify,drafts,remote,inflight,open(name,anchor,term){
+  chatUI().quiet()
+  book.handoff({anchor,term})
   thread=name
   persist()
   render()
@@ -569,10 +576,12 @@ const inbox=inboxView({api,esc,icon,stamp,notify,drafts,remote,open(name){
 let resumeThread=false
 function persist(){
   if(remote||!session)return
-  try{sessionStorage.setItem('chat-v1',JSON.stringify({thread,open:page==='conversation',entries:[...drafts]}))}
+  try{sessionStorage.setItem('chat-v1',JSON.stringify({thread,open:page==='conversation',entries:[...drafts],receipts:[...book.receipts],copies:[...book.copies]}))}
   catch{notify('当前标签页无法保存草稿，请勿刷新。',true)}
 }
 function remember(name,value){
+  const copy=book.copies.get(name)
+  if(copy&&copy.draft!==value)book.copies.delete(name)
   if(value)drafts.set(name,value)
   else drafts.delete(name)
   persist()
@@ -584,11 +593,14 @@ function restoreChat(target,fresh){
   try{
     const saved=JSON.parse(sessionStorage.getItem('chat-v1'))
     if(ok(saved?.thread)){thread=saved.thread;resumeThread=saved.open===true}
+    for(const [id,item] of saved?.receipts||[])if(ok(id)&&item?.requestId)book.receipts.set(id,item)
+    for(const [id,item] of saved?.copies||[])if(ok(id)&&item?.draftId)book.copies.set(id,item)
     for(const [id,text] of saved?.entries||[])if(ok(id)&&typeof text==='string'&&text.length<=12000)drafts.set(id,text)
   }catch{}
   if(target&&ok(target.session)){
     resumeThread=true
     thread=target.session
+    book.handoff(target)
     remember(thread,target.draft)
   }
 }
@@ -601,13 +613,13 @@ function workspacePageHtml() {
   const work=chat&&!remote&&!data.instance.service?'<aside class="ib-work" hidden><button type="button" class="ib-status" aria-expanded="false"></button><div id="work-log" hidden aria-live="polite"></div></aside>':''
   const content=`
     <div class="stream" role="log" aria-live="polite">正在读取…</div>
-    ${chat&&!remote?chatUI.preview():''}
+    ${chat&&!remote?'<button type="button" class="ib-jump" hidden></button><div class="ib-receipt" hidden></div><div class="ib-quote" hidden></div>'+chatUI().preview():''}
     <form id="compose" class="${chat&&!remote?'local-compose':''}">
       ${chat&&!remote&&!data.instance.service?'<label class="work-mode"><input id="work-once" type="checkbox">本次执行任务 <small>可自动选工具，写文件、运行命令和联网逐次审批</small></label>':''}
       <textarea name="text" required rows="${chat?2:3}" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?'发消息，或直接说「换个模型」…':'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
       <div class="panel-top"><small>${chat?'Enter 发送 · Shift + Enter 换行':'展示最近 100 条 · Telegram 私聊记忆单独存储'}</small>
       <button class="btn primary">${icon(chat?'arrow':'plus',16)}${chat?'发送':'保存记忆'}</button></div>
-      ${chat&&!remote?chatUI.tools():''}
+      ${chat&&!remote?chatUI().tools():''}
     </form>`
   return chat?inbox.layout(thread,data,content,picker,work):intro+'<section class="panel workspace">'+content+'</section>'
 }
@@ -615,7 +627,7 @@ function workspacePageHtml() {
 let nextModelRefresh=0
 function fillModelPicker(picker,result) {
   const model=result.chatModel
-  if (!picker || !model || !picker.isConnected || sending) return
+  if (!picker || !model || !picker.isConnected || sending()) return
   const primary=model.primary??model.choices[0]?.model
   const kinds={account:'账户',token:'独立 Token',byok:'BYOK'}
   picker.innerHTML=(model.unavailable?'<option selected disabled>原模型不可用，请重新选择</option>':'')+
@@ -628,25 +640,33 @@ function fillModelPicker(picker,result) {
   nextModelRefresh=Date.now()+60000
 }
 
-async function loadWorkspace(quiet=false) {
+async function loadWorkspace(quiet=false,range={}) {
   const stream=$('.stream')
   if (!stream) return
   const chat=page==='conversation'
   const bottom=()=>{ if (chat) stream.scrollTop=stream.scrollHeight }
   const composer=$('#compose')
-  const waiting=chat && sending
+  const waiting=chat && sending()
   composer.text.disabled=composer.querySelector('.primary').disabled=!!waiting
   if($('#work-once'))$('#work-once').disabled=!!waiting
-  if(chat&&!remote&&!quiet)chatUI.mount(waiting)
+  if(chat&&!remote&&!quiet)chatUI().mount(waiting)
   try {
     if (chat) {
+      const loadId=stream.loadId=(stream.loadId||0)+1
       const [list,result]=await Promise.all([api('conversation',{action:'list'}),
-        api('conversation',{action:'history',session:thread,...(quiet&&!remote?inbox.delta():{})})])
-      if (!stream.isConnected||(!waiting&&sending)) return
-      inbox.merge(result)
+        api('conversation',{action:'history',session:thread,...(range.before||range.anchor?range:book.anchor()&&!remote?{anchor:book.anchor()}:quiet&&!remote?inbox.delta():{})})])
+      if (!stream.isConnected||stream.loadId!==loadId||(!waiting&&sending())) return
+      const previous=inbox.current()
+      if(range.before){
+        if(previous?.messages[0]?.id!==range.before)return
+        result.messages.push(...previous.messages)
+        result.newer=previous.newer
+      }else inbox.merge(result)
       if(quiet&&!result.notice&&result.messages.length)modelNotices.delete(thread)
       const offset=stream.scrollTop
-      const follow=!quiet||stream.scrollHeight-stream.clientHeight-offset<70
+      const follow=!range.before&&(!quiet||stream.scrollHeight-stream.clientHeight-offset<70)
+      const top=!follow&&Array.from(stream.querySelectorAll('[data-mid]')).find(x=>x.getBoundingClientRect().bottom>stream.getBoundingClientRect().top)
+      const position=top&&top.getBoundingClientRect().top
       inbox.loaded(list,result)
       fillModelPicker($('#thread-model'),result)
       if(!waiting){
@@ -655,31 +675,60 @@ async function loadWorkspace(quiet=false) {
         composer.dataset.peer=result.busy?'true':'false'
       }
       const notice=result.notice??modelNotices.get(thread)
-      const messages=result.messages.map(m=>m.role==='user'?
-        '<article class="mine"><small>你 · '+stamp(m.at)+' · 已送达</small>'+userText(m.text)+'</article>':
-        '<article class="md-reply"><small>智能体 · '+stamp(m.at)+'</small><div class="md-body">'+markdown(m.text)+'</div>'+
-          (remote?'':chatUI.articleControls())+'</article>').join('')
-      stream.innerHTML=(result.truncated?'<small>仅展示最近的消息</small>':'')+
+      const messages=book.draw(thread,result,chatUI())
+      stream.innerHTML=(remote&&result.truncated?'<small>仅展示最近的消息</small>':'')+
         (messages||(notice?'':blank('conversation','在这里开始对话')))+
         (notice?'<article class="model-notice"><small>'+esc(({computer:'电脑操作',goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'):!remote&&notice.kind==='computer'?btn('see-computer','打开电脑操作'): '')+'</article>':'')+
-        (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')+(waiting&&!remote?chatUI.timeline():'')
-      if(waiting&&!remote)chatUI.mount(true)
+        (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')+(waiting&&!remote?chatUI().timeline():'')
+      if(waiting&&!remote)chatUI().mount(true)
       if(follow)bottom()
-      else stream.scrollTop=offset
-      stream.onscroll=inbox.seen
-      inbox.seen()
+      else{
+        const node=top&&stream.querySelector('[data-mid="'+top.dataset.mid+'"]')
+        stream.scrollTop=node?stream.scrollTop+node.getBoundingClientRect().top-position:offset
+      }
+      book.mount(thread,result,{stream,tools:chatUI(),seen:inbox.seen,reload:opts=>loadWorkspace(false,opts)})
+      if(!waiting&&!remote)reconcile()
     } else {
       const {items}=await api('notes',{action:'list'})
       stream.innerHTML=items.map(item=>`<article><p>${esc(item.content)}</p></article>`).join('') || blank('notes','还没有长期记忆')
     }
   } catch(e) {
-    if (stream.isConnected&&!quiet) stream.textContent=explain(e)
+    if (stream.isConnected&&!quiet){
+      if(range.before||range.anchor||book.anchor()){
+        book.forgetAnchor()
+        notify('找不到原消息，请确认是否已移除。',true)
+        if(!range.before)void loadWorkspace()
+      }else stream.textContent=explain(e)
+    }
   }
 }
 
+function reconcile(){
+  const name=thread,box=$('.ib-receipt')
+  if(!box||!book.receipts.has(name))return
+  void book.check(name,(state,item)=>{
+    persist()
+    if(!box.isConnected||thread!==name)return
+    box.hidden=false
+    box.textContent=state==='done'?'已核实送达，请查看会话。':state==='missing'?'服务未收到这条消息，核对草稿后可重新发送。':'结果待核对，请先查看会话和任务回执，勿重复执行。'
+    if(state==='done'){
+      if(drafts.get(name)===item.value){
+        remember(name,'')
+        $('#compose textarea').value=''
+      }
+      void loadWorkspace(true)
+    }else if(state==='unknown'){
+      const b=document.createElement('button')
+      b.textContent='已核对，结束跟踪'
+      b.onclick=()=>{book.receipts.delete(name);persist();box.hidden=true}
+      box.append(b)
+    }
+  })
+}
+
 async function compose(value,fromPicker=false,confirmed=false) {
-  const chat=page==='conversation', name=thread, epoch=workspaceEpoch
-  if (!value.trim() || (chat && (sending||$('#compose')?.dataset.peer==='true'))) return
+  const chat=page==='conversation', name=thread, epoch=workspaceEpoch,ui=chatUI()
+  if (!value.trim() || (chat && (sending()||$('#compose')?.dataset.peer==='true'))) return
   if (!chat) {
     await api('notes',{action:'add',text:value})
     if (epoch!==workspaceEpoch) return
@@ -688,56 +737,78 @@ async function compose(value,fromPicker=false,confirmed=false) {
     notify('记忆已保存')
     return
   }
-  if(!remote&&chatUI.pending())return notify('请等待附件就绪或停止听写。',true)
-  const attachment=!fromPicker&&!remote?chatUI.payload():undefined
-  if(attachment&&!confirmed)return confirmAction('发送附件','将“'+attachment.name+'”与消息一起发送给当前会话模型。内容可能留存在对话、备份及模型提供方。请核对文件与模型，避免发送敏感信息。',()=>{
+  if(book.receipts.has(name)){reconcile();return notify('请先核对上一条消息的结果。',true)}
+  if(!remote&&chatUI().pending())return notify('请等待附件就绪或停止听写。',true)
+  const attachment=!fromPicker&&!remote?chatUI().payload():undefined
+  if(attachment&&!confirmed)return confirmAction('发送附件','将“'+attachment.map(f=>f.name).join('、')+'”与消息一起发送给 '+($('#thread-model')?.selectedOptions[0]?.textContent||'当前会话模型')+'。多张图片会按顺序缩放合并。内容可能留存在对话、备份及模型提供方。请核对文件与模型，避免发送敏感信息。',()=>{
     dialogs.close()
-    if(name===thread&&attachment===chatUI.payload()&&page==='conversation')void compose(value,false,true)
+    if(name===thread&&attachment===chatUI().payload()&&page==='conversation'&&$('#compose textarea').value===value)void compose(value,false,true)
   })
-  sending=true
+  const requestId=!remote?crypto.randomUUID():undefined
+  const copy=book.copies.get(name)
+  const draftId=!fromPicker&&copy?.draft===value?copy.draftId:undefined
+  const quote=!fromPicker&&!remote?book.quotes.get(name)?.id:undefined
+  if(quote&&$('#work-once')?.checked)return notify('请先取消引用或关闭任务执行。',true)
+  inflight.set(name,requestId)
+  if(requestId){book.receipts.set(name,{requestId,value});persist()}
+  inbox.draw()
   const form=$('#compose')
   if ($('#thread-model')) $('#thread-model').disabled=true
   form.text.disabled=true
   if(!fromPicker)form.text.value=''
   form.querySelector('.primary').disabled=true
-  if(!remote)chatUI.setBusy(true)
+  if(!remote)chatUI().setBusy(true)
   $('.stream .blank')?.remove()
   $('.stream').insertAdjacentHTML('beforeend',`<article class="mine"><small>你</small><p>${esc(value)}</p></article><small>智能体正在处理消息…</small>`)
   $('.stream').scrollTop=$('.stream').scrollHeight
   try {
     const execute=!fromPicker&&!remote&&Boolean($('#work-once')?.checked)
     if($('#work-once')) { $('#work-once').checked=false; $('#work-once').disabled=true }
-    const requestId=!remote?crypto.randomUUID():undefined
+    if(execute)watchWork($('#work-log'),name)
     if(requestId&&!execute){
       $('.stream > small:last-child')?.remove()
-      $('.stream').insertAdjacentHTML('beforeend',chatUI.timeline())
-      chatUI.start(name,requestId)
+      $('.stream').insertAdjacentHTML('beforeend',chatUI().timeline())
+      chatUI().start(name,requestId)
       $('.stream').scrollTop=$('.stream').scrollHeight
     }
-    const result=await api(execute?'work':'conversation',{action:execute?'run':'send',session:name,prompt:value,requestId,attachment})
+    const result=await api(execute?'work':'conversation',{action:execute?'run':'send',session:name,prompt:value,requestId,attachment,quote,draftId})
     if (epoch===workspaceEpoch) {
-      if(result.hint&&!remote)notify(result.hint)
-      if(attachment&&attachment===chatUI.payload())chatUI.discard()
+      book.receipts.delete(name)
+      if(quote)book.quotes.delete(name)
+      if(draftId)book.copies.delete(name)
+      persist()
+      if(name===thread&&result.hint&&!remote)notify(result.hint)
+      if(attachment&&attachment===ui.payload())ui.discard()
       if (!fromPicker&&(!drafts.has(name)||drafts.get(name)===value)) remember(name,"")
       if (result.control) modelNotices.set(name,{kind:result.control,text:result.reply,draft:result.draft})
       else modelNotices.delete(name)
     }
   } catch(e) {
-    if (epoch===workspaceEpoch) showError(e)
+    if (epoch===workspaceEpoch&&thread===name) showError(e)
   } finally {
     if (epoch===workspaceEpoch) {
-      sending=false
-      chatUI.finish()
-      if (page==='conversation') render()
+      inflight.delete(name)
+      ui.finish()
+      if (page==='conversation'){
+        if(thread===name)render()
+        else {inbox.draw();void inbox.syncList().catch(()=>{})}
+      }
     }
   }
 }
 
 document.addEventListener('change',e=>{
-  if (e.target.id!=='thread-model'||sending||remote) return
+  if (e.target.id!=='thread-model'||sending()||remote) return
   void compose(e.target.value?'/model use '+e.target.value:'/model reset',true)
 })
 
+for(const event of ['dragover','drop','paste'])document.addEventListener(event,e=>{
+  if(remote||page!=='conversation'||!e.target.closest('.ib-pane'))return
+  const transfer=e.clipboardData||e.dataTransfer
+  if(!transfer?.types.includes('Files'))return
+  e.preventDefault()
+  if(event!=='dragover')void chatUI().choose(transfer.files)
+})
 document.addEventListener('keydown',e=>{
   if (e.target.matches('#compose textarea') && !e.isComposing && e.keyCode!==229 && e.key==='Enter' && !e.shiftKey && (page==='conversation'||e.ctrlKey||e.metaKey)) {
     e.preventDefault()
@@ -746,11 +817,12 @@ document.addEventListener('keydown',e=>{
 })
 
 function render() {
-  chatUI.detach()
+  chatUI().detach()
   document.body.classList.toggle('conversations',page==='conversation'&&ready())
   if (workspacePage(page)) {
     $('#main').innerHTML=workspacePageHtml()
-    watchWork($('#work-log'),thread)
+    watchWork($('#work-log'),thread,book.task())
+    if($('#work-log'))book.releaseTask()
     void loadWorkspace()
     return
   }
@@ -815,7 +887,7 @@ async function sync(force=false) {
     bar()
     if (force || prev.instance.state!==data.instance.state || !$('#main').children.length) render()
     else if (page==='tasks') table()
-      else if (page==='conversation' && !remote && !sending && Date.now()>=nextModelRefresh) {
+      else if (page==='conversation' && !remote && !sending() && Date.now()>=nextModelRefresh) {
         const picker=$('#thread-model')
         if (picker && !picker.parentElement.hidden && document.activeElement!==picker) {
           nextModelRefresh=Date.now()+60000
@@ -892,8 +964,8 @@ document.addEventListener('input',e=>{
 })
 document.addEventListener('change',e=>{
   const el=e.target
-  if(el.id==='ct-file'&&!remote&&page==='conversation')void chatUI.choose(el.files[0])
-  if(el.id==='work-once'&&!remote&&page==='conversation')chatUI.setBusy(sending)
+  if(el.id==='ct-file'&&!remote&&page==='conversation')void chatUI().choose(el.files)
+  if(el.id==='work-once'&&!remote&&page==='conversation')chatUI().setBusy(sending())
   if (['storage','sourceType'].includes(el.name)) modelPanel.fields(el.name==='sourceType')
   if (el.name==='role') explainRole()
   if (el.id==='outcome') { selectedOutcome=el.value; $('#audit-table').innerHTML=auditTable() }
@@ -1007,7 +1079,7 @@ async function click(action,id,target) {
 document.addEventListener('click',e=>{
   const button=e.target.closest('button[data-page], button[data-do]')
   if(button?.dataset.do?.startsWith('ct-')&&page==='conversation'&&!remote){
-    run(()=>chatUI.click(button.dataset.do.slice(3),button))
+    run(()=>chatUI().click(button.dataset.do.slice(3),button))
     return
   }
   if(button?.dataset.do==='x-pc-stop'&&!remote&&page==='plugins'){
@@ -1065,12 +1137,12 @@ async function connect(signedIn=false) {
   if (session) timer=setInterval(()=>{ if (!locked&&!pending&&!document.hidden) sync() },5000)
 }
 setInterval(()=>{
-  if(session&&page==='conversation'&&!sending&&!locked&&!dialogs.open)
-    void inbox.tick(loadWorkspace).catch(()=>{})
+  if(session&&page==='conversation'&&!sending()&&!locked&&!dialogs.open)
+    {void inbox.tick(loadWorkspace).catch(()=>{});if(!remote)reconcile()}
 },2200)
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden)chatUI.quiet()
+  if(document.hidden)chatUI().quiet()
   if (!document.hidden && remote && session && !locked && !pending) sync()
 })
-window.addEventListener('pagehide',()=>chatUI.quiet())
+window.addEventListener('pagehide',()=>chatUI().quiet())
 connect()
