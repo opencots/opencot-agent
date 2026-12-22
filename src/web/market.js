@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {enginesPanel} from './engines.js'
 export function marketPanel({api,service,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close}){
-  let installed,catalog,pending,preview,updates,servers=[],mcpTicket
+  let installed,catalog,pending,preview,updates,servers=[],mcpTicket,client
   const call=(action,id,options)=>api('plugin',{action:'external-'+action,id,options})
   const b=(action,title,id,primary=false)=>btn('mk-'+action,title,null,primary?'primary':'',id)
   const mcp=(action,id,options)=>api('mcp',{action,id,options})
@@ -36,13 +36,64 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
     close();updates=null;pending=null;preview=null
     await load();render();notify(message)
   }
+  const states={running:'在线',starting:'启动中',stopped:'已停用',damaged:'校验失败',failed:'启动失败',changed:'需重新审阅'}
+  function clientButtons(x){
+    if(!service()&&x.client?.installed)return b('client-health','管理客户端',x.id,true)+(x.bound?b('queue','收发队列',x.id):'')
+    if(x.bound)return b('queue','收发队列',x.id)+(x.enabled?b('disable','停用',x.id):b('enable','启用',x.id,true))
+    return (!service()&&x.client?.available?b('client-review','审阅客户端',x.id,true):'')+b('bind','绑定说明',x.id)
+  }
+  async function manage(action,id){
+    const cli=op=>'opencot-agent plugin client-'+op+' '+id+' --confirm'
+    if(action==='client-review'){
+      client=await call(action,id)
+      return open('审阅客户端 · '+id,pre(['内置版本  '+client.version+' · '+client.size+' B','SHA-256  '+client.digest,'声明摘要  '+client.manifest,
+        '运行身份  '+client.identity,...client.permissions,...client.restricted].join('\n'))+
+        '<p>请通过可信来源核对摘要。安装后默认停用。客户端可联网，使用 Node 权限限制，无法隔离恶意代码。</p><div class="dialog-actions">'+
+        btn('close','返回')+b('client-install','确认摘要并安装',id,true)+'</div>')
+    }
+    if(action==='client-install'){
+      await call(action,id,{review:client.review,sha256:client.digest,confirm:true})
+      await finish('客户端已安装，尚未启动')
+      return manage('client-health',id)
+    }
+    if(action==='client-health'){
+      const c=client=await call(action,id)
+      const running=c.status==='running'||c.status==='starting'
+      const local=c.source==='local'
+      const d=c.dependencies||{}
+      const ready=c.configured&&c.matches&&d.node&&d.plugins
+      const deps={manifest:'声明匹配',source:'代码完整',plugins:'插件依赖',node:'Node 版本',pairing:'本次绑定',heartbeat:'进程心跳'}
+      const status=pre([states[c.status],c.digest&&[(local?'本机导入':'内置')+' '+c.version,'SHA-256  '+c.digest].join('\n'),
+        c.runtime&&[c.runtime.identity,'Node '+c.runtime.node,c.runtime.pid&&'PID '+c.runtime.pid].filter(Boolean).join(' · '),
+        c.heartbeat&&'最近心跳  '+new Date(c.heartbeat).toLocaleString(),
+        Object.entries(d).map(([k,v])=>deps[k]+(v?' ✓':' —')).join('   '),
+        c.failed&&'最近失败  '+c.failed.version+' · '+c.failed.digest,
+        c.rollback&&'可回退至  '+c.previous.version+' · '+c.previous.digest].filter(Boolean).join('\n'))
+      const hint=!c.integrity?'请移除后重新安装。':running?'停用时撤销绑定，保留配置。请先核对收发队列。':
+        !c.matches?'声明已经变化，请在本机重新审阅配套客户端。':!c.configured?'在本机终端通过 JSON 标准输入提供 revision、owner 和 conversation。配置后请重新打开本页。':local?'本机导入的代码仅支持在终端核对摘要后启动。':'启动会用保留的配置创建新绑定，客户端可以联网。'
+      return open('受管客户端 · '+id,status+'<p>'+esc(hint)+'</p>'+
+        (c.integrity&&!running&&c.matches&&(!c.configured||local)?pre(cli(c.configured?'launch':'configure')+'\nrevision  '+c.revision):'')+
+        '<div class="row">'+(running?b('client-stop','停止并撤销绑定',id):ready&&!local?b('client-start','启动客户端',id,true):'')+
+        (c.update&&!running?b('client-review','审阅 '+c.update,id):'')+
+        (c.rollback&&!running?b('client-rollback','回退',id):'')+b('client-remove','移除客户端',id)+'</div>'+
+        (c.status==='running'&&!local?form('client-demo','<label>测试私聊<textarea name="text" required maxlength="3000" rows="3"></textarea></label><small>使用当前模型，可能产生费用。回复仅在此显示。</small>','确认发送测试',id):'')+
+        (c.history?'<details><summary>最近操作</summary>'+pre(c.history.map(h=>new Date(h.at).toLocaleString()+' · '+h.event+' · '+h.version).join('\n'))+'</details>':''))
+    }
+    const actions={'client-start':['启动','允许内置客户端以当前系统账户运行并处理绑定的主人私聊。'],
+      'client-stop':['停止','立即撤销绑定并停止未完成的投递，保留本机配置。'],
+      'client-rollback':['回退','恢复上一个通过健康检查的版本并保持停用，保留本机配置。'],
+      'client-remove':['移除','撤销绑定、停止进程并清除本机配置与受管代码副本。保留签名声明和原文件。']}
+    const [title,detail]=actions[action]
+    const options={revision:client.revision,sha256:action==='client-rollback'?client.previous.digest:client.digest,confirm:true}
+    return confirmAction(title+'客户端 · '+id,detail,async()=>{await call(action,id,options);await finish('客户端已'+title)},action==='client-remove')
+  }
   function page(){
     if(!installed||!ready())return offline()
     const list=installed.map(x=>{
       const update=updates?.find(a=>a.id===x.id)
       const status=update?.error||(update?.available?'可更新至 '+update.available:update?'已是最新版本':'')
-      if(x.kind==='adapter')return row(label(x),[x.id,x.bound?(x.enabled?(x.online?'在线':'等待适配器'):'已绑定，待启用'):'待绑定',status].filter(Boolean).join(' · '),
-        b('info','详情',x.id)+(x.bound?b('queue','收发队列',x.id)+(x.enabled?b('disable','停用',x.id):b('enable','启用',x.id,true)):b('bind','绑定说明',x.id,true))+
+      if(x.kind==='adapter')return row(label(x),[x.id,x.client?.installed?states[x.client.status]:x.bound?(x.enabled?(x.online?'在线':'等待适配器'):'已绑定，待启用'):'待绑定',status].filter(Boolean).join(' · '),
+        b('info','详情',x.id)+clientButtons(x)+
         (update?.available?b('update','审阅更新',x.id):'')+(x.rollback?b('rollback','回退',x.id):'')+b('uninstall','卸载',x.id))
       return row(label(x),x.error||[x.enabled?'已启用':'已停用',x.id,status].filter(Boolean).join(' · '),
         (x.error?'':b('info','详情',x.id)+(x.enabled?b('run','使用',x.id,true)+b('disable','停用',x.id):b('enable','启用',x.id,true))+
@@ -62,6 +113,7 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
       '</p><div class="dialog-actions">'+btn('close','取消')+b('install',pending.upgrade?'确认指纹并更新':'确认指纹并安装',pending.id,true)+'</div>')
   }
   async function click(action,id){
+    if(action.startsWith('client-'))return manage(action,id)
     if(action.startsWith('rt-'))return engines.click(action,id)
     const item=installed.find(x=>x.id===id)
     if(action==='bind')return open('绑定独立渠道','<p>在本机终端通过标准输入提供 owner 和 conversation。绑定结果包含私密凭据，仅交给已审核的本地适配器。完成后在这里启用。</p>'+pre('opencot-agent plugin external-bind '+id+' --confirm')+'<small>停用、更新或回退会撤销绑定，请核对未投递的消息。</small>')
@@ -129,11 +181,16 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
     }
     const actions={enable:['启用','启用后可手动调用。此插件可'+permissions(item)+'。'],disable:['停用','将停止接受新调用。'],rollback:['回退','恢复上一版本并停用，请重新检查后启用。'],uninstall:['卸载','移除本机包，保留作者指纹与版本记录。']}
     const [title,text]=actions[action]
-    confirmAction(title+' '+item.name,text+(item.kind==='adapter'&&action!=='enable'?'本次操作还会撤销绑定并停止未完成的投递。':''),async()=>{await call(action,id,{confirm:true});await finish('已'+title)},action==='uninstall')
+    confirmAction(title+' '+item.name,text+(item.client?.installed&&action==='uninstall'?'同时清除客户端与本机配置。':'')+(item.kind==='adapter'&&action!=='enable'?'本次操作还会撤销绑定并停止未完成的投递。':''),async()=>{await call(action,id,{confirm:true});await finish('已'+title)},action==='uninstall')
   }
   async function submit(form,data){
     if(form.dataset.mode==='source')return review(data.ref.trim())
     const id=form.dataset.id
+    if(form.dataset.mode==='client-demo'){
+      const {reply}=await call('client-demo',id,{revision:client.revision,text:data.text,confirm:true})
+      return open('客户端测试回执',pre(reply))
+    }
+    if(form.dataset.mode==='engine-dialog')return engines.dialog(id,data)
     if(form.dataset.mode==='engine')return engines.review(id,data.input)
     if(form.dataset.mode==='mcp'){
       const [server,n]=id.split(':')

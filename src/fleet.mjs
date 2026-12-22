@@ -6,9 +6,11 @@ import {checkAttachment} from './fleet-files.mjs'
 import {digest} from './plugin-store.mjs'
 import {desktopSkills} from './plugin-index.mjs'
 import {localZone,nextCron} from './time.mjs'
-import {keyOf,uid,sha,clean,validId,learn,recommendations,current,saveVersion,allowSkill} from './fleet-skills.mjs'
+import {keyOf,uid,sha,clean,validId,learn,recommendations,current,saveVersion,allowSkill,recipe} from './fleet-skills.mjs'
 import {Runner,postNode,windowStates,finalStates,actions} from './fleet-worker.mjs'
 
+const pad=recipe({id:'private-pad',name:'专用桌面填表',kind:'window',app:'opencot-pad',lane:'semantic',
+  goal:'在 Note 填入已核对，点击 Apply 并核对结果。',limit:8})
 const allowedState=['running',...windowStates,...finalStates]
 const online=(node,now)=>!node.revoked&&node.expires>now&&node.at>now-18000
 const n=(value,max)=>Number.isFinite(value)&&value>=0&&value<=max
@@ -113,7 +115,7 @@ export class Fleet{
       return {id:s.id,name:spec.name,kind:spec.kind,version,hash:s.hash,enabled:s.enabled,uses:s.uses||0,target:s.grant?.target,
         grant:s.grant&&{local:s.grant.local,schedule:s.grant.schedule,peer:s.grant.peer,channel:s.grant.channel,moreInput:s.grant.moreInput}}
     })
-    return {skills,examples:desktopSkills,home:this.identity,nodes:this.nodeList(),schedules:this.rows('schedule'),habits:recommendations(this.pc),
+    return {skills,examples:[...desktopSkills,{spec:pad,hash:sha(pad)}],home:this.identity,nodes:this.nodeList(),schedules:this.rows('schedule'),habits:recommendations(this.pc),
       jobs:this.rows('job',100).map(({input,output,lease,route,...j})=>j),results:this.rows('result',20).map(({id,at})=>({id,at})),
       channels:this.plugins.destinations(),problem:this.problem,linked:!!this.link,connected:!!this.link&&Date.now()-this.runner.last<18000,
       active:this.runner.job?.id,service:this.pc.service}
@@ -508,6 +510,8 @@ export class Fleet{
       ensure(skill&&skill.hash===o.hash,denied)
       if(action==='enable'){
         const next=allowSkill(this.studio,skill,o)
+        if(next.grant.virtual)ensure(!this.pc.service&&this.pc.runtime.info().virtualAvailable,
+          '请在支持 Xvfb 专用桌面的 Linux 节点授权。主控可选择仅分配到其他节点。')
         const {spec}=current(skill)
         const target=next.grant.target
         const node=this.node(target)

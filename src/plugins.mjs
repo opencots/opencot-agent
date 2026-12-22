@@ -478,6 +478,7 @@ export class Plugins {
     this.closed=true
     clearInterval(this.timer)
     for(const timer of this.retries.values())clearTimeout(timer)
+    await this.market.clients.close()
     const workers=[...this.workers.values()]
     this.workers.clear()
     await Promise.allSettled([...workers.map(w=>w.stop()),...[...this.jobs.values()].flatMap(jobs=>[...jobs.values()])])

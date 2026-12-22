@@ -2,6 +2,7 @@
 import {randomUUID} from 'node:crypto'
 import {ensure} from './work-files.mjs'
 import {checkedFile,executeEngine} from './engine-runner.mjs'
+import {changeRoute,dialog} from './runtime-routing.mjs'
 import {benchmark} from './evaluation.mjs'
 
 const bad='请核对引擎类型、模型、可执行文件和完整 SHA-256。'
@@ -15,6 +16,10 @@ export class Engines{
     this.workspace=tasks.config.workspace
     this.secrets=new Map()
     this.tickets=new Map()
+    this.permits=new Map()
+    this.controllers=new Set()
+    this.dialogs=new Map()
+    this.conversations=new Set()
     this.db.exec('CREATE TABLE IF NOT EXISTS execution_engines(profile TEXT,id TEXT,config TEXT,enabled INTEGER,PRIMARY KEY(profile,id));'+
       'CREATE TABLE IF NOT EXISTS execution_scores(profile TEXT,id TEXT,at INTEGER,score TEXT)')
   }
@@ -32,26 +37,48 @@ export class Engines{
     ensure(e&&JSON.stringify(this.pin(e.id))===JSON.stringify(ref),unavailable)
     return e
   }
+  issue(type,id,data){
+    const ticket=randomUUID(),expires=Date.now()+120000
+    while(this.permits.size>=16)this.permits.delete(this.permits.keys().next().value)
+    this.permits.set(ticket,{type,id,expires,data:structuredClone(data)})
+    setTimeout(()=>this.permits.delete(ticket),120000).unref()
+    return {ticket,expires}
+  }
+  take(ticket,type,id){
+    const record=this.permits.get(ticket)
+    this.permits.delete(ticket)
+    ensure(record&&record.id===id&&record.type===type&&record.expires>Date.now(),'请重新预览。')
+    return record.data
+  }
+  get busy(){return this.controllers.size>0}
   close(){
-    this.busy?.abort()
+    this.closed=true
+    for(const c of this.controllers)c.abort()
     this.secrets.clear()
     this.tickets.clear()
+    this.permits.clear()
+    this.dialogs.clear()
   }
-  async withLock(signal,action){
-    ensure(!this.busy,'执行引擎正在使用中。')
-    const controller=this.busy=new AbortController()
+  async withLock(signal,action,parallel=false){
+    ensure(!this.closed&&!this.exclusive&&(parallel?this.controllers.size<4:!this.busy),'执行引擎正在使用中。')
+    const controller=new AbortController()
+    if(!parallel)this.exclusive=true
+    this.controllers.add(controller)
     try{return await action(signal?AbortSignal.any([signal,controller.signal]):controller.signal)}
-    finally{this.busy=null}
+    finally{this.controllers.delete(controller);if(!parallel)this.exclusive=false}
   }
   invoke(ref,input,signal){
     return this.withLock(signal,async s=>{
       const e=this.verify(ref)
       return executeEngine(e,this.workspace,input,this.secrets.get(e.grant),s)
-    })
+    },true)
   }
   async command(action,id,o={},studio,core){
+    if(['route','switch','pause'].includes(action))return changeRoute(this,studio,action,id,o)
+    if(['dialog','turn'].includes(action))return dialog(this,studio,core,action,id,o)
     const rows=this.rows(),row=rows.find(r=>r.id===id)
-    if(action==='list')return {engines:rows.map(e=>({...view(e),enabled:e.enabled,ready:e.enabled&&
+    if(action==='list')return {stages:['planner','executor','assessor'],engines:rows.map(e=>({...view(e),network:e.kind!=='docker',tools:false,
+      isolation:e.kind==='docker'?'container':'temporary-directory',enabled:e.enabled,ready:e.enabled&&
       (e.kind==='docker'||this.secrets.has(e.grant))})),native:studio?.plugins.models?.primary?.model}
     if(action==='scores')return {scores:this.db.prepare('SELECT score FROM execution_scores WHERE profile=? ORDER BY rowid DESC LIMIT 30').all(this.profile).map(r=>JSON.parse(r.score))}
     ensure(typeof id==='string'&&/^[a-z][a-z0-9-]{1,39}$/.test(id)&&(id!=='native'||action==='evaluate'),bad)
@@ -107,6 +134,8 @@ export class Engines{
       return {output:await this.invoke(t.engine,t.input)}
     }
     this.tickets.clear()
+    this.permits.clear()
+    for(const key of this.dialogs.keys())if(key.startsWith(id+':'))this.dialogs.delete(key)
     if(action==='unlock'){
       ensure(row.enabled&&row.kind!=='docker'&&typeof o.apiKey==='string'&&/^[!-~]{12,4096}$/.test(o.apiKey),'请先启用并从标准输入提供专用 API Key。')
       checkedFile(row,this.workspace)

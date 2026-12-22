@@ -6,7 +6,7 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
   const status={thinking:'正在规划与验收',approval:'等待动作审批',observe:'核对窗口',dispatch:'正在派发',receipt:'请核对新观察',
     review:'等待主人验收',completed:'已完成',cancelled:'已取消',paused:'已接管',exhausted:'预算用尽',uncertain:'结果不明'}
   const stop=()=>'<button type="button" class="btn destructive" data-do="x-pc-stop">立即接管</button>'
-  let windows=[],resume,preview,poll,revision=0,draft='',service=false,portable=false
+  let windows=[],resume,preview,poll,revision=0,draft='',service=false,portable=false,physical=false
   const row=(text,buttons)=>'<div class="focus-entry"><div>'+text+'</div><div class="row">'+buttons+'</div></div>'
   const title=w=>esc((w.app||'应用')+' · '+(w.title||'无标题'))
   const observation=f=>f.receipt?code(JSON.stringify(f.receipt,null,2)):f.png?'<img class="pc-window" alt="已选择窗口的截图" src="data:image/png;base64,'+esc(f.png)+'"><small>'+
@@ -16,18 +16,20 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
   function page(s){
     service=s.service
     portable=['mac','x11'].includes(s.desktopType)
+    physical=portable&&s.backend==='native'
     const platform=s.desktopType==='mac'?'macOS':s.desktopType==='x11'?'Linux X11':''
-    const state=s.connected?(s.backend==='noca'?'NOCA 兼容模式':'原生控制器已连接'):s.nativeAvailable?'已内置原生控制器':'等待连接'
+    const state=s.connected?(s.backend==='virtual'?'专用桌面 · '+new Date(s.virtualExpires).toLocaleTimeString()+' 到期':s.backend==='noca'?'NOCA 兼容模式':'原生控制器已连接'):s.nativeAvailable?'已内置原生控制器':'等待连接'
     const compat=s.enabled?(s.installed?button('launch-noca','启动 NOCA')+button('remove','移除 NOCA 包'):button('install','下载 NOCA 控制器')):button('plugins','安装兼容插件')
     const connect=s.connected?(s.current?stop():button('windows','选择窗口','',true)+(service||portable?'':button('open','打开应用')))+button('disconnect','断开连接'):
       service?'<p>在登录用户的桌面运行 <code>opencot-agent computer bridge --confirm</code>，保持该终端打开。</p>':
       !s.supported?'<small>原生控制器支持 Windows x64、Linux X11 和 Apple Silicon Mac。其他平台可通过本机命令行连接兼容控制器。</small>':
-      portable?(s.nativeAvailable?button('launch','启动原生控制器','',true):'<p>当前用户会话无法启动原生控制器。请核对完整安装包与桌面环境。</p>'):
+      portable?(s.virtualAvailable?button('virtual','启动专用虚拟桌面'):'')+(s.nativeAvailable?button('launch','启动原生控制器','',true):'<p>当前用户会话无法启动原生控制器。请核对完整安装包与桌面环境。</p>'):
       (s.nativeAvailable?button('launch','启动原生控制器','',true):'<p>请安装完整 Windows 版本以使用内置控制器。</p>')+
       '<details><summary>可选 · NOCA 兼容模式</summary><p>仅手动选择时使用旧控制器。</p>'+compat+'</details>'
     return '<section id="pc-home" class="panel focus-list"><div class="panel-top"><h2>电脑操作</h2><small>'+(portable?platform+' · ':'')+state+'</small></div>'+
       '<p>选择一个已登录的应用窗口。先在本机预览，确认后才会把内容发给选定的模型。</p>'+
-      (portable?'<small>'+esc(s.desktopHint)+'请手动打开并排放置目标窗口与控制台。仅支持截图预览，审批后切回目标窗口。</small>':'')+
+      (s.backend==='virtual'?'<small>只开放独立的 OpenCoT Pad。断开后工作区会清空。</small>':
+        portable?'<small>'+esc(s.desktopHint)+'聚焦且支持辅助功能的窗口可使用控件预览。审批后请切回目标窗口。</small>':'')+
       '<div class="row">'+connect+button('refresh','刷新状态')+'</div></section>'+
       '<section class="panel focus-list"><div class="panel-top"><h2>电脑任务</h2><small>仅本机主人</small></div>'+
       (s.runs.map(r=>row('<small>'+esc(status[r.state])+' · '+esc(new Date(r.updated).toLocaleString('zh-CN'))+'</small><strong>'+
@@ -36,6 +38,7 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
   }
   async function choose(id){
     resume=id?await call('show',id):null
+    if(physical)await focusDelay()
     const result=await call('windows')
     windows=result.windows
     open(resume?'重新授权窗口':'选择应用窗口',(portable?'<p>请只选择无敏感内容的窗口。若无法预览，请完整显示目标区域并移开遮挡。</p>':'<p>已识别 '+result.displays.length+' 台显示器。优先使用控件模式，可减少截图中的隐私信息。</p>')+
@@ -45,7 +48,12 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
         (w.lanes.includes('visual')?button('visual','截图预览',String(i)):'')+
         (!service&&!portable&&w.pid?button('focus','切换窗口',String(i)):''))).join('')||'<p>没有可操作窗口，请检查交互会话。</p>')+'</div>')
   }
+  async function focusDelay(){
+    notify('请在 3 秒内切回目标应用，保持窗口完整可见。')
+    await new Promise(resolve=>setTimeout(resolve,3200))
+  }
   async function pick(lane,i){
+    if(physical&&lane==='semantic')await focusDelay()
     if(resume&&resume.lane!==lane)throw Error('请使用原来的观察模式。')
     const f=await call('preview',null,{root:windows[i].id,lane})
     const choices=resume?f.models.filter(m=>m.providerId===resume.model.providerId&&m.model===resume.model.model):f.models
@@ -59,8 +67,8 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
         lane==='visual'?'<small>按模型名称推荐视觉候选。请确认模型支持图片，无法识图时可改用控件模式。</small>':'')+
       (resume?'<p>沿用原模型与预算，剩余 '+(resume.limit-resume.calls)+' 次。已完成的动作不会自动重放。</p>':
         '<label>最多调用次数<input type="number" name="limit" min="2" max="24" value="8" required></label>')+
-      (!service&&(!resume||resume.files)?'<label class="pc-check"><input type="checkbox" name="files">允许申请读取和新建工作区文本</label>':'')+
-      (!service&&(!resume||resume.hasTools)?'<label class="pc-check"><input type="checkbox" name="tools">允许申请浏览器阅读、搜索和预设命令</label>':'')+
+      (!service&&f.target.app!=='opencot-pad'&&(!resume||resume.files)?'<label class="pc-check"><input type="checkbox" name="files">允许申请读取和新建工作区文本</label>':'')+
+      (!service&&f.target.app!=='opencot-pad'&&(!resume||resume.hasTools)?'<label class="pc-check"><input type="checkbox" name="tools">允许申请浏览器阅读、搜索和预设命令</label>':'')+
       '<label class="pc-check"><input type="checkbox" name="auto">同窗口标题未变时自动分享下一次观察</label>'+
       (resume?.state==='uncertain'?'<label class="pc-check"><input type="checkbox" required name="checked">已人工核对上次操作是否生效</label>':'')+
       '<p class="warning">选中窗口的内容将发送给模型，可能产生费用。请避开隐私信息。每个动作单独审批，可随时接管。</p>'
@@ -112,6 +120,7 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
   async function change(action,id,options){
     revision++
     clearTimeout(poll)
+    if(action==='approve'&&physical)notify('请在 3 秒内切回目标应用。')
     const result=await call(action,id,{...options,confirm:true})
     if(action==='start')draft=''
     close()
@@ -129,6 +138,7 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
     if(a==='replan')return open('要求重新规划',form('pc-replan',id,'<label>补充说明<textarea name="feedback" required maxlength="600"></textarea></label>','重新规划'))
     if(a==='open')return open('打开应用',form('pc-app','','<label>本机应用<select name="app"><option value="notepad">记事本</option><option value="calculator">计算器</option><option value="paint">画图</option><option value="excel">Excel</option></select></label>','确认打开'))
     const tips={install:'从 NVIDIA 官方下载 Windows x64 控制器包（约 79 MB），校验后保存在本机。第三方组件遵循各自许可。',
+      virtual:'在独立 Linux 显示和临时目录中启动 OpenCoT Pad，最长 15 分钟。断开或到期后内容清空。',
       launch:'启动随安装包提供的原生控制器。仅本次登录会话可用，请只选择可授权的普通窗口。','launch-noca':'启动已独立安装的 NVIDIA 控制器。它有当前桌面的观察和操作权限。',remove:'删除已校验的 NVIDIA 控制器压缩包，保留任务记录。',
       disconnect:'接管当前任务，停止本实例启动的控制器并清理临时凭据。',cancel:'取消后无法继续。'}
     if(tips[a])return confirmAction('电脑操作',tips[a],()=>change(a,id),a==='cancel'||a==='remove')

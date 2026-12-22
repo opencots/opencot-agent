@@ -23,7 +23,9 @@ const allowed = {
 }
 const operations = new Set([
   ...['show','plan','create','approve','pause','resume','cancel','revise'].map(x=>'dispatch.flow-'+x),
-  'dispatch.project',...['list','scores','enable','disable','remove','review','run','evaluate'].map(x=>'runtime.'+x),
+  ...['list','show','enable','disable','test','adopt','rollback','forget','preview','start'].map(x=>'dispatch.tool-skill-'+x),
+  'dispatch.project',...['list','scores','enable','disable','remove','review','run','evaluate','pause','route','switch','dialog','turn'].map(x=>'runtime.'+x),
+  ...['health','review','install','start','stop','rollback','remove','demo'].map(x=>'plugin.external-client-'+x),
   'mcp.list','mcp.enable','mcp.disable','mcp.review','mcp.call','mcp.remove','plugin.external-queue','plugin.external-retry',
   'conversation.progress','conversation.cancel',
   ...['learning','workflow','offer','ignoreFlow','trial','adoptTrial','routine','stopRoutine','feedback'].map(x=>'studio.'+x),
@@ -31,7 +33,7 @@ const operations = new Set([
   ...['list','show','result','post','share','cancel','revoke','retry','resume'].map(a=>'dispatch.'+a),
   ...['list','show','edit','history','version','rollback','logs','search','sync','policy'].map(a=>'library.'+a),
   ...['learn','save','history','enable','disable','import','export','rollback','run','retry','schedule','unschedule','grant','revoke','join','leave','write','models','material','result'].map(a=>'fleet.'+a),
-  ...['list','windows','preview','start','resume','show','view','approve','accept','share','replan','stop','cancel','install','launch','launch-noca','remove','disconnect','open','focus'].map(x=>'computer.'+x),
+  ...['list','windows','preview','start','resume','show','view','approve','accept','share','replan','stop','cancel','install','launch','virtual','launch-noca','remove','disconnect','open','focus'].map(x=>'computer.'+x),
   ...['list','goal','tracks','follow','hold','unhold','end','diagnose','improve','compare','adopt','mute','inbox','attention','snooze','dismiss','approve','share','lesson','files','preview','submit','write','draft','models','enqueue','show','resume','cancel','save','run','team','reflect','auto','pause','install','enable','disable','rollback','remove'].map(x=>'studio.'+x),
   ...['status','approve','deny','forward','cancel','run'].map(x=>'work.'+x),
   ...['pair','poll','bind','refresh','attachment','inject','search','list','install','update','configure','enable','disable','uninstall','probe','tool','rollback','queue','retry'].map(x=>'plugin.'+x),

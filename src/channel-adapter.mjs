@@ -83,7 +83,8 @@ class Port {
     socket.on('data',read)
   }
   async handle(body){
-    if(body?.op==='ping'&&keys(body,'op'))return {protocol}
+    if(body?.op==='ping'&&keys(body,'op')){this.lastPing=Date.now();return {protocol}}
+    ensure(this.managedReady!==false)
     if(body?.op==='inbound')return this.inbound(body)
     const p=this.pending
     if(body?.op==='pull'&&keys(body,'op')){
@@ -216,6 +217,7 @@ export class PairedAdapters{
       const config=this.host.vault.open(pair.sealed,pair.binding)
       const binding={id:pair.binding,channel:name(id),owner:config.owner,conversation:config.conversation}
       worker=new Port(this.host,config,binding)
+      worker.managedReady=!this.market.clients.exists(id)
       await worker.open()
       ensure(!this.host.closed&&this.find(id)?.binding===pair.binding&&this.market.row(id)?.generation===row.generation)
       if(!resume){

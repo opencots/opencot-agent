@@ -8,6 +8,7 @@ import {assignments,teamPrompt,invalidTeam,advanceTools,collaborate,context,sele
 import {toolPrompt,selectTool,badTool} from './goal-tools.mjs'
 import {memoryChanged} from './studio-focus.mjs'
 import {followPrompt,stopPrompt} from './goal-follow.mjs'
+import {canRoute,recipients} from './runtime-routing.mjs'
 import {modelMaterials} from './goal-files.mjs'
 
 const fits=(s,max)=>typeof s==='string'&&!!s.trim()&&s.length<=max&&!s.includes('\0')
@@ -29,11 +30,12 @@ export async function goalModels(models,session){
 
 // Resolve aliases once at submission. Only the host can obtain credentials and
 // endpoints. A changed alias cannot redirect a queued or interrupted request.
-export async function goalRequest(models,options,session){
+export async function goalRequest(models,options,session,externalOnly=false){
   const {input,limit=7}=options
   const checks=ownerChecks(options)
   ensure(fits(input,6000),'请提供 1 至 6000 字的目标和材料。')
   ensure(Number.isInteger(limit)&&limit>=3&&limit<=10,'首次调用上限为 3 至 10 次。')
+  if(externalOnly)return {...checks,input:input.trim(),limit,models:{main:null,expert:null,fallback:null},calls:[],maxSteps:Math.min(3,limit-2)}
   const {selected,choices}=await goalModels(models,session)
   if(options.roles!==undefined){
     ensure(!options.fallback,'按角色固定模型时不可另设失败回退。')
@@ -128,25 +130,32 @@ async function attempt(studio,core,row,job,i,part,save,check){
   const {request:r}=row
   const signal=job.controller.signal
   const assess=i!==0&&(i===r.plan.steps.length+1||i===r.plan.steps.length+3)
-  const stage=i===0?'planner':assess?'assessor':'executor'
-  if(r.runtime&&stage==='executor'&&!part.phase){
+  const stage=i===0||r.engineRoutes&&part.phase==='coordinate'?'planner':assess?'assessor':'executor'
+  const parse=value=>part.parse?part.parse(value):i===0?parsePlan(value,r):assess?
+    parseReview(value,r.plan.checks,r.follow,row.outputs[i-1],!!r.routing):value
+  const ref=r.engineRoutes?r.engineRoutes[stage]:stage==='executor'&&!part.phase?r.runtime:null
+  if(ref){
+    signal.throwIfAborted()
     check()
-    ensure(r.calls.length<r.limit,exhausted)
+    ensure(r.calls.length<r.limit-(part.reserve||0),exhausted)
     const engines=studio.plugins.engines
     ensure(engines,'请在本机普通实例核对运行时。')
-    engines.verify(r.runtime)
-    const entry={step:i,stage,name:r.runtime.id,model:r.runtime.model,fallback:false,status:'started',engine:r.runtime.kind}
+    engines.verify(ref)
+    const entry={step:i,stage,phase:part.phase,role:part.role,name:ref.id,model:ref.model,fallback:false,
+      status:'started',engine:ref.kind,sha256:ref.sha256,grant:ref.grant}
     r.calls.push(entry)
     save()
     try{
       const start=Date.now()
       let answer
-      try{answer=await engines.invoke(r.runtime,part.prompt,signal)}
+      try{answer=await engines.invoke(ref,part.prompt,signal)}
       finally{entry.elapsedMs=Math.max(0,Date.now()-start)}
       check()
       ensure(fits(answer,10000),invalid)
+      signal.throwIfAborted()
+      const result=parse(answer)
       entry.status='completed'
-      return answer
+      return result
     }catch(error){
       entry.status=signal.aborted?'cancelled':'failed'
       save()
@@ -161,8 +170,7 @@ async function attempt(studio,core,row,job,i,part,save,check){
       const value=await studio.ask(core,part.name,part.prompt,signal,selection,false,usage=>recordUsage(entry,usage))
       signal.throwIfAborted()
       ensure(fits(value,10000),invalid)
-      return part.parse?part.parse(value):i===0?parsePlan(value,r):assess?
-        parseReview(value,r.plan.checks,r.follow,row.outputs[i-1],!!r.routing):value
+      return parse(value)
     }})
 }
 
@@ -225,11 +233,11 @@ export function goalDetail(row,pending,activeRoles){
   })
   const calls=r.calls.map(c=>({...c,status:c.status==='started'&&state!=='running'?'unknown':c.status}))
   const finished=state==='completed'||state==='needs_review'
-  return {id,kind,state,title,created,updated,reason,parts,input:r.input,runtime:r.runtime,canLearn:state==='completed'&&accepted(r,outputs.at(-2)),required:r.required,sum:r.sum,revision:r.revision,
+  return {id,kind,state,title,created,updated,reason,parts,input:r.input,runtime:r.runtime,engineRoutes:r.engineRoutes,offline:r.offline,switches:r.switches,canRoute:canRoute(row),canLearn:state==='completed'&&accepted(r,outputs.at(-2)),required:r.required,sum:r.sum,revision:r.revision,
     usage:goalUsage(r),acceptance:r.acceptance,firstAssessment:r.firstAssessment,planned:r.plan?.checks,done:outputs.filter(v=>v!=null).length,total:parts.length,
     follow:r.follow?{root:r.follow.root,from:r.follow.from,round:r.follow.round,rounds:r.follow.rounds,proof:r.proof}:undefined,
     execution:executionView(r,parts.map(({name,state},i)=>({id:i+1,title:name,state})),r.assessed),
-    followModels:[...new Set((r.routing?Object.values(r.routing):[r.models.main,r.models.expert]).map(m=>m.name+' · '+m.model))],
+    followModels:r.engineRoutes?recipients(r):[...new Set((r.routing?Object.values(r.routing):[r.models.main,r.models.expert]).map(m=>m.name+' · '+m.model))],
     continuous:r.continuous,teamwork:r.teamwork,toolHistory:r.toolHistory,
     roles:r.plan?.roles?.map((role,i)=>({...role,result:r.contributions?.[i],
       state:r.contributions?.[i]!=null?'completed':activeRoles?.has(i)?'running':'pending'})),

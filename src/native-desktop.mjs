@@ -9,6 +9,13 @@ import {ensure} from './work-files.mjs'
 const {platform,arch}=process
 const file=fileURLToPath(new URL(platform==='linux'?'../portable/desktop-x11.py':
   platform==='darwin'?'../runtime/opencot-desktop-mac':'../runtime/opencot-desktop.exe',import.meta.url))
+const lease=fileURLToPath(new URL('../portable/desktop-lease.py',import.meta.url))
+const atspi=fileURLToPath(new URL('../portable/desktop-atspi.py',import.meta.url))
+export function virtualAvailable(){
+  return desktopType==='x11'&&!!process.getuid?.()&&[file,lease,atspi,python,'/usr/bin/Xvfb','/usr/bin/dbus-daemon',
+    '/usr/lib/python3/dist-packages/gi','/usr/share/dbus-1/services/org.a11y.Bus.service']
+    .every(path=>!!lstatSync(path,{throwIfNoEntry:false}))
+}
 const python='/usr/bin/python3'
 export const desktopType=platform==='win32'&&arch==='x64'?'windows':platform==='darwin'&&arch==='arm64'?'mac':
   platform==='linux'&&['x64','arm64'].includes(arch)?'x11':null
@@ -32,15 +39,19 @@ export function nativeAvailable(){
 // The binary path and arguments are fixed. One stdin/stdout pair belongs to
 // this process only. A partial write or timeout is terminal, never a retry.
 export class NativeDesktop{
-  constructor(onClose){
-    ensure(nativeAvailable(),desktopHint)
+  constructor(onClose,virtual=false){
+    ensure(virtual?virtualAvailable():nativeAvailable(),virtual?'专用桌面需要非 root Linux 节点和 Xvfb、GTK、AT-SPI。':desktopHint)
+    this.virtual=virtual
+    if(virtual)this.expires=Date.now()+900000
     const env={}
-    const allowed=platform==='win32'?['SystemRoot','WINDIR','TEMP','TMP','ProgramFiles','SystemDrive']:
+    const allowed=virtual?[]:platform==='win32'?['SystemRoot','WINDIR','TEMP','TMP','ProgramFiles','SystemDrive']:
       platform==='linux'?['DISPLAY','XAUTHORITY']:[]
     for(const key of allowed)
       if(process.env[key])env[key]=process.env[key]
-    if(platform==='linux'&&!env.XAUTHORITY&&process.env.HOME)env.XAUTHORITY=process.env.HOME+'/.Xauthority'
-    this.child=spawn(platform==='linux'?python:file,platform==='linux'?['-I','-S','-B',file]:[],
+    if(!virtual&&platform==='linux'&&process.env.DBUS_SESSION_BUS_ADDRESS==='unix:path=/run/user/'+process.getuid()+'/bus')
+      env.DBUS_SESSION_BUS_ADDRESS=process.env.DBUS_SESSION_BUS_ADDRESS
+    if(!virtual&&platform==='linux'&&!env.XAUTHORITY&&process.env.HOME)env.XAUTHORITY=process.env.HOME+'/.Xauthority'
+    this.child=spawn(platform==='linux'?python:file,platform==='linux'?['-I','-S','-B',virtual?lease:file]:[],
       {cwd:dirname(file),env,windowsHide:true,stdio:['pipe','pipe','ignore']})
     this.onClose=onClose
     this.seq=0

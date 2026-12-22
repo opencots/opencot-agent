@@ -5,13 +5,13 @@ const example={title:'核对两份明细',steps:[
   {id:'total',op:'sum',after:['a','b'],key:'编号',column:'金额'},
   {id:'report',op:'write',after:['total'],path:'summary.json'}
 ]}
-const kinds={file:'检查文件',sum:'去重与汇总',write:'新建报告',browser:'浏览器',release:'核对发布',command:'预设命令',notify:'通知主人',checkpoint:'关联任务'}
+const kinds={runtime:'引擎文本核对',file:'检查文件',sum:'去重与汇总',write:'新建报告',browser:'浏览器',release:'核对发布',command:'预设命令',notify:'通知主人',checkpoint:'关联任务'}
 const pretty=x=>JSON.stringify(x,null,2)
 export function flowPanel({call,b,row,pre,form,esc,open,label,finish,confirmAction,dateTime}){
   let current
   const invoke=(op,id,data={})=>call('flow-'+op,id,{confirm:op!=='show',...data})
   const edit=(kind,spec)=>open(kind==='revise'?'修订未完成步骤':'核对工作流',form('flow-'+kind,
-    '<p>先核对文件、网站、命令和依赖关系。提交后即可读取所列工作区文件。联网、写入和通知需另行逐项批准。请勿填写密码和密钥。</p>'+
+    '<p>先核对文件、网站、命令和依赖关系。提交后即可读取所列工作区文件。引擎调用、联网、写入和通知需另行逐项批准。请勿填写密码和密钥。</p>'+
     '<label>流程定义（JSON）<textarea name="spec" rows="13" required maxlength="24000" spellcheck="false">'+esc(pretty(spec))+'</textarea></label>',
     kind==='revise'?'保存并继续':'核对并启动'))
   async function click(action,id){

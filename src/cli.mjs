@@ -46,10 +46,15 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  project source|decide|accept|dismiss|withdraw ID --confirm (JSON stdin)',
   '  project note|link|grant|revoke|schedule|resume ID --confirm (JSON stdin) | project pause|wake|archive ID --confirm',
   '  runtime list | runtime register|unlock ID --confirm (JSON stdin) | runtime disable|enable|remove|evaluate ID --confirm',
+  '  runtime pause GOAL --confirm | runtime route GOAL (JSON stdin) | runtime switch GOAL TICKET --confirm',
+  '  runtime dialog ID (JSON stdin) | runtime turn ID TICKET --confirm',
   '  runtime review ID (JSON stdin) | runtime run ID TICKET --confirm | runtime scores',
   '  mcp list | mcp register ID --confirm (trusted local .mjs entry, sha256, tools via JSON stdin)',
   '  mcp enable|disable|remove ID --confirm | mcp review ID TOOL (JSON arguments via stdin)',
   '  mcp call ID TICKET --confirm',
+  '  plugin client-review|client-health ID | plugin client-import ID (JSON stdin)',
+  '  plugin client-install|client-configure|client-start|client-launch ID --confirm (JSON stdin)',
+  '  plugin client-stop|client-remove|client-rollback|client-demo ID --confirm (JSON stdin)',
   '  plugin external-bind|external-unbind ID --confirm | plugin external-queue ID | plugin external-retry ID SEQ --confirm',
   '  plugin catalog | plugin review [github:owner/repository@ref] | plugin external-list | plugin external-updates',
   '  plugin external-batch-review | plugin external-batch-apply TICKET --confirm',
@@ -68,7 +73,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  fleet grant|join --confirm (JSON stdin) | fleet revoke|leave|unschedule|pause|cancel [ID] --confirm',
   '  computer bridge --confirm  Link a logged-in Windows user session to the local Agent',
   '  computer list|windows|show|view|stop [RUN_ID]',
-  '  computer launch|disconnect --confirm   Built-in Windows desktop controller',
+  '  computer launch|virtual|disconnect --confirm   Native controller or private Linux desktop',
   '  computer install|launch-noca|bridge-noca|remove --confirm   Optional NOCA compatibility',
   '  computer preview|connect|open|focus|start|resume|approve|accept|share|cancel|replan [RUN_ID] --confirm (JSON stdin)',
   '  studio tracks | studio follow RUN_ID --confirm (JSON stdin)',
@@ -92,6 +97,9 @@ const help = 'opencot-agent ' + version + '\n' + [
   '       [--channel ID] [--quiet 22:00-07:00] [--limit 20] [--watch FILE | --message TEXT]',
   '  task list | task show|history|run|pause|resume|cancel ID',
   '  dispatch list | dispatch show|result ID | dispatch cancel|retry|resume|revoke ID --confirm',
+  '  tool-skill list | tool-skill show ID | tool-skill enable|disable --confirm',
+  '  tool-skill test ID REV observed|strict --confirm | tool-skill adopt|rollback|forget ID REV --confirm',
+  '  tool-skill preview ID REV --confirm (JSON stdin) | tool-skill start ID REV TICKET --confirm',
   '  flow list | flow show ID | flow plan|create --confirm (JSON stdin)',
   '  flow approve|authorize|revise ID REVISION --confirm (JSON stdin) | flow pause|resume|cancel ID REVISION --confirm',
   '  dispatch post|share --confirm (JSON stdin)',
@@ -120,7 +128,7 @@ const allowed = {
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
-  project:['confirm'],runtime:['confirm'],mcp:['confirm'], flow:['confirm'], dispatch:['confirm'], library:['confirm'], fleet:['confirm'], plugin: ['confirm'], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
+  project:['confirm'],runtime:['confirm'],mcp:['confirm'], 'tool-skill':['confirm'], flow:['confirm'], dispatch:['confirm'], library:['confirm'], fleet:['confirm'], plugin: ['confirm'], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
@@ -143,7 +151,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['project','runtime','mcp','flow','dispatch','library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['project','runtime','mcp','tool-skill','flow','dispatch','library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -209,15 +217,29 @@ async function main() {
     const [op='list',id,ticket,...extra]=args
     const project=cmd==='project'
     const ops=project?['list','show','create','note','link','grant','revoke','schedule','resume','source','decide','accept','dismiss','withdraw','pause','wake','archive']:
-      ['list','register','enable','disable','remove','unlock','review','run','evaluate','scores']
-    const read=['list','show','review','scores'].includes(op)
-    if(extra.length||!ops.includes(op)||Boolean(flags.confirm)===read||Boolean(ticket)!==(op==='run')||
+      ['list','register','enable','disable','remove','unlock','review','run','evaluate','scores','pause','route','switch','dialog','turn']
+    const read=['list','show','review','scores','route','dialog'].includes(op)
+    if(extra.length||!ops.includes(op)||Boolean(flags.confirm)===read||Boolean(ticket)!==['run','switch','turn'].includes(op)||
       Boolean(id)===['list','create','scores'].includes(op))throw Error('请核对命令、编号和确认选项。')
-    const json=['register','unlock','review','create','note','link','grant','revoke','schedule','resume','source','decide','accept','dismiss','withdraw'].includes(op)
+    const json=['register','unlock','review','route','dialog','create','note','link','grant','revoke','schedule','resume','source','decide','accept','dismiss','withdraw'].includes(op)
     if(json&&process.stdin.isTTY)throw Error('请通过标准输入传入 JSON。')
     const data=json?JSON.parse(await input(32000)):{}
     const options={...data,op,ticket,confirm:!!flags.confirm}
     const result=await request(home,project?'dispatch':'runtime',{action:project?'project':op,id,options})
+    return console.log(JSON.stringify(result,null,flags.json?0:2))
+  }
+  if(cmd==='tool-skill'){
+    const [op='list',id,revision,extra]=args
+    const count={list:1,show:2,enable:1,disable:1,test:4,adopt:3,rollback:3,forget:3,preview:3,start:4}
+    if(!Object.hasOwn(count,op)||Math.max(1,args.length)!==count[op]||Boolean(flags.confirm)===['list','show'].includes(op)||
+        op==='preview'&&process.stdin.isTTY)throw Error('请检查工具技能操作、编号、版本和确认选项。')
+    const options={revision,confirm:!!flags.confirm}
+    if(op==='test')options.mode=extra
+    if(op==='start')options.ticket=extra
+    if(op==='preview'){
+      try{options.spec=JSON.parse(await input(32000))}catch{throw Error('请提供完整工作流 JSON。')}
+    }
+    const result=await request(home,'dispatch',{action:'tool-skill-'+op,id,options})
     return console.log(JSON.stringify(result,null,flags.json?0:2))
   }
   if(cmd==='flow'){
@@ -290,6 +312,17 @@ async function main() {
     const options=read||['ignoreFlow','stopRoutine'].includes(action)?{}:JSON.parse(await input(64000))
     options.confirm=!!flags.confirm
     return console.log(JSON.stringify(await request(home,cmd,{action,id,options}),null,flags.json?0:2))
+  }
+  if(cmd==='plugin'&&args[0]?.startsWith('client-')){
+    const [action,id,...extra]=args
+    const read=['client-review','client-health','client-import'].includes(action)
+    const json=!read||action==='client-import'
+    if(!id||extra.length||Boolean(flags.confirm)===read||json&&process.stdin.isTTY)throw Error('请核对客户端命令、--confirm 和标准输入。')
+    let options={}
+    if(json)try{options=JSON.parse(await input(16384))}catch{throw Error('请检查标准输入 JSON。')}
+    if(!options||typeof options!=='object'||Array.isArray(options))throw Error('客户端输入格式错误。')
+    options.confirm=!!flags.confirm
+    return console.log(JSON.stringify(await request(home,cmd,{action:'external-'+action,id,options}),null,flags.json?0:2))
   }
   if(cmd==='plugin'&&['external-bind','external-unbind','external-retry','external-queue'].includes(args[0])){
     const [action,id,seq,...extra]=args

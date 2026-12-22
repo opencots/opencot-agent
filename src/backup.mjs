@@ -190,6 +190,8 @@ async function quarantine(home, draft, m) {
     if(exists('goal_routes')) db.exec("UPDATE goal_routes SET enabled=0")
     if(exists('project_grants'))db.exec("DELETE FROM project_grants;DELETE FROM project_claims;UPDATE owner_projects SET session=NULL,wake=NULL,phase='sleep' WHERE phase!='archived'")
     if(exists('project_sources'))db.exec("DELETE FROM project_sources;DELETE FROM project_audience;DELETE FROM project_context;DELETE FROM project_decisions WHERE state IN ('pending','conflict')")
+    if(exists('tool_learning'))db.exec("DELETE FROM tool_learning;DELETE FROM tool_skills WHERE json_extract(body,'$.active')=0;"+
+      "UPDATE tool_skills SET body=json_remove(body,'$.trial')")
     if(exists('skill_processes'))db.exec('DELETE FROM skill_processes')
     if(exists('execution_engines'))db.exec('DELETE FROM execution_engines')
     if(exists('local_mcp'))db.exec('DELETE FROM local_mcp')

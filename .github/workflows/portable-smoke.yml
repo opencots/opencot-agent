@@ -59,8 +59,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends xvfb xauth libx11-6 libxtst6 libxss1 libxres1 libxcomposite1 libxext6
-          xvfb-run -a env OPENCOT_X11_FIXTURE=1 XDG_SESSION_TYPE=x11 node --test test/portable-desktop.test.mjs
+          sudo apt-get install -y --no-install-recommends xvfb xauth libx11-6 libxtst6 libxss1 libxres1 libxcomposite1 libxext6 dbus-daemon at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-3.0 python3-gi fonts-dejavu-core
+          xvfb-run -a env OPENCOT_X11_FIXTURE=1 XDG_SESSION_TYPE=x11 node --test test/portable-desktop.test.mjs test/virtual-desktop.test.mjs
       - name: Verify macOS controller protocol
         if: runner.os == 'macOS'
         run: node --test test/portable-desktop.test.mjs
@@ -71,11 +71,11 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/app" --offline --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/opencot-agent-*.tgz
           export TEST_AGENT_CLI="$RUNNER_TEMP/app/node_modules/opencot-agent/src/cli.mjs"
           node "$TEST_AGENT_CLI" --version
-          tmp=$(mktemp -d /tmp/oc28.XXXXXXXX)
+          tmp=$(mktemp -d /tmp/oc30.XXXXXXXX)
           export TMPDIR="$(cd "$tmp" && pwd -P)"
-          node --test --test-concurrency=2 test/standalone.test.mjs test/dispatch.test.mjs test/library.test.mjs test/live-chat.test.mjs test/plugin-market.test.mjs test/skill-learning.test.mjs test/roles.test.mjs test/mcp.test.mjs test/desktop-relay.test.mjs test/channel-adapter.test.mjs test/projects.test.mjs test/workflows.test.mjs test/goal-acceptance.test.mjs test/engines.test.mjs test/engine-clients.test.mjs test/skill-processes.test.mjs
+          node --test --test-concurrency=2 test/standalone.test.mjs test/dispatch.test.mjs test/library.test.mjs test/live-chat.test.mjs test/plugin-market.test.mjs test/skill-learning.test.mjs test/roles.test.mjs test/mcp.test.mjs test/desktop-relay.test.mjs test/channel-adapter.test.mjs test/projects.test.mjs test/workflows.test.mjs test/goal-acceptance.test.mjs test/engines.test.mjs test/engine-clients.test.mjs test/skill-processes.test.mjs test/runtime-routing.test.mjs test/skill-tools.test.mjs test/plugin-clients.test.mjs
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a env OPENCOT_X11_FIXTURE=1 XDG_SESSION_TYPE=x11 node --test test/portable-desktop.test.mjs
+            xvfb-run -a env OPENCOT_X11_FIXTURE=1 XDG_SESSION_TYPE=x11 node --test test/portable-desktop.test.mjs test/virtual-desktop.test.mjs
           else
             node --test test/portable-desktop.test.mjs
           fi

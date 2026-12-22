@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {draftGoal,goalRequest,executeGoal,goalDetail,extendBudget,isGoalError,goalProblem} from './goals.mjs'
+import {bindEngines,verifyEngines} from './runtime-routing.mjs'
 import {accepted} from './goal-acceptance.mjs'
 import {diagnosis} from './studio-control.mjs'
 import {checkRoles} from './execution.mjs'
@@ -90,10 +91,7 @@ export class StudioRuns{
     if(kind==='team')return
     if(kind==='goal'){
       checkMemory(this.studio,request.memories)
-      if(request.runtime){
-        ensure(this.studio.plugins.engines,'外部引擎需要本机普通实例。')
-        this.studio.plugins.engines.verify(request.runtime)
-      }
+      verifyEngines(this.studio.plugins.engines,request)
       if(request.reference){
         const row=this.studio.row(request.reference.id)
         ensure(row?.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.reference),changed)
@@ -122,8 +120,14 @@ export class StudioRuns{
     ensure(n<16,'已有 16 个任务排队，请稍后提交。')
   }
   async goal(options,session,preview=false){
-    ensure(preview||(!options.runtime&&options.roles===undefined&&!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools&&!options.continuous&&!options.teamwork&&!options.channels),'请先预览材料、记忆和工具选项。')
-    const request=await goalRequest(this.studio.plugins.models,options,session)
+    ensure(preview||(!options.engines&&!options.offline&&!options.runtime&&options.roles===undefined&&!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools&&!options.continuous&&!options.teamwork&&!options.channels),'请先预览材料、记忆和工具选项。')
+    ensure(options.offline===undefined||typeof options.offline==='boolean'&&(!options.offline||options.engines),'请核对隔离设置。')
+    const engineRoutes=options.engines?bindEngines(this.studio.plugins.engines,options,options.offline):null
+    const request=await goalRequest(this.studio.plugins.models,options,session,engineRoutes&&Object.values(engineRoutes).every(Boolean))
+    if(engineRoutes){
+      Object.assign(request,{engineRoutes,offline:!!options.offline,runtime:Object.values(engineRoutes).find(Boolean)})
+      verifyEngines(this.studio.plugins.engines,request,true)
+    }
     if(options.revisionOf!==undefined){
       const prev=this.read(options.revisionOf)
       ensure(prev.kind==='goal'&&['completed','needs_review'].includes(prev.state),'只可修订已结束的目标。')
@@ -161,6 +165,7 @@ export class StudioRuns{
   queueGoal(request){
     this.capacity()
     this.check('goal',request)
+    if(request.engineRoutes)verifyEngines(this.studio.plugins.engines,request,true)
     const add=()=>this.insert('goal',request.input.replace(/\s+/g,' ').slice(0,70),request,1)
     const routes=request.routes
     delete request.routes
@@ -331,6 +336,7 @@ export class StudioRuns{
       }else finish('completed')
     }catch(e){
       if(job.cancelled)finish('cancelled')
+      else if(job.paused)finish('interrupted','主人已暂停，已提交的调用可能计费。')
       else if(job.stalled)finish('interrupted',paused)
       else if(!signal.aborted&&!this.closed&&kind==='goal'&&goalProblem(e.message)==='model'&&
           !request.routing&&cleanCheckpoint(request,outputs)&&(request.retryCount||0)<retryBackoff.length){

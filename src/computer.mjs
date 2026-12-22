@@ -317,7 +317,8 @@ export class Computer{
     }
     if(prepared.action){
       // Owner can return focus from the approval window before native preflight.
-      if(frame.lane==='visual')await wait(3200,undefined,{signal})
+      if(this.runtime.connection?.backend!=='virtual'&&(frame.lane==='visual'||
+        this.runtime.connection?.backend==='native'&&process.platform!=='win32'))await wait(3200,undefined,{signal})
       let live=await this.capture(r.target,r.lane,signal)
       this.check(r,signal)
       const matches=frame.sha256===live.sha256&&frame.target.title===live.target.title
@@ -379,8 +380,9 @@ export class Computer{
   }
   async command(core,action,id,o={}){
     if(action==='list')return this.list()
+    if(this.runtime.connection?.backend==='virtual')ensure(!o.tools&&!o.files&&action!=='open'&&action!=='focus','专用桌面只允许操作内置工作区。')
     if(this.service){
-      ensure(!['launch','launch-noca','install','remove','open','focus'].includes(action),'请在登录用户会话中启动桌面桥接，应用请手动打开。')
+      ensure(!['virtual','launch','launch-noca','install','remove','open','focus'].includes(action),'请在登录用户会话中启动桌面桥接，应用请手动打开。')
       ensure(!o.tools&&!o.files,'系统服务连接仅允许指定窗口的操作。')
     }
     if(action==='linked')return {linked:!!this.runtime.connection&&!!id&&this.bridge===id}
@@ -455,11 +457,11 @@ export class Computer{
         ensure(action==='start'?!id:!!id)
         return this.begin(core,id,o)
       }
-      if(['install','remove','connect','launch','launch-noca','open'].includes(action)){
+      if(['install','remove','connect','virtual','launch','launch-noca','open'].includes(action)){
         ensure(o.confirm===true,'请确认本次操作。')
         this.preview=this.windows=null
         if(action==='open')await launchApp(o.app)
-        else if(action==='launch')await this.runtime.launch(()=>this.stop())
+        else if(action==='launch'||action==='virtual')await this.runtime.launch(()=>this.stop(),action==='virtual')
         else if(action==='launch-noca')await this.runtime.start()
         else if(action==='connect'){
           const health=await this.runtime.connect(o)

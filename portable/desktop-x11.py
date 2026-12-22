@@ -87,6 +87,16 @@ class Display:
         with open(f'/proc/{pid}/comm', 'rb') as f:
             server = f.read(64).strip()
         require(server in (b'Xorg', b'X', b'Xvfb'))
+        self.pad = int(os.environ.get('OPENCOT_PAD', 0))
+        if self.pad:
+            require(server == b'Xvfb' and pid == int(os.environ['OPENCOT_XVFB']))
+        self.atspi = None
+        if os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+            try:
+                import runpy
+                self.atspi = runpy.run_path(os.path.join(os.path.dirname(__file__), 'desktop-atspi.py'))
+            except Exception:
+                pass
         self.logind = server != b'Xvfb' and os.path.isdir('/run/systemd/seats')
         # A closing window is a routine refusal, not a fatal Xlib exit.
         self.err = False
@@ -229,6 +239,9 @@ class Display:
         require(not a.override and a.kind == 1 and a.depth in (24, 32) and
                 40 <= a.width <= 4096 and 40 <= a.height <= 4096 and a.width * a.height <= 8500000)
         pid, app, start = self.identity(wid)
+        if self.pad:
+            require(pid == self.pad)
+            app = 'opencot-pad'
         title = self.prop(wid, b'_NET_WM_NAME') or self.prop(wid, b'WM_NAME')
         require(isinstance(title, str) and title.strip() and len(title) <= 512)
         require(not re.search(r'[\x00-\x1f]|password|credential|screen.?saver|lockscreen|xlock|login|terminal|xterm|konsole|'
@@ -401,6 +414,12 @@ class Display:
                     item = self.record(wid)
                     self.check()
                     if 'pid' not in req or item['pid'] == req['pid']:
+                        if self.atspi and item['focused']:
+                            try:
+                                self.atspi['inspect_controls'](item)
+                                item['lanes'].append('semantic')
+                            except Exception:
+                                pass
                         windows.append(item)
                     if len(windows) == 128:
                         break
@@ -409,10 +428,14 @@ class Display:
             return dict(windows=windows, displays=[dict(primary=True, bounds=dict(width=screen.width, height=screen.height))])
         if op == 'observe':
             self.state = None
-            require(req['lane'] == 'visual')
+            require(req['lane'] in ('visual', 'semantic'))
             target, data, sha = self.snapshot(req['root'])
             self.state = secrets.token_hex(24)
-            self.frame = (target, sha, time.monotonic() + 120)
+            semantic = self.atspi['inspect_controls'](target) if req['lane'] == 'semantic' else None
+            self.frame = (target, sha, time.monotonic() + 120, semantic)
+            if semantic:
+                digest = hashlib.sha256(json.dumps(semantic[0], sort_keys=True).encode()).hexdigest()
+                return dict(root=req['root'], state=self.state, lane='semantic', sha256=digest, controls=semantic[0])
             return dict(root=req['root'], state=self.state, lane='visual', sha256=sha,
                         width=target['bounds']['width'], height=target['bounds']['height'],
                         png=base64.b64encode(data).decode('ascii'), capabilities=['click', 'scroll', 'key'])
@@ -426,13 +449,18 @@ class Display:
             if not state or self.state != state or len(self.receipts) >= 1024:
                 return dict(status='refused')
             self.state = None
-            target, sha, expires = self.frame
+            target, sha, expires, semantic = self.frame
             status = 'refused'
             try:
                 require(expires > time.monotonic() and target['focused'])
                 current, _, digest = self.snapshot(target['id'])
                 require(target == current and digest == sha)
-                if self.dispatch(target, action):
+                if semantic:
+                    def verify():
+                        require(self.lookup(target['id'])[1] == target and self.ready())
+                    if self.atspi['perform'](target, semantic, action, verify):
+                        status = 'dispatched'
+                elif self.dispatch(target, action):
                     status = 'dispatched'
             except (ValueError, TypeError, KeyError, OSError):
                 self.err = False

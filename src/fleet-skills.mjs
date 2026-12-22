@@ -107,6 +107,11 @@ export function allowSkill(studio,skill,options){
   }
   if(local&&spec.kind==='window'){
     required(clean(options.title,160),'请填写获准窗口的完整标题。')
+    if(spec.app==='opencot-pad'){
+      required(options.virtual===true&&options.title==='OpenCoT Pad'&&!options.resultFile&&!options.attachments,
+        '请单独授权专用虚拟桌面。窗口标题须为 OpenCoT Pad，不开放文件。')
+      grant.virtual=true
+    }else required(!options.virtual,'专用桌面仅支持 OpenCoT Pad。')
     grant.title=options.title
     grant.auto=options.auto===true
     grant.navigation=options.navigation===true

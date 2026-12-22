@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {publicTools} from './goal-tools.mjs'
+import {recipients} from './runtime-routing.mjs'
 import {randomUUID} from 'node:crypto'
 import {lstatSync,opendirSync} from 'node:fs'
 import {ensure,prepareFile,snapshot,workspacePath} from './work-files.mjs'
@@ -87,12 +88,12 @@ export class FileReviews{
   }
   preview(request,files){
     const now=Date.now(),ticket=randomUUID(),expires=now+300000
-    const materials=(request.runtime||request.routing||request.memories||request.tools||request.routes||request.continuous||request.teamwork)&&(!files||files.length===0)?[]:readMaterials(this.root,files)
+    const materials=(request.engineRoutes||request.runtime||request.routing||request.memories||request.tools||request.routes||request.continuous||request.teamwork)&&(!files||files.length===0)?[]:readMaterials(this.root,files)
     if(this.#entries.size>=16)this.#release(this.#entries.keys().next().value)
     const timer=setTimeout(()=>this.#release(ticket),300000).unref()
     this.#entries.set(ticket,{expires,timer,request:{...request,materials}})
-    const models=[...new Set(Object.values(request.models).filter(Boolean).map(s=>s.name+' · '+s.model))]
-    return {ticket,expires,models,runtime:request.runtime,roles:request.routing&&structuredClone(request.routing),continuous:request.continuous,teamwork:request.teamwork,
+    const models=request.engineRoutes?recipients(request):[...new Set(Object.values(request.models).filter(Boolean).map(s=>s.name+' · '+s.model))]
+    return {ticket,expires,models,engineRoutes:structuredClone(request.engineRoutes),offline:request.offline,runtime:request.runtime,roles:request.routing&&structuredClone(request.routing),continuous:request.continuous,teamwork:request.teamwork,
       routes:request.routes?.map(({channel,name,quiet,zone})=>({channel,name,quiet,zone})),memories:request.memories?.map(m=>m.note),tools:publicTools(request.tools),limit:request.limit,input:request.input,
       ...structuredClone({required:request.required,sum:request.sum,rates:request.rates,revision:request.revision,materials,reference:request.reference?.steps})}
   }

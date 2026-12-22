@@ -10,6 +10,7 @@ const key=v=>pattern(/^[a-z][a-z0-9_-]{0,31}$/,v)
 const list=(xs,valid)=>Array.isArray(xs)&&xs.length<=24&&xs.every(x=>valid(x))&&new Set(xs).size===xs.length
 const hex=x=>pattern(digestPattern,x)
 const fields={
+  runtime:'engine input expected parents',
   file:'path sha256 fields contains',sum:'column key equals expected',write:'path',
   browser:'args login',notify:'channel',command:'command artifact',checkpoint:'task',release:'repo tag commit assets'
 }
@@ -17,6 +18,10 @@ function validate(s,parents){
   const {op}=s
   ensure(Object.hasOwn(fields,op)&&allowed(s,'id op after '+fields[op]),fail)
   switch(op){
+    case 'runtime':
+      ensure(pattern(/^[a-z][a-z0-9-]{1,39}$/,s.engine)&&plain(s.input,4000)&&plain(s.expected,2000)&&
+        (!('parents' in s)||typeof s.parents==='boolean')&&(!s.parents||parents.length>0&&parents.length<=3),fail)
+      break
     case 'file':
       ensure(plain(s.path,240)&&(s.sha256===undefined||hex(s.sha256))&&
         (!('fields' in s)||list(s.fields,plain)&&s.fields.length)&&(!('contains' in s)||plain(s.contains,500)),fail)
@@ -80,4 +85,5 @@ export function compile(spec){
 export const plannerText='只返回一个工作流 JSON 对象 {"title":"标题","steps":[{"id":"a","op":"file","path":"data.csv"},{"id":"b","op":"sum","column":"金额","key":"编号","after":["a"]},{"id":"c","op":"write","path":"report.json","after":["b"]}]}。'+
   '最多 24 步，id 用小写英文，after 指定全部直接依赖。file 用于工作区现有文本，sum 可依赖多个 file 或下载，key 可省略，write 仅新建 JSON 汇总。'+
   '也可使用 {"id":"read","op":"browser","args":{"url":"https://example.org","steps":[{"action":"download","value":"/a.csv"}]}}。同源 HTTPS，支持 open/switch、fill、click、verify，必须含 verify(selector,value) 或 download。'+
+  '独立文本步骤 {"id":"check","op":"runtime","engine":"native","input":"将 abc 转大写","expected":"ABC"} 必须由用户指定引擎和完整预期文本。parents 默认 false，不发送前一步凭据。'+
   'notify 仅在末尾通知已绑定主人，channel 需明确提供。不要猜测网址、凭据或命令。不能表达时返回 {}。不得执行工具。用户需求如下\n'

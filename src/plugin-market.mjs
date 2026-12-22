@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Independent packages are signed data. No package receives credentials,
 // runtime module access, workspace paths, or execution of its own JavaScript.
+import {ClientManager} from './plugin-clients.mjs'
 import {PairedAdapters} from './channel-adapter.mjs'
 import {randomUUID} from 'node:crypto'
 import {version} from './profile.mjs'
@@ -33,18 +34,20 @@ export class PluginMarket{
       'profile TEXT,id TEXT,repository TEXT,author TEXT,current TEXT,previous TEXT,enabled INTEGER,'+
       'generation TEXT,highest TEXT,digest TEXT,PRIMARY KEY(profile,id))')
     this.adapters=new PairedAdapters(this)
+    this.clients=new ClientManager(this)
   }
   row(id){
     ensure(typeof id==='string'&&/^[a-z][a-z0-9-]{1,39}$/.test(id),'请输入正确的插件 ID。')
     return this.db.prepare('SELECT * FROM external_packages WHERE profile=? AND id=?').get(this.profile,id)
   }
+  clientRow(row){return {...row,digest:pack(row).meta.digest}}
   rows(){
     return this.db.prepare('SELECT * FROM external_packages WHERE profile=? AND current IS NOT NULL ORDER BY id').all(this.profile)
   }
   show(row){
     const {meta,ref,source}=pack(row)
     return {...meta,ref,source,enabled:!!row.enabled,rollback:!!row.previous,
-      ...(meta.kind==='adapter'?this.adapters.status(row):{})}
+      ...(meta.kind==='adapter'?{...this.adapters.status(row),client:this.clients.health({...row,digest:meta.digest})}:{})}
   }
   list(){
     return this.rows().map(row=>{
@@ -161,6 +164,7 @@ export class PluginMarket{
       'VALUES(?,?,?,?,?,NULL,0,?,?,?) ON CONFLICT(profile,id) DO UPDATE SET previous=current,current=excluded.current,'+
       'enabled=0,generation=excluded.generation,highest=excluded.highest,digest=excluded.digest')
       .run(this.profile,id,meta.repository,meta.author,JSON.stringify(entry),randomUUID(),meta.version,meta.digest)
+    if(meta.kind==='adapter')this.clients.changed(id,'update')
     return this.show(this.row(id))
   }
   change(action,row){
@@ -179,6 +183,7 @@ export class PluginMarket{
       const extra=action==='disable'?'':action==='rollback'?',current=previous,previous=NULL':',current=NULL,previous=NULL'
       this.db.prepare('UPDATE external_packages SET enabled=0,generation=?'+extra+' WHERE profile=? AND id=?').run(randomUUID(),this.profile,id)
     }
+    this.clients.changed(id,action)
     if(action==='uninstall')return {id,installed:false,pinned:true}
     return this.show(this.row(id))
   }
@@ -279,12 +284,26 @@ export class PluginMarket{
     if(action==='catalog')return {packages:this.catalog}
     if(action==='updates'||action==='batch-review')return this.updates(action==='batch-review')
     if(action==='review')return this.review(options)
+    if(action.startsWith('client-')){
+      const row=this.row(id)
+      ensure(row?.current&&pack(row).meta.kind==='adapter','请先安装独立渠道声明。')
+      return this.clients.command(action.slice(7),this.clientRow(row),options)
+    }
     ensure(action==='queue'||options.confirm===true,'请先确认操作。')
     if(action==='batch-apply')return this.applyBatch(id)
     if(action==='install')return this.install(id,options)
     const row=this.row(id)
     ensure(row?.current,'请先安装独立插件。')
-    if(action!=='uninstall'&&pack(row).meta.kind==='adapter')return this.adapters.command(action,row,options)
+    if(action!=='uninstall'&&pack(row).meta.kind==='adapter'){
+      if(this.clients.exists(id)){
+        ensure(!['bind','enable'].includes(action),'请使用受管客户端入口，或移除受管客户端以后手动绑定。')
+        if(action==='unbind'){
+          ensure(!this.running.has(id),'正在启用渠道，请稍后再试。')
+          this.clients.stop(id,'unbound')
+        }
+      }
+      return this.adapters.command(action,row,options)
+    }
     if(action==='run'||action==='send'){
       ensure(row.enabled,'请先启用插件。')
       return action==='run'?this.run(row,options.text):this.send(row,options)

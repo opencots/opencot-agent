@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Process-local visual controller. No prompts, global input tap or file capture.
+// Process-local visual and accessibility controller. No prompts, global input tap or file capture.
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
@@ -178,7 +178,90 @@ static BOOL dispatchAction(SCWindow *w,NSDictionary *a) {
     return send;
 }
 
+// Keep AX handles here. Model-visible references are scoped to one frame.
+static NSString *limited(id value) {
+    if(![value isKindOfClass:NSString.class])return @"";
+    NSString *s=value;
+    if(s.length<=240)return s;
+    NSUInteger end=240;
+    if(CFStringIsSurrogateHighCharacter([s characterAtIndex:end-1]))end--;
+    return [s substringToIndex:end];
+}
+
+static NSArray *controlsFor(SCWindow *w,NSMutableArray *bindings) {
+    if(!focused(w,NO))return nil;
+    AXUIElementRef app=AXUIElementCreateApplication(w.owningApplication.processID);
+    if(!app)return nil;
+    AXUIElementSetMessagingTimeout(app,0.4);
+    id frame=attribute(app,kAXFocusedWindowAttribute);
+    CFRelease(app);
+    if(!frame||![attribute((__bridge AXUIElementRef)frame,kAXTitleAttribute) isEqual:w.title])return nil;
+    NSMutableArray *queue=[NSMutableArray arrayWithObject:frame],*controls=[NSMutableArray array];
+    NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+2;
+    for(NSUInteger i=0;i<queue.count&&controls.count<100;i++){
+        if(NSProcessInfo.processInfo.systemUptime>deadline)return nil;
+        AXUIElementRef item=(__bridge AXUIElementRef)queue[i];
+        pid_t pid=0;
+        if(CFGetTypeID(item)!=AXUIElementGetTypeID()||AXUIElementGetPid(item,&pid)!=kAXErrorSuccess||
+           pid!=w.owningApplication.processID)continue;
+        if(i>0&&![attribute(item,kAXWindowAttribute) isEqual:frame])continue;
+        if([attribute(item,kAXSubroleAttribute) isEqual:@"AXSecureTextField"])continue;
+        if(queue.count<160){
+            CFArrayRef children=NULL;
+            if(AXUIElementCopyAttributeValues(item,kAXChildrenAttribute,0,160-queue.count,&children)==kAXErrorSuccess&&children)
+                [queue addObjectsFromArray:CFBridgingRelease(children)];
+        }
+        NSString *role=attribute(item,kAXRoleAttribute);
+        BOOL button=[role isEqual:@"AXButton"];
+        BOOL text=[role isEqual:@"AXTextField"]||[role isEqual:@"AXTextArea"];
+        if(!button&&!text&&![role isEqual:@"AXStaticText"])continue;
+        NSMutableArray *actions=[NSMutableArray array];
+        if([attribute(item,kAXEnabledAttribute) isEqual:@YES]){
+            Boolean canSet=false;
+            if(text&&AXUIElementIsAttributeSettable(item,kAXValueAttribute,&canSet)==kAXErrorSuccess&&canSet)
+                [actions addObject:@"set_text"];
+            CFArrayRef names=NULL;
+            if(button&&AXUIElementCopyActionNames(item,&names)==kAXErrorSuccess&&names){
+                NSArray *availableActions=CFBridgingRelease(names);
+                if([availableActions containsObject:@"AXPress"])[actions addObject:@"invoke"];
+            }
+        }
+        NSString *ref=[NSString stringWithFormat:@"a%lu",(unsigned long)controls.count];
+        [bindings addObject:queue[i]];
+        [controls addObject:@{@"ref":ref,@"role":role,@"actions":actions,
+            @"name":limited(attribute(item,kAXTitleAttribute)?:attribute(item,kAXDescriptionAttribute)),
+            @"value":limited(attribute(item,kAXValueAttribute))}];
+    }
+    return controls.count&&focused(w,NO)?controls:nil;
+}
+
+static NSDictionary *performControl(SCWindow *w,NSArray *previous,NSArray *handles,NSDictionary *action){
+    NSMutableArray *live=[NSMutableArray array];
+    NSArray *current=controlsFor(w,live);
+    NSDictionary *refused=@{@"status":@"refused"},*target=action[@"target"];
+    if(![current isEqual:previous]||![live isEqual:handles]||![target isKindOfClass:NSDictionary.class])return refused;
+    for(NSUInteger i=0;i<current.count;i++){
+        NSDictionary *node=current[i];
+        NSString *kind=action[@"action"];
+        if(![node[@"ref"] isEqual:target[@"ref"]]||![node[@"actions"] containsObject:kind])continue;
+        AXUIElementRef item=(__bridge AXUIElementRef)live[i];
+        if(!ready()||!focused(w,YES))return refused;
+        AXError result;
+        if([kind isEqual:@"set_text"]){
+            NSString *text=action[@"text"];
+            if(![text isKindOfClass:NSString.class]||!text.length||text.length>1000||
+                [attribute(item,kAXSubroleAttribute) isEqual:@"AXSecureTextField"])return refused;
+            result=AXUIElementSetAttributeValue(item,kAXValueAttribute,(__bridge CFStringRef)text);
+        }else if([kind isEqual:@"invoke"])result=AXUIElementPerformAction(item,kAXPressAction);
+        else return refused;
+        // A post-dispatch AX error has no safe automatic retry.
+        return result==kAXErrorSuccess?@{@"status":@"dispatched"}:nil;
+    }
+    return refused;
+}
+
 static NSDictionary *handle(NSDictionary *q) {
+    static NSArray *controls,*bindings;
     static NSString *state,*sha,*root,*title;
     static NSTimeInterval expires;
     static CGRect rect;
@@ -199,12 +282,12 @@ static NSDictionary *handle(NSDictionary *q) {
             if(windows.count>=128)break;
             if((q[@"pid"]&&[q[@"pid"] intValue]!=pid)||!allowed(w))continue;
             [windows addObject:@{@"id":rootID(w),@"pid":@(pid),@"app":w.owningApplication.applicationName,
-                @"title":w.title,@"focused":@(focused(w,NO)),@"lanes":@[@"visual"]}];
+                @"title":w.title,@"focused":@(focused(w,NO)),@"lanes":(controlsFor(w,[NSMutableArray array])?@[@"visual",@"semantic"]:@[@"visual"])}];
         }
         return @{@"windows":windows,@"displays":displays};
     }
-    if([op isEqual:@"observe"]&&[q[@"lane"] isEqual:@"visual"]){
-        state=nil;
+    if([op isEqual:@"observe"]&&[@[@"visual",@"semantic"] containsObject:q[@"lane"]]){
+        state=nil; controls=nil; bindings=nil;
         SCWindow *w=lookup(q[@"root"]);
         if(!w)return nil;
         NSData *png=image(w);
@@ -212,6 +295,15 @@ static NSDictionary *handle(NSDictionary *q) {
         state=NSUUID.UUID.UUIDString;
         sha=digest(png); root=rootID(w); title=w.title; rect=w.frame;
         expires=NSProcessInfo.processInfo.systemUptime+120;
+        if([q[@"lane"] isEqual:@"semantic"]){
+            NSMutableArray *live=[NSMutableArray array];
+            controls=controlsFor(w,live);
+            if(!controls){state=nil;return nil;}
+            bindings=[live copy];
+            NSData *data=[NSJSONSerialization dataWithJSONObject:controls options:NSJSONWritingSortedKeys error:NULL];
+            if(!data){state=nil;return nil;}
+            return @{@"state":state,@"root":root,@"lane":@"semantic",@"sha256":digest(data),@"controls":controls};
+        }
         return @{@"state":state,@"root":root,@"lane":@"visual",@"sha256":sha,
             @"width":@((int)rect.size.width),@"height":@((int)rect.size.height),
             @"png":[png base64EncodedStringWithOptions:0],@"capabilities":@[@"click",@"scroll",@"key",@"type"]};
@@ -229,7 +321,9 @@ static NSDictionary *handle(NSDictionary *q) {
         if(!w||![title isEqual:w.title]||!CGRectEqualToRect(rect,w.frame)||!focused(w,NO))return refused;
         NSData *png=image(w);
         if(!png||![sha isEqual:digest(png)])return refused;
-        NSDictionary *receipt=dispatchAction(w,action)?@{@"status":@"dispatched"}:refused;
+        NSDictionary *receipt=controls?performControl(w,controls,bindings,action):
+            (dispatchAction(w,action)?@{@"status":@"dispatched"}:refused);
+        if(!receipt)return nil;
         receipts[key]=@{@"fp":fingerprint,@"receipt":receipt};
         return receipt;
     }

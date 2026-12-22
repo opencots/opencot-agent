@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {engineSelector,engineSummary} from './engines.js'
+import {engineSelector,routingSummary,routeIds} from './engines.js'
 import {rolePicker,roleChoices,roleSummary} from './roles.js'
 import {computerPanel} from './computer.js'
 export function extensions({api,service,esc,btn,heading,open,confirmAction,notify,render,updateCount,thread,ready,offline,bound,close}){
@@ -26,7 +26,7 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
     document.getElementById('goal-picked').innerHTML=files.map((f,index)=>'<div class="goal-picked"><span>'+esc(f.path)+
       ' · '+esc(fileLines(f))+'</span>'+action('dropFile','移除',String(index))+'</div>').join('')
     const form=document.getElementById('ext-form')
-    form.querySelector('.dialog-actions button').textContent=files.length||form.elements.runtime?.value||form.querySelector('.goal-assist input:checked')?'预览并核对材料':'提交后台任务'
+    form.querySelector('.dialog-actions button').textContent=files.length||[...form.querySelectorAll('.engine-routing select')].some(x=>x.value)||form.elements.offline?.checked||form.querySelector('.goal-assist input:checked')?'预览并核对材料':'提交后台任务'
   }
   function ownerForm(prev){
     const column=(key,label,value='')=>input(key,label,value,false,true)
@@ -87,7 +87,7 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
     panel.id='goal-preview'
     panel.innerHTML='<p class="warning">确认后，所选模型可能收到以下原文、文件名和行号。材料将随任务保存在本机及备份中。请再次核对敏感信息。</p>'+
       '<p><strong>接收模型</strong> · '+esc(review.models.join('、'))+' · 上限 '+review.limit+' 次</p>'+
-      engineSummary(esc,review.runtime)+roleSummary(esc,{routes:review.roles})+'<p>目标</p>'+code(review.input)+ownerSummary(review)+
+      routingSummary(esc,review)+roleSummary(esc,{routes:review.roles})+'<p>目标</p>'+code(review.input)+ownerSummary(review)+
       (review.continuous?'<p>持续推进 · 安全进度可在重启后自动续跑，可能继续消耗调用次数。每个外部操作单独审批。</p>':'')+
       (review.teamwork?'<p>动态分工 · 可并行安排 2 至 3 个独立角色。角色可能收到全部确认材料，共用上述调用上限。</p>':'')+
       (review.routes?.length?'<div class="goal-summary"><strong>主人私聊提醒</strong><p>'+esc(review.routes.map(r=>r.name).join('、'))+'</p>'+
@@ -192,7 +192,10 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
       (c.ticket?action('adopt','采用候选版',r.id+':'+c.ticket,true):'<small>已采用，启用状态请查看技能列表。</small>')+'</section>'
   }
   function controls(r){
-    return (r.state==='interrupted'&&r.diagnosis?.retryable!==false?action('resume','继续未完成部分',r.id,true):'')+
+    const switchable=r.canRoute&&!service()
+    return (switchable&&['queued','running'].includes(r.state)?action('pauseEngine','暂停并保留进度',r.id):'')+
+      (switchable&&r.state==='interrupted'?action('route','更换引擎',r.id):'')+
+      (r.state==='interrupted'&&r.diagnosis?.retryable!==false?action('resume','继续未完成部分',r.id,true):'')+
       (['queued','running','interrupted','approval','receipt'].includes(r.state)?action('cancel','取消任务',r.id):'')
   }
   function inbox(rows){
@@ -285,13 +288,13 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
         (r.follow.proof?'<strong>已满足停止条件 · 成果原文</strong>'+code(r.follow.proof):'')+action('openRun','查看上一轮',r.follow.from):'')+
       (r.diagnosis?'<div class="warning run-diagnosis"><strong>自动诊断 · '+esc(r.diagnosis.title)+'</strong>'+
         '<p>'+(r.diagnosis.step?'第 '+r.diagnosis.step+' 步未完成。':'')+esc(r.diagnosis.action)+'</p></div>':
-        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+engineSummary(esc,r.runtime)+roleSummary(esc,r.execution)+output+(goal?assessment(r):'')+evaluation(r)+coordination(r)+toolCard(r)+usage+steps+
+        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+routingSummary(esc,r)+roleSummary(esc,r.execution)+output+(goal?assessment(r):'')+evaluation(r)+coordination(r)+toolCard(r)+usage+steps+
       (r.memories?.length?'<details class="studio-part"><summary>本次引用的记忆 · '+r.memories.length+' 条</summary>'+r.memories.map(code).join('')+'</details>':'')+
       (r.lesson?action('lesson','保存复核经验',id):'')+
       (r.canImprove?action('improve','改进原技能',id):'')+
       (r.materials?.length?'<details class="studio-part"><summary>已确认的文件片段 · '+r.materials.length+' 份</summary>'+r.materials.map(material).join('')+'</details>':'')+
       (r.input?'<details class="studio-part"><summary>输入材料</summary>'+code(r.input)+'</details>':'')+
-      '<div class="dialog-actions">'+(r.answer?action('exportGoal','下载文本',id)+action('reviseGoal','修订目标',id):'')+(goal&&done?(!items.tracks?.some(f=>f.root===id||f.latest===id&&['active','paused'].includes(f.state))?action('follow','设置长期跟进',id):'')+action('write','保存到工作区',id)+ (r.canLearn?action('learn','提炼为技能',id,true):''):'')+(['queued','running','cancelling'].includes(r.state)?action('detail','刷新进度',id):'')+controls(r)+'</div>')
+      '<div class="dialog-actions">'+(r.answer?action('exportGoal','下载文本',id)+action('reviseGoal','修订目标',id):'')+(goal&&done?(!r.runtime&&!r.switches?.length&&!items.tracks?.some(f=>f.root===id||f.latest===id&&['active','paused'].includes(f.state))?action('follow','设置长期跟进',id):'')+action('write','保存到工作区',id)+ (r.canLearn?action('learn','提炼为技能',id,true):''):'')+(['queued','running','cancelling'].includes(r.state)?action('detail','刷新进度',id):'')+controls(r)+'</div>')
   }
   function page(){
     const head=heading('插件与渠道','仅本机主人可操作。新平台适配器为预览版，启用后请用真实私聊验证收发。',tab==='plugin'?action('refresh','同步 GitHub 目录'):'')
@@ -361,6 +364,23 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
     }
     if(a.startsWith('pc-'))return pc.click(a.slice(3),id)
     if(tab==='studio'){
+      if(a==='pauseEngine')return confirmAction('暂停并保留进度','已提交的调用仍可能计费。暂停后可在任务详情中交接。',async()=>{
+        await api('runtime',{action:'pause',id,options:{confirm:true}})
+        await load()
+        return detail(id)
+      })
+      if(a==='route'){
+        const r=await api('studio',{action:'show',id})
+        const {engines}=await api('runtime',{action:'list'})
+        return open('更换引擎',form('route',id,engineSelector(esc,engines,r.engineRoutes||{executor:r.runtime},r.offline)+
+          '<small>保留已完成步骤和调用次数，内核沿用原模型。旧引擎已不可用时请重新核对所有接收方。</small>','预览交接'))
+      }
+      if(a==='switch'){
+        const [goal,ticket]=id.split(':')
+        await api('runtime',{action:'switch',id:goal,options:{confirm:true,ticket}})
+        await load()
+        return detail(goal)
+      }
       if(a==='processes'){
         const processes=!items.learning.processes
         return confirmAction(processes?'开启流程学习':'关闭流程学习',processes?
@@ -509,9 +529,9 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
         files=[]
         const engines=service()?[]:(await api('runtime',{action:'list'})).engines
         const {choices,selected,problem,destinations=[]}=await api('studio',{action:'models',session:thread()})
-        if(!choices.length)return open('暂无可用模型','<p>'+esc(problem||'请在「账号与模型」配置可用模型。')+'</p>')
+        if(!choices.length&&!engines.some(e=>e.ready))return open('暂无可用模型','<p>'+esc(problem||'请在「账号与模型」配置可用模型。')+'</p>')
         const select=(key,title,empty)=>'<label>'+title+'<select name="'+key+'" required>'+
-          (empty?'<option value="-">'+empty+'</option>':selected?'':'<option value="">请选择可用模型</option>')+
+          (!choices.length?'<option value="-">请为三个阶段选择外部引擎</option>':empty?'<option value="-">'+empty+'</option>':selected?'':'<option value="">请选择可用模型</option>')+
           choices.map(s=>'<option data-pin="'+esc(s.providerId)+'" value="'+esc(s.name)+'" '+(!empty&&selected===s.name?'selected':'')+'>'+
             esc(s.name+' · '+s.model+' · '+({account:'账户',token:'独立 Token',byok:'BYOK'})[s.kind])+'</option>').join('')+'</select></label>'
         open(prev?'修订自主目标':'新建自主目标',form('goal',prev?.id||'',
@@ -536,8 +556,9 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
           '<small>所选模型可能收到全部已确认材料及参考技能步骤。失败和备用调用均计入次数，实际费用由平台结算。未通过复核时最多修订一次。</small>',
           '提交后台任务'))
         routingChoices=choices
-        document.querySelector('select[name=runtime]')?.addEventListener('change',updateFiles)
+        for(const el of document.querySelectorAll('.engine-routing select,.engine-routing input'))el.addEventListener('change',updateFiles)
         const toggle=document.querySelector('[name=useRoles]')
+        if(!choices.length)toggle.disabled=true
         toggle.addEventListener('change',()=>{for(const el of document.querySelectorAll('.single-model select'))el.disabled=toggle.checked})
         for(const el of document.querySelectorAll('.goal-assist input[type=checkbox]'))el.addEventListener('change',updateFiles)
         return
@@ -653,6 +674,12 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
   }
   async function submit(form,d){
     const {action,id}=form.dataset
+    if(action==='route'){
+      const r=await api('runtime',{action:'route',id,options:{engines:routeIds(d)}})
+      return open('核对本次交接',routingSummary(esc,r)+'<p>原接收方 · '+esc(r.previous.join('、'))+
+        '</p><p>新接收方 · '+esc(r.models.join('、'))+'</p><p>剩余 '+(r.limit-r.used)+' / '+r.limit+' 次。确认后仍保持暂停。</p>'+
+        code(JSON.stringify(r.materials,null,2))+btn('x-switch','确认更换引擎',null,'primary',id+':'+r.ticket))
+    }
     if(action==='trial'){
       const steps=Object.keys(d).filter(k=>/^step\d$/.test(k)).map(k=>d[k])
       return change(action,id,{confirm:true,revision:d.revision,spec:{id:d.key,version:d.version,name:d.name,description:d.description,steps,example:d.example}})
@@ -680,7 +707,9 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
       if(document.getElementById('goal-path').value.trim())throw Error('请点击「加入材料」，或清空未加入的路径。')
       if(d.reference)d.referenceReview=JSON.stringify(items.skills.find(s=>s.id===d.reference)?.active)
       d.limit=Number(d.limit)
-      if(!d.runtime)delete d.runtime
+      d.offline=d.offline==='on'
+      if(d.runtime||d.plannerRuntime||d.assessorRuntime||d.offline)d.engines=routeIds(d)
+      for(const key of ['runtime','plannerRuntime','assessorRuntime'])delete d[key]
       d.roles=roleChoices(d,routingChoices)
       if(d.roles){delete d.main;delete d.expert;delete d.fallback}
       else d.pins={}
@@ -696,7 +725,7 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
       const channels=new FormData(form).getAll('channels')
       if(channels.length)d.channels=channels
       else if(d.quiet)throw Error('设置静默时段前请先勾选提醒渠道。')
-      if(d.runtime||d.roles||files.length||d.recall||d.tools||d.continuous||d.teamwork||channels.length)return preview(form,d)
+      if(d.engines||d.roles||files.length||d.recall||d.tools||d.continuous||d.teamwork||channels.length)return preview(form,d)
     }
     if(action==='resume')d.extra=Number(d.extra)
     if(action==='learn'){

@@ -21,6 +21,7 @@ import { checkSession } from './workspace.mjs'
 import { Models } from './models.mjs'
 
 const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
+  ['/tool-skills.js',['tool-skills.js','text/javascript']],
   ['/flows.js',['flows.js','text/javascript']],
   ['/projects.js',['projects.js','text/javascript']],
   ['/engines.js',['engines.js','text/javascript']],
@@ -147,7 +148,7 @@ async function action(home, route, body, initial, remote) {
     return request(home,'fleet',{action:body.action,id:body.id,options:body.options,remote:!!remote})
   }
   if(route==='runtime'){
-    requireInput(!remote&&['list','scores','enable','disable','remove','review','run','evaluate'].includes(body.action),'运行时登记与解锁仅限本机命令行。',403)
+    requireInput(!remote&&['list','scores','enable','disable','remove','review','run','evaluate','pause','route','switch','dialog','turn'].includes(body.action),'运行时登记与解锁仅限本机命令行。',403)
     allow(body,['action','id','options'])
     return request(home,'runtime',{action:body.action,id:body.id,options:body.options})
   }
@@ -158,7 +159,7 @@ async function action(home, route, body, initial, remote) {
   }
   if(['dispatch','library','computer','studio','plugin','plan','fact','thread'].includes(route)){
     if(route==='dispatch')requireInput(body.action!=='flow-authorize','独立登录授权仅限本机 CLI。',403)
-    if(route==='plugin')requireInput(!['external-bind','external-unbind'].includes(body.action),'绑定和解绑仅限本机 CLI。',403)
+    if(route==='plugin')requireInput(typeof body.action==='string'&&!['external-bind','external-unbind','external-client-import','external-client-configure','external-client-launch'].includes(body.action),'绑定、解绑、导入、配置和启动本机代码仅限本机 CLI。',403)
     if(route==='computer')requireInput(body.action!=='connect','请通过本机命令行传入凭据。',403)
     requireInput(!remote,'仅本机主人可使用。',403)
     allow(body,['action','id','options','session'])
@@ -389,7 +390,7 @@ export async function openConsole(home, port, flags = {}) {
       if(route==='fleet')requireInput(fleet,'未开放电脑调度。',403)
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
-      const read=['runtime.list','runtime.scores','runtime.review','mcp.list','plugin.external-queue','studio.learning','studio.workflow','plugin.external-list','plugin.external-catalog','plugin.external-updates','conversation.progress','dispatch.list','dispatch.result','dispatch.show','dispatch.flow-show','library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
+      const read=['runtime.list','runtime.scores','runtime.review','runtime.route','runtime.dialog','mcp.list','plugin.external-client-health','plugin.external-client-review','plugin.external-queue','studio.learning','studio.workflow','plugin.external-list','plugin.external-catalog','plugin.external-updates','conversation.progress','dispatch.list','dispatch.result','dispatch.show','dispatch.flow-show','dispatch.tool-skill-list','dispatch.tool-skill-show','library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
@@ -399,7 +400,7 @@ export async function openConsole(home, port, flags = {}) {
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
-      const skipped=(!remote&&['mcp.list','studio.inbox','conversation.list','plugin.external-list','plugin.external-catalog'].includes(op))||['conversation.progress','studio.learning','dispatch.list','fleet.list','computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
+      const skipped=(!remote&&['dispatch.tool-skill-list','mcp.list','studio.inbox','conversation.list','plugin.external-list','plugin.external-catalog'].includes(op))||['conversation.progress','studio.learning','dispatch.list','fleet.list','computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
         if (exclusive) writing=true

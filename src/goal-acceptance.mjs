@@ -20,7 +20,7 @@ export function ownerChecks(options){
   }
   if(rates!==undefined){
     ensure(keys(rates,['input','output'])&&[rates.input,rates.output].every(n=>Number.isFinite(n)&&n>=0&&n<=1000000)&&
-      !options.fallback&&!options.runtime&&!options.roles&&(!options.expert||options.expert===options.main),
+      !options.fallback&&!options.runtime&&!options.engines&&!options.roles&&(!options.expert||options.expert===options.main),
       '单价仅支持单模型目标，请填写每百万输入、输出 Token 的美元单价。')
     frozen.rates={input:rates.input,output:rates.output}
   }

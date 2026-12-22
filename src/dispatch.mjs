@@ -2,6 +2,7 @@
 // The original inbox/occurrence tables remain authoritative for delivery.
 // This journal orders admission, never replays an external operation itself.
 import {answer} from './core.mjs'
+import {ToolSkills} from './skill-tools.mjs'
 import {Projects} from './projects.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 
@@ -37,6 +38,7 @@ export class Dispatch {
     this.db.prepare("UPDATE dispatch_log SET state='interrupted',reason='实例已重启，请核对会话后再继续。',changed=? WHERE profile=? AND source IN ('local','remote','post') AND state IN ('running','waiting','cancelling')").run(now(),this.profile)
     this.db.prepare("UPDATE dispatch_log SET state='cancelled' WHERE profile=? AND source IN ('local','remote') AND state='queued'").run(this.profile)
     this.projects=new Projects(this)
+    this.toolSkills=new ToolSkills(this)
     this.prune()
   }
   prune() {
@@ -210,6 +212,7 @@ export class Dispatch {
   }
   async command(action,id,options={}) {
     if(/^flow-(show|plan|create|approve|authorize|pause|resume|cancel|revise)$/.test(action))return this.tasks.workflows.command(action.slice(5),id,options)
+    if(typeof action==='string'&&action.startsWith('tool-skill-'))return this.toolSkills.command(action.slice(11),id,options)
     if(action==='project')return this.projects.command(id,options)
     const {supervision}=this.tasks
     if(action==='list') {

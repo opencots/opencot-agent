@@ -104,13 +104,14 @@ export function fleetPanel({api,esc,btn,heading,open,close,confirmAction,notify,
     open('授权 · '+spec.name,form('enable',id,code(spec)+
       check('dispatch','仅用于分配到其他节点，本机不执行')+
       (needModel?pick('model','本机接收模型',models.map((m,i)=>option(i,m.name+' · '+m.model)).join('')):'')+
-      (spec.kind==='window'?field('title','授权窗口的完整标题','',true)+check('auto','同窗口后续观察自动分享给模型')+
+      (spec.kind==='window'?(spec.app==='opencot-pad'?check('virtual','允许每次在本机新建专用虚拟桌面，最长 15 分钟，结束后清空'):'')+
+        field('title','授权窗口的完整标题',spec.app==='opencot-pad'?'OpenCoT Pad':'',true)+check('auto','同窗口后续观察自动分享给模型')+
         check('navigation','自动批准已学习的唯一控件聚焦、展开或折叠，每步仅一次')+
         check('finish','允许自动验收未派发任何操作的只读结果')+
         (spec.lane==='visual'?check('screens','允许向主控及所选渠道共享待审批截图'):''):'')+
       (['transfer','report'].includes(spec.kind)?field('file','固定工作区文本路径（每次读取最新内容）','',true):'')+
       (spec.kind!=='browser'?check('moreInput','允许接收任务补充材料'):'')+
-      (!data.service&&['window','transfer'].includes(spec.kind)?check('attachments','允许传输成果附件（上限 2 MiB）')+
+      (!data.service&&spec.app!=='opencot-pad'&&['window','transfer'].includes(spec.kind)?check('attachments','允许传输成果附件（上限 2 MiB）')+
         field('resultFile','可选，固定回传文件路径。窗口任务要求文件有更新。','',true):'')+
       check('peer','允许已配对的主控在本机调用这个版本')+
       check('schedule','允许定时运行')+pick('channel','允许指挥的主人私聊',option('','关闭')+
@@ -197,7 +198,7 @@ export function fleetPanel({api,esc,btn,heading,open,close,confirmAction,notify,
     if(a==='import')return change(a,null,JSON.parse(d.data))
     if(a==='enable'){
       const o={hash:draft.hash,title:d.title,file:d.file,resultFile:d.resultFile,local:!d.dispatch,model:models[Number(d.model)],target:d.target,channel:d.channel}
-      for(const k of ['peer','auto','navigation','finish','attachments','schedule','moreInput','screens','returnText'])o[k]=!!d[k]
+      for(const k of ['peer','virtual','auto','navigation','finish','attachments','schedule','moreInput','screens','returnText'])o[k]=!!d[k]
       return change(a,id,o)
     }
     if(a==='grant')return change(a,null,{...d,skills:d.skills.split(/[,，\s]+/).filter(Boolean),days:Number(d.days)})

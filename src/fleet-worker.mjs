@@ -48,9 +48,16 @@ export function postNode(link,packet){
 export class Runner{
   constructor(fleet){this.fleet=fleet;this.pc=fleet.pc;this.last=0}
   available(remote){
-    const connected=this.pc.runtime.info().connected
-    return this.fleet.rows('skill').filter(s=>s.enabled&&s.grant?.local&&(!this.pc.service||current(s).spec.kind==='window'&&!s.grant.resultFile)&&(!remote||s.grant.peer)&&
-      (current(s).spec.kind!=='window'||connected&&!this.pc.current&&!this.pc.preview&&!this.pc.active||this.job?.key===keyOf(s))).map(keyOf).slice(0,128)
+    const {connected,virtualAvailable,backend}=this.pc.runtime.info()
+    return this.fleet.rows('skill').filter(s=>{
+      if(!s.enabled||!s.grant?.local||remote&&!s.grant.peer)return false
+      const {spec}=current(s)
+      if(this.pc.service&&(spec.kind!=='window'||s.grant.resultFile))return false
+      if(spec.kind!=='window'||this.job?.key===keyOf(s))return true
+      if(this.pc.current||this.pc.preview||this.pc.active)return false
+      if(spec.app==='opencot-pad')return !this.pc.service&&s.grant.virtual===true&&virtualAvailable&&!connected
+      return connected&&backend!=='virtual'
+    }).map(keyOf).slice(0,128)
   }
   packet(remote){
     const j=this.job
@@ -75,6 +82,7 @@ export class Runner{
     if(!j||finalStates.includes(j.state))return
     j.stop.abort()
     if(j.run&&this.pc.current?.id===j.run)this.pc.stop(state==='cancelled')
+    j.virtual?.close()
     j.state=j.state==='offered'?'cancelled':state
     delete j.pending
     delete j.frame
@@ -90,6 +98,7 @@ export class Runner{
         j.attachment=file
       }catch{state='failed'}
     }
+    j.virtual?.close()
     j.state=state
     j.progress=state==='completed'?'已交付':'已停止，请核对节点记录'
     delete j.pending
@@ -137,7 +146,7 @@ export class Runner{
   async run(core,j,input){
     const {studio}=this.fleet
     const {spec,grant:g}=j
-    const check=()=>ensure(this.valid(j),'执行授权已撤销。')
+    const check=()=>ensure(this.valid(j)&&(!j.virtual||j.virtual===this.pc.runtime.nativeWorker),'执行授权已撤销。')
     check()
     if(this.pc.service)ensure(spec.kind==='window'&&!g.resultFile)
     if(spec.kind==='window'){
@@ -151,6 +160,16 @@ export class Runner{
       }
       const call=(a,o)=>this.pc.command(core,a,null,o)
       ensure(!this.pc.current&&!this.pc.preview&&!this.pc.active)
+      if(spec.app==='opencot-pad'){
+        ensure(g.virtual===true&&!g.resultFile&&!this.pc.service&&!this.pc.runtime.connection)
+        const launch=call('virtual',{confirm:true})
+        // Only close the controller started by this job, including on
+        // revocation or a missed heartbeat during controller startup.
+        j.virtual=this.pc.runtime.nativeWorker
+        await launch
+        check()
+        ensure(j.virtual?.virtual)
+      }else ensure(this.pc.runtime.connection?.backend!=='virtual')
       const {windows}=await call('windows',{})
       const matches=windows.filter(w=>w.app===spec.app&&w.title===g.title&&w.lanes.includes(spec.lane))
       ensure(matches.length===1)

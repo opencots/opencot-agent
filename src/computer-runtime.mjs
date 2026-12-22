@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {DesktopRelay,NativeDesktop,nativeAvailable,desktopType,desktopHint} from './native-desktop.mjs'
+import {DesktopRelay,NativeDesktop,nativeAvailable,virtualAvailable,desktopType,desktopHint} from './native-desktop.mjs'
 import {spawn,execFile} from 'node:child_process'
 import {once} from 'node:events'
 import {randomBytes,randomUUID,createPrivateKey} from 'node:crypto'
@@ -28,7 +28,7 @@ export class ComputerRuntime{
     this.base=join(plugins.home,'computer')
     this.archive=join(this.base,sha+'.zip')
   }
-  native(relay=false,onClose){
+  native(relay=false,onClose,virtual=false){
     if(relay)windows()
     ensure(!this.connection&&!this.nativeWorker&&!this.child,'请先断开已有控制器。')
     const close=()=>{
@@ -37,15 +37,23 @@ export class ComputerRuntime{
       this.connection=null
       onClose?.()
     }
-    const worker=relay?new DesktopRelay(close):new NativeDesktop(close)
+    const worker=relay?new DesktopRelay(close):new NativeDesktop(close,virtual)
     this.nativeWorker=worker
-    this.connection={backend:relay?'native-bridge':'native'}
+    this.connection={backend:relay?'native-bridge':virtual?'virtual':'native'}
     return worker
   }
-  async launch(onClose){
-    const worker=this.native(false,onClose)
+  async launch(onClose,virtual=false){
+    const worker=this.native(false,onClose,virtual)
     try{
-      ensure((await worker.call('health')).ready===true,'桌面尚未就绪。'+desktopHint)
+      ensure((await worker.call('health')).ready===true,virtual?'请检查 Xvfb、AT-SPI 与 GTK 安装。':'桌面尚未就绪。'+desktopHint)
+      if(virtual){
+        for(let i=0;i<20;i++){
+          const {windows}=await worker.call('windows')
+          if(windows.length===1&&windows[0].app==='opencot-pad'&&windows[0].lanes.includes('semantic'))return
+          await wait(150)
+        }
+        throw Error('专用桌面未能确认控件访问权限。')
+      }
     }catch(e){worker.close();throw e}
   }
   worker(){
@@ -56,6 +64,7 @@ export class ComputerRuntime{
   }
   info(){
     return {connected:!!this.connection,managed:!!this.child||!!this.nativeWorker,nativeAvailable:nativeAvailable(),
+      virtualAvailable:virtualAvailable(),virtualExpires:this.nativeWorker?.expires,
       backend:this.connection?.backend||(this.connection?'noca':undefined),installed:!!lstatSync(this.archive,{throwIfNoEntry:false})?.isFile(),
       enabled:this.plugins.workers.get('computer')?.state==='ready',supported:!!desktopType,desktopType,desktopHint}
   }

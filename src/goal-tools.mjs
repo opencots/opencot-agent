@@ -4,6 +4,7 @@ import {mcpArgs} from './mcp.mjs'
 import {isIP} from 'node:net'
 import {commands,prepareCommand} from './work-commands.mjs'
 import {ensure} from './work-files.mjs'
+import {recipients} from './runtime-routing.mjs'
 import {approvedTool} from './execution.mjs'
 import {inspectFlow} from './connections.mjs'
 
@@ -161,8 +162,7 @@ export function toolDetail(studio,row){
   const {pin,...tool}=r.tool
   const details={...tool,trace:r.toolTrace,approved:r.approved,receipt:r.receipt,shared:r.shared}
   if(row.state==='approval'||row.state==='receipt'){
-    details.models=[...new Set(Object.values(r.models).filter(Boolean).map(x=>x.name+' · '+x.model))]
-    if(r.runtime)details.models.push(r.runtime.kind+' · '+r.runtime.id+' · '+r.runtime.model)
+    details.models=recipients(r)
     if(row.state==='approval'){
       try{details.review=prepare(studio,r.tool).review}
       catch{return {...details,problem:changed}}
