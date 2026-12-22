@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {stoppedReview} from './owner-reply.mjs'
 import {OwnerDesk} from './owner-desk.mjs'
 import { randomUUID } from 'node:crypto'
 import { ensure, prepareFile } from './work-files.mjs'
@@ -168,6 +169,7 @@ export class Work {
         if(decision!=='approved'){
           event.status=decision
           t.stop=decision
+          if(['denied','expired','deferred'].includes(decision))return stoppedReview(decision)
           return {ok:false,reason:decision}
         }
         event.approvedAt=Date.now()

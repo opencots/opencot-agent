@@ -81,6 +81,36 @@ fn push_message(
     messages.push(message);
 }
 
+// The local owner host can end a work turn without submitting the refusal
+// to a provider. Never interpret model arguments or free-form text as a
+// decision. Only the broker's structured result can stop this run.
+fn owner_receipt(run: &str, tool: &str, output: &serde_json::Value) -> Option<&'static str> {
+    if !run.starts_with("work-")
+        || !tool.starts_with("work_")
+        || output["ok"] != false
+        || output["ownerStop"] != true
+    {
+        return None;
+    }
+    match output["reason"].as_str()? {
+        "denied" => Some("已拒绝本次操作。该步骤未执行，后续步骤已停止。"),
+        "deferred" => Some("已暂存本次文件操作，尚未执行。可在 24 小时内重新核对。"),
+        "expired" => Some("本次审批已过期，该步骤未执行。如需继续，请重新发起任务。"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn owner_receipt_requires_a_work_run_and_explicit_host_result() {
+    let denied = json!({"ok": false, "reason": "denied", "ownerStop": true});
+    assert!(owner_receipt("work-example", "work_create", &denied).is_some());
+    assert!(owner_receipt("other", "work_create", &denied).is_none());
+    assert!(owner_receipt("work-example", "other", &denied).is_none());
+    assert!(owner_receipt("work-example", "work_create", &json!({"reason": "denied"})).is_none());
+    assert!(owner_receipt("work-example", "work_create", &json!({"ok": true, "data": denied})).is_none());
+}
+
 pub struct AgentRunner {
     llm: Arc<dyn LlmPort>,
     tools: Arc<dyn ToolPort>,
@@ -546,21 +576,7 @@ impl AgentRunner {
                 })
                 .collect::<Vec<_>>();
             if calls.is_empty() {
-                last_event_id = Some(
-                    self.emit(&request, EventType::RunCompleted, json!({}))
-                        .await?
-                        .event_id,
-                );
-                self.save_checkpoint(
-                    &request,
-                    RunStatus::Completed,
-                    &messages,
-                    Vec::new(),
-                    &recovery,
-                    last_event_id,
-                )
-                .await?;
-                return Ok(RunOutcome::Completed { messages });
+                return self.complete(&request, messages, &recovery).await;
             }
 
             state.transition_to(RunStatus::WaitingTool)?;
@@ -647,6 +663,7 @@ impl AgentRunner {
                     }
                     Err(error) => ToolResult::error(invocation_id, error.to_string()),
                 };
+                let receipt = owner_receipt(request.run_id.as_str(), &tool_name, &result.output);
                 if let Some((status, operation_id)) = result.pending_operation() {
                     let waiting_status = match status.as_str() {
                         "approval_required" => RunStatus::WaitingApproval,
@@ -698,7 +715,7 @@ impl AgentRunner {
                         EventType::ToolCompleted,
                         json!({
                             "invocationId": result.invocation_id,
-                            "isError": result.is_error,
+                            "isError": result.is_error || receipt.is_some(),
                             "output": result.output
                         }),
                     )
@@ -713,7 +730,7 @@ impl AgentRunner {
                         result.invocation_id,
                         tool_name,
                         result.output,
-                        result.is_error,
+                        result.is_error || receipt.is_some(),
                     ),
                 );
                 if !recovery
@@ -722,6 +739,43 @@ impl AgentRunner {
                     .any(|id| id == &completed_invocation_id)
                 {
                     recovery.completed_tool_calls.push(completed_invocation_id);
+                }
+                if let Some(text) = receipt {
+                    // Close the entire tool batch. Pair the remaining calls for
+                    // history, without invoking or scheduling any of them.
+                    for skipped in &calls[index + 1..] {
+                        let output = json!({"ok": false, "reason": "skipped_after_owner_stop"});
+                        self.emit(
+                            &request,
+                            EventType::ToolCompleted,
+                            json!({"invocationId": skipped.invocation_id, "isError": true,
+                                   "skipped": true, "output": output}),
+                        )
+                        .await?;
+                        push_message(
+                            &mut messages,
+                            &mut recovery,
+                            AgentMessage::tool_with_metadata(
+                                skipped.invocation_id.clone(),
+                                skipped.tool_name.clone(),
+                                output,
+                                true,
+                            ),
+                        );
+                        recovery.completed_tool_calls.push(skipped.invocation_id.clone());
+                    }
+                    state.transition_to(RunStatus::Running)?;
+                    self.store.transition(&request.run_id, RunStatus::Running).await?;
+                    push_message(&mut messages, &mut recovery, AgentMessage::assistant(text));
+                    self.emit(
+                        &request,
+                        EventType::AssistantCompleted,
+                        json!({"text": text, "thinking": "", "toolCalls": [],
+                               "answerRound": true, "ownerReceipt": true,
+                               "generation": recovery.generation}),
+                    )
+                    .await?;
+                    return self.complete(&request, messages, &recovery).await;
                 }
                 self.save_checkpoint(
                     &request,
@@ -1003,6 +1057,25 @@ impl AgentRunner {
         )
         .await?;
         Ok(())
+    }
+
+    async fn complete(
+        &self,
+        request: &LlmRequest,
+        messages: Vec<AgentMessage>,
+        recovery: &RecoveryState,
+    ) -> AgentResult<RunOutcome> {
+        let event = self.emit(request, EventType::RunCompleted, json!({})).await?;
+        self.save_checkpoint(
+            request,
+            RunStatus::Completed,
+            &messages,
+            Vec::new(),
+            recovery,
+            Some(event.event_id),
+        )
+        .await?;
+        Ok(RunOutcome::Completed { messages })
     }
 
     async fn save_checkpoint(

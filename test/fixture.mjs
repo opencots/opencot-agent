@@ -39,6 +39,11 @@ export async function sandbox(t, respond, usage) {
       ? { role: 'assistant', tool_calls: [{ index: 0, id: 'test-read', type: 'function',
         function: { name: 'read', arguments: JSON.stringify({ path: 'note.txt' }) } }] }
       : { role: 'assistant', content: reply }
+    if(message?.fixtureBusy){
+      res.writeHead(409,{'Content-Type':'application/json'})
+      res.end(JSON.stringify({error:{code:409,message:'busy or inactive'}}))
+      return
+    }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     for (const [delta, finish_reason] of [[message, null], [{}, message.tool_calls ? 'tool_calls' : 'stop']]) {
       const frame = { id: 'fixture', object: 'chat.completion.chunk', model: 'test-model',

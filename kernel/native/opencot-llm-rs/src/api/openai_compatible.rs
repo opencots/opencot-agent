@@ -842,6 +842,129 @@ fn build_http_client(timeout: Duration, account: bool) -> Result<reqwest::Client
         .map_err(|error| LlmError::Transport(error.to_string()))
 }
 
+// The OpenCoT gateway rejects a busy account before submitting this
+// generation to the model. Other 409s, broken connections and partial
+// streams are ambiguous and must never be replayed here.
+fn account_busy(body: &str) -> bool {
+    body.len() <= 512
+        && serde_json::from_str::<Value>(body).is_ok_and(|v| {
+            v == json!({"error": {"code": 409, "message": "busy or inactive"}})
+        })
+}
+
+async fn send_account_request(
+    request: reqwest::RequestBuilder,
+    account: bool,
+    budget: Duration,
+) -> Result<Result<reqwest::Response, (reqwest::StatusCode, String)>, reqwest::Error> {
+    let start = tokio::time::Instant::now();
+    let mut attempts = [250, 500, 1000, 2000, 3000, 4000, 4000, 4000, 4000].into_iter();
+    let mut next = request;
+    loop {
+        let backup = if account { next.try_clone() } else { None };
+        let response = next.send().await?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(Ok(response));
+        }
+        let body = response
+            .text()
+            .await
+            .unwrap_or_else(|error| format!("<failed to read body: {error}>"));
+        if status == reqwest::StatusCode::CONFLICT && account_busy(&body) {
+            if let (Some(retry), Some(delay)) = (backup, attempts.next()) {
+                let wait = Duration::from_millis(delay);
+                if start.elapsed() + wait < budget {
+                    tokio::time::sleep(wait).await;
+                    next = retry;
+                    continue;
+                }
+            }
+        }
+        return Ok(Err((status, body)));
+    }
+}
+
+#[cfg(test)]
+mod account_contention {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    // A second request gets 200. If non-eligible conflicts are retried the
+    // test will observe success instead of the original rejection.
+    async fn exercise(account: bool, body: &'static str, budget: Duration) -> bool {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(6);
+            let mut requests = 0;
+            while std::time::Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut packet = [0; 4096];
+                let mut used = 0;
+                while !packet[..used].ends_with(b"fixture") {
+                    let n = stream.read(&mut packet[used..]).unwrap();
+                    if n == 0 {
+                        return requests;
+                    }
+                    used += n;
+                }
+                requests += 1;
+                let (status, payload) = if requests == 1 {
+                    ("409 Conflict", body)
+                } else {
+                    ("200 OK", "done")
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{payload}", payload.len()).unwrap();
+                if requests == 2 {
+                    break;
+                }
+            }
+            requests
+        });
+        let client = build_http_client(Duration::from_secs(3), true).unwrap();
+        let response = send_account_request(client.post(&url).body("fixture"), account, budget)
+            .await
+            .unwrap();
+        // Wake the listener on paths that deliberately sent no retry.
+        if response.is_err() {
+            let address = reqwest::Url::parse(&url).unwrap();
+            drop(std::net::TcpStream::connect(("127.0.0.1", address.port().unwrap())).unwrap());
+        }
+        let count = server.join().unwrap();
+        match response {
+            Ok(r) => {
+                assert_eq!(r.status(), 200);
+                assert_eq!(count, 2);
+                true
+            }
+            Err((code, message)) => {
+                assert_eq!(code, 409);
+                assert_eq!(message, body);
+                assert_eq!(count, 1);
+                false
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn retries_only_the_account_preflight_conflict_with_time_remaining() {
+        let busy = r#"{"error":{"code":409,"message":"busy or inactive"}}"#;
+        let budget = Duration::from_secs(3);
+        assert!(exercise(true, busy, budget).await);
+        assert!(!exercise(false, busy, budget).await);
+        assert!(!exercise(true, busy, Duration::ZERO).await);
+        assert!(!exercise(true, r#"{"error":{"code":409,"message":"other"}}"#, budget).await);
+    }
+}
+
 /// Drive an OpenAI-compatible chat completion stream against `model`.
 ///
 /// * `api_key` is forwarded as `Authorization: Bearer <key>`.
@@ -871,7 +994,10 @@ pub fn stream_chat_completion(
     }
 
     let (controller, stream) = StreamController::channel();
-    let client = build_http_client(timeout.unwrap_or(DEFAULT_HTTP_TIMEOUT),model.provider.as_str()=="opencot-account")?;
+    let timeout = timeout.unwrap_or(DEFAULT_HTTP_TIMEOUT);
+    let account = model.provider.as_str() == "opencot-account";
+    let retry_busy = account && url == "https://dev.opencot.ai/v1/chat/completions";
+    let client = build_http_client(timeout, account)?;
 
     let mut http_request = client
         .post(&url)
@@ -931,7 +1057,7 @@ pub fn stream_chat_completion(
                 });
                 return;
             }
-            outcome = http_request.send() => match outcome {
+            outcome = send_account_request(http_request, retry_busy, timeout) => match outcome {
                 Ok(response) => response,
                 Err(error) => {
                     let mut message = empty_message(&model_for_task);
@@ -945,46 +1071,44 @@ pub fn stream_chat_completion(
             },
         };
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|error| format!("<failed to read body: {error}>"));
-            /*
-             * 失败也要留痕。
-             *
-             * 只记 `done` 的 trace 在排查"某个模型永远没有回复"时是瞎的：流没结束就
-             * 不会有 `done`，于是 trace 里只剩一串 request —— 看不到是 4xx、超时还是
-             * 连接断了。这一行就是那条缺失的证据。
-             */
-            if let Ok(trace_file) = std::env::var("OPENCOT_LLM_TRACE_FILE") {
-                if !trace_file.is_empty() {
-                    use std::io::Write as _;
-                    if let Ok(mut file) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&trace_file)
-                    {
-                        let head: String = body.chars().take(200).collect();
-                        let _ = writeln!(
-                            file,
-                            "stream-error status={} model={} body={}",
-                            status.as_u16(),
-                            model_for_task.id,
-                            head.replace('\n', " "),
-                        );
+        let response = match response {
+            Ok(response) => response,
+            Err((status, body)) => {
+                /*
+                 * 失败也要留痕。
+                 *
+                 * 只记 `done` 的 trace 在排查"某个模型永远没有回复"时是瞎的：流没结束就
+                 * 不会有 `done`，于是 trace 里只剩一串 request —— 看不到是 4xx、超时还是
+                 * 连接断了。这一行就是那条缺失的证据。
+                 */
+                if let Ok(trace_file) = std::env::var("OPENCOT_LLM_TRACE_FILE") {
+                    if !trace_file.is_empty() {
+                        use std::io::Write as _;
+                        if let Ok(mut file) = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&trace_file)
+                        {
+                            let head: String = body.chars().take(200).collect();
+                            let _ = writeln!(
+                                file,
+                                "stream-error status={} model={} body={}",
+                                status.as_u16(),
+                                model_for_task.id,
+                                head.replace('\n', " "),
+                            );
+                        }
                     }
                 }
+                let mut message = empty_message(&model_for_task);
+                message.error_message = Some(format!("HTTP {}: {}", status.as_u16(), body));
+                controller_for_task.finish(StreamEvent::Error {
+                    reason: StopReason::Error,
+                    error: message,
+                });
+                return;
             }
-            let mut message = empty_message(&model_for_task);
-            message.error_message = Some(format!("HTTP {}: {}", status.as_u16(), body));
-            controller_for_task.finish(StreamEvent::Error {
-                reason: StopReason::Error,
-                error: message,
-            });
-            return;
-        }
+        };
 
         let mut state = OpenAiStreamState::new(&model_for_task);
         // The HTTP path has somewhere to put the tail of the stream, so it
