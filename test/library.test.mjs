@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MIT
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFile,writeFile,mkdtemp,rm,readdir,link} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
+import {sandbox} from './fixture.mjs'
+import {request} from '../src/ipc.mjs'
+import {MemoryLibrary} from '../src/library.mjs'
+import {Tasks} from '../src/tasks.mjs'
+import {permitted,operation} from '../src/web-access.mjs'
+const paths=['identity.md','state.md','references.md','users/owner/profile.md','reference/decisions.md',
+  'reference/projects.md','reference/preferences.md','reference/ideas.md']
+const keys=['identity','state','reference','profile','decision','project','preference','idea']
+const routes=Object.fromEntries(keys.map((key,i)=>[key,{path:paths[i],budget:[8192,6144,4096,1024][i]}]))
+async function start(t){
+  const x=await sandbox(t)
+  await x.run([...x.init,'--auth','none'])
+  await x.run(['start'])
+  const api=(action,id,options={})=>request(x.home,'library',{action,id,options:{...options,confirm:true}})
+  return {...x,api}
+}
+test('eight Markdown projections, owner review, correction and recall across restart',async t=>{
+  const {api,run,home,calls}=await start(t)
+  const first=await api('list')
+  assert.deepEqual(first.docs.map(d=>d.path),paths)
+  for(const p of [...paths,'sessions/current.md'])assert.match(await readFile(join(first.root,p),'utf8'),/^# /)
+  const note=await run(['memory','add','项目：SolarShip 设计'])
+  assert.match((await api('show','project')).body,/SolarShip/)
+  await run(['chat','决策：NorthWind 走灰度发布'])
+  const [candidate]=await run(['fact','list'])
+  assert.equal(candidate.state,'review')
+  assert.doesNotMatch((await api('show','decision')).body,/NorthWind/)
+  await run(['fact','private',candidate.id])
+  assert.match(await readFile(join(first.root,paths[4]),'utf8'),/NorthWind/)
+  for(const d of first.docs.slice(0,4))await api('edit',d.id,{rev:d.rev,text:'TestLayer_'+d.id})
+  await run(['stop'])
+  await run(['start'])
+  await run(['chat','SolarShip','--session','new'])
+  const sent=JSON.stringify(calls.at(-1).messages.filter(m=>m.role==='system'))
+  for(const d of first.docs.slice(0,4))assert.ok(sent.includes('TestLayer_'+d.id))
+  assert.match(sent,/SolarShip/)
+  assert.doesNotMatch(sent,/NorthWind/)
+  await run(['chat','上次的 NorthWind 决策','--session','decided'])
+  assert.match(JSON.stringify(calls.at(-1).messages.filter(m=>m.role==='system')),/灰度发布/)
+  await run(['fact','forget',candidate.id])
+  await run(['memory','forget',note.id])
+  assert.doesNotMatch((await api('show','decision')).body,/NorthWind/)
+  assert.doesNotMatch((await api('show','project')).body,/SolarShip/)
+  await assert.rejects(request(home,'library',{action:'list',remote:true}))
+  assert.ok(!permitted('owner',operation('library',{action:'list'})))
+  await assert.rejects(api('show','../config.json'))
+  await assert.rejects(api('edit','identity',{rev:1,text:'stale'}))
+  const p=await api('show','profile')
+  for(const text of ['api_key=unsafe','中'.repeat(360)])await assert.rejects(api('edit','profile',{rev:p.rev,text}))
+  await run(['chat','isolate','--session','probe-test'])
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)),/TestLayer_/)
+})
+test('restore rebuilds documents and history into a fresh private tree and keeps the original',async t=>{
+  const {api,run}=await start(t)
+  const {root}=await api('list')
+  const edit=async text=>api('edit','idea',{rev:(await api('show','idea')).rev,text})
+  await edit('FirstDraft')
+  await edit('SecondDraft')
+  await run(['stop'])
+  const snap=await run(['backup','create'])
+  await run(['start'])
+  await edit('ThirdDraft')
+  await run(['stop'])
+  await run(['backup','restore',snap.id,'--confirm'])
+  await run(['start'])
+  const next=await api('list')
+  assert.notEqual(root,next.root)
+  assert.match(await readFile(join(root,paths[7]),'utf8'),/ThirdDraft/)
+  assert.match(await readFile(join(next.root,paths[7]),'utf8'),/SecondDraft/)
+  const history=await api('history','idea')
+  await api('rollback','idea',{rev:history.rev,version:history.rows[0].rev})
+  assert.match((await api('show','idea')).body,/FirstDraft/)
+  assert.equal((await api('search',null,{query:'firstdraft'})).rows.length,1)
+})
+test('durable turn cursor, day rollover, weekly cold storage and explicit context handoff',async t=>{
+  const home=await mkdtemp(join(tmpdir(),'oc-lib-'))
+  const db=new DatabaseSync(':memory:')
+  t.after(async()=>{db.close();await rm(home,{recursive:true,force:true})})
+  const date=Date.parse('2026-11-15T02:00:00Z'),day=86400000
+  const tasks=new Tasks(db,{workspace:home},()=>null,()=>null,date)
+  db.exec("UPDATE maintenance SET zone='Asia/Shanghai'")
+  const lib=tasks.library=new MemoryLibrary(home,tasks,routes,date)
+  const {root}=lib.summary()
+  lib.event('first turn',date)
+  lib.sync(date+day)
+  assert.match(await readFile(join(root,'sessions/2026-11-15.md'),'utf8'),/first turn/)
+  lib.event('second turn',date+day)
+  lib.sync(date+day+1)
+  lib.sync(date+day+2)
+  assert.equal(lib.summary().seq,2)
+  assert.equal(lib.row('sessions/current.md').body.match(/second turn/g).length,1)
+  lib.sync(date+day*40)
+  assert.equal(lib.summary().counts.archive,2)
+  assert.doesNotMatch(lib.context('first turn')||'',/first turn/)
+  assert.match(await readFile(join(root,'archive/2026-11-15.md'),'utf8'),/first turn/)
+  assert.ok(!(await readdir(join(root,'sessions'))).some(n=>n==='2026-11-15.md'))
+  for(const action of ['compact','rotate']){
+    const core={call:async method=>{
+      assert.equal(method,'session.'+action)
+      assert.match(lib.row('sessions/current.md').body,/已保存进度/)
+      return {ok:true,session:{id:'agent-main-rot-1'}}
+    }}
+    await tasks.continuity.manage(core,'agent-main',action)
+  }
+  db.prepare("INSERT INTO facts VALUES(?,?,'local',?,'superseded',?)").run('prior',lib.scope,'old corrected project',date)
+  db.prepare("INSERT INTO facts VALUES(?,?,'local',?,'review',?)").run('pending',lib.scope,'pending secret project',date)
+  db.prepare("INSERT INTO facts VALUES(?,?,'other',?,'superseded',?)").run('other',lib.scope,'other private project',date)
+  lib.command('sync',null,{confirm:true})
+  lib.command('sync',null,{confirm:true})
+  const cold=lib.command('logs','archive').rows.map(r=>lib.row(r.path).body).join(' ')
+  assert.equal(cold.match(/old corrected project/g).length,1)
+  assert.doesNotMatch(cold,/pending secret|other private/)
+  assert.doesNotMatch(lib.context('old corrected project')||'',/old corrected project/)
+  lib.turn('hello','private excerpt','answer')
+  assert.doesNotMatch(lib.row('sessions/current.md').body,/private excerpt/)
+  lib.command('policy',null,{detail:true,confirm:true})
+  lib.turn('hello','safe excerpt','answer')
+  assert.match(lib.context('继续'),/safe excerpt/)
+  lib.turn('hello','api_key=blocked','answer')
+  assert.doesNotMatch(lib.row('sessions/current.md').body,/blocked/)
+  lib.command('policy',null,{detail:false,confirm:true})
+  assert.doesNotMatch(lib.context('继续')||'',/safe excerpt/)
+})
+test('manual copies and linked files cannot replace the authoritative Markdown',async t=>{
+  const {api,run}=await start(t)
+  const {root}=await api('list')
+  const file=join(root,'identity.md')
+  await writeFile(file,'Untrusted input')
+  const h=await api('show','identity')
+  await api('edit','identity',{rev:h.rev,text:'Trusted text'})
+  assert.match(await readFile(file,'utf8'),/Trusted text/)
+  assert.ok((await readdir(root)).some(s=>s.startsWith('identity.md.external-')))
+  await link(file,join(root,'second-copy'))
+  const result=await api('edit','identity',{rev:(await api('show','identity')).rev,text:'Updated text'})
+  assert.ok(result.problem)
+  assert.doesNotMatch(await readFile(file,'utf8'),/Updated/)
+  assert.match((await api('show','identity')).body,/Updated/)
+  await run(['stop'])
+})

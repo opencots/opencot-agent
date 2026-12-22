@@ -75,6 +75,8 @@ const help = 'opencot-agent ' + version + '\n' + [
   '       [--tz Asia/Shanghai] [--missed once|skip] [--notify off|always|changes]',
   '       [--channel ID] [--quiet 22:00-07:00] [--limit 20] [--watch FILE | --message TEXT]',
   '  task list | task show|history|run|pause|resume|cancel ID',
+  '  library list|show|history|logs [ID] | library search WORDS | library version ID REV',
+  '  library edit|rollback|policy [ID] --confirm (JSON stdin) | library sync --confirm',
   '  memory add|search|forget|restore TEXT_OR_ID [--telegram]',
   '  memory list|preview|maintain|history|archives [--telegram]',
   '  memory schedule HH:mm [--tz ZONE] [--telegram]',
@@ -98,7 +100,7 @@ const allowed = {
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
-  fleet:['confirm'], plugin: [], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
+  library:['confirm'], fleet:['confirm'], plugin: [], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
@@ -121,7 +123,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -182,6 +184,14 @@ async function main() {
     if ((await status(home)).state !== 'ready') throw new Error('Start the service first.')
     const result = await request(home, cmd, { action, text: rest.join(' '), options: values })
     return console.log(JSON.stringify(result, null, flags.json ? 0 : 2))
+  }
+  if(cmd==='library'){
+    const [action='list',id,rev]=args
+    const inputRequired=['edit','rollback','policy'].includes(action)
+    const options=inputRequired?JSON.parse(await input(64000)):action==='search'?{query:args.slice(1).join(' ')}:
+      action==='version'?{version:Number(rev)}:{}
+    options.confirm=flags.confirm===true
+    return console.log(JSON.stringify(await request(home,cmd,{action,id,options}),null,flags.json?0:2))
   }
   if(cmd==='fleet'){
     const [action='list',id,...extra]=args

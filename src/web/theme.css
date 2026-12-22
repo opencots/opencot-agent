@@ -412,3 +412,13 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 .pc-log { list-style:none; padding:0 }
 .pc-log li { display:grid; grid-template-columns:80px 1fr; border-top:1px solid var(--line); padding:10px 0; font-size:13px }
 .pc-log p { margin:3px 0 }
+.lib-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:12px;margin:10px 0 16px}
+.lib-doc {border-radius:10px;border:1px solid var(--line);padding:14px;display:grid;gap:7px;min-width:0}
+.lib-doc code {font-size:12px;overflow-wrap:anywhere;color:var(--text)}
+.lib-doc .panel-top {margin:0;min-height:0}
+.lib-doc progress {width:100%;height:7px;accent-color:var(--brand)}
+.lib-doc .row {margin-top:5px;gap:7px}
+.lib-doc .btn {padding:6px 10px}
+#lib-panel .focus-entry {flex-wrap:wrap;overflow-wrap:anywhere}
+#lib-panel .focus-entry>div:first-child {max-width:100%}
+#lib-form textarea {font-family:Consolas,"Microsoft YaHei UI",monospace;min-height:200px}

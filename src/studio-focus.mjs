@@ -21,7 +21,7 @@ export function suggestMemory(studio,input){
   const query=terms(input)
   return rows.filter(r=>r.kind!=='todo'&&r.note.length<=320&&!sensitive.test(r.note))
     .map(row=>({row,score:[...terms(row.note)].filter(word=>query.has(word)).length+
-      (row.kind==='preference'||!row.kind?0.25:0)}))
+      (row.kind==='preference'||row.kind==='profile'||!row.kind?0.25:0)}))
     .filter(v=>v.score>0).sort((a,b)=>b.score-a.score).slice(0,4).map(v=>v.row)
 }
 

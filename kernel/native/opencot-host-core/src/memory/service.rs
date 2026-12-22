@@ -476,6 +476,31 @@ fn capture(state: &mut HostState, params: &Value) -> Result<Value, Value> {
 /// worst case of calling this repeatedly is a no-op, and a crash between
 /// promotion and folding is repaired by the next turn.
 fn fold(state: &mut HostState, params: &Value) -> Result<Value, Value> {
+    // The standalone host owns a transactional, private Markdown projection.
+    // Use the same routing and byte ceilings without writing owner data to a
+    // project checkout. No caller-supplied path or note is accepted here.
+    if params.get("planOnly").and_then(Value::as_bool) == Some(true) {
+        use crate::memory::sync::{route, Destination};
+        let mut routes = serde_json::Map::new();
+        for (kind, signal) in [
+            ("identity", CandidateFact::new("").about_agent().committed_on("owner")),
+            ("state", CandidateFact::new("").in_flight()),
+            ("reference", CandidateFact::new("").pointer()),
+            ("decision", CandidateFact::new("").document(Doc::Decisions)),
+            ("project", CandidateFact::new("").document(Doc::Projects)),
+            ("preference", CandidateFact::new("").document(Doc::Preferences)),
+            ("idea", CandidateFact::new("").document(Doc::Ideas)),
+        ] {
+            let entry = match route(&signal) {
+                Destination::Loaded(file) => json!({"path": file.name(), "budget": file.budget()}),
+                Destination::Reference(doc) => json!({"path": format!("reference/{}", doc.name())}),
+                Destination::IndexOnly => return Err(invalid("invalid file route".to_owned())),
+            };
+            routes.insert(kind.to_owned(), entry);
+        }
+        routes.insert("profile".into(), json!({"path": "users/owner/profile.md", "budget": 1024}));
+        return Ok(json!({"routes": routes}));
+    }
     let namespace = namespace_of(params);
     let workspace_id = required(params, "workspaceId")?;
     let agent_id = optional_str(params, "agentId");

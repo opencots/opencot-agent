@@ -2,11 +2,51 @@
 
 用 Web 控制台或命令行管理个人智能体。默认仅在本机访问，可选用 HTTPS 为自己的其他设备授权。它在后台运行 OpenCoT Rust 内核，支持本地多会话、Telegram 主人私聊和可独立安装的消息渠道。你可以定时检查工作区、在手机上跟踪任务、审批新建文件，让智能体只在结果变化时主动通知你。Windows x64 可选安装系统服务，开机自动启动，注销后继续运行。无需 Electron 或 OpenCoT 桌面端。
 
-[下载 v0.9.12](https://github.com/opencots/opencot-agent/releases/tag/v0.9.12) · [电脑调度](#电脑调度) · [电脑操作](#电脑操作v0912) · [本机执行任务](#本机执行任务) · [插件与渠道](#插件与渠道) · [OpenCoT ID 与模型管理](#opencot-id-与模型管理) · [桌面端三种模式](#桌面端三种模式) · [Web 管理控制台](#web-管理控制台) · [远程访问与操作审计](#远程访问与操作审计) · [自动升级](#自动升级) · [备份与恢复](#备份与恢复) · [健康监控](#健康监控) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
+[下载 v0.9.15](https://github.com/opencots/opencot-agent/releases/tag/v0.9.15) · [五层记忆](#五层记忆) · [电脑调度](#电脑调度) · [电脑操作](#电脑操作v0915) · [本机执行任务](#本机执行任务) · [插件与渠道](#插件与渠道) · [OpenCoT ID 与模型管理](#opencot-id-与模型管理) · [桌面端三种模式](#桌面端三种模式) · [Web 管理控制台](#web-管理控制台) · [远程访问与操作审计](#远程访问与操作审计) · [自动升级](#自动升级) · [备份与恢复](#备份与恢复) · [健康监控](#健康监控) · [Windows 常驻服务](#windows-常驻服务) · [Telegram 接入](#telegram-私聊与主人绑定) · [定时任务](#定时任务与主动推送) · [长期记忆](#长期记忆) · [从源码构建](#从源码构建) · [内核源码与署名](kernel/README.md)
+
+## 五层记忆
+
+v0.9.15 合并此前尚未单独发布的电脑技能和多设备调度。安装升级后，到本机 Web 的「记忆中心」查看八类文件、容量、日志、冷归档和手动版本。原有「长期记忆」笔记、会话和已确认事实继续使用原数据库。
+
+| 层 | 私有 Markdown 文件 | 用途 |
+| --- | --- | --- |
+| 身份 | `identity.md` | 智能体职责、表达方式和边界 |
+| 状态 | `state.md` | 当前任务、待办、阻塞和交接 |
+| 参考 | `references.md`、`users/owner/profile.md` | 资源索引和单一主人的个人偏好 |
+| 参考 | `reference/decisions.md`、`reference/projects.md` | 已定决策和项目 |
+| 参考 | `reference/preferences.md`、`reference/ideas.md` | 工作偏好和未定想法 |
+| 会话 | `sessions/current.md`、`sessions/YYYY-MM-DD.md` | 当天进度及按记忆时区轮换的日志 |
+| 归档 | `archive/YYYY-MM-DD.md` | 每周整理超过 30 天的日志和已被更正的旧事实 |
+
+### 记住一件事
+
+- 在本机聊天输入「项目：春季发布使用蓝色封面」或「决策：版本号沿用 0.9.x」。到「记忆中心 → 待确认记忆」核对后点「确认记住」。规则也识别「智能体身份：」「状态：」「索引：」「主人画像：」「偏好：」「想法：」及部分第一人称表达。聊天助手的回复不能自行获得批准。
+- 在「长期记忆」手动添加带上述前缀的笔记，会按类别同步。自动整理取最近 100 条有效本机笔记，单条最多取 320 字，其余正文保留在原索引。没有前缀的普通笔记继续按关键词检索。可选的模型整理沿用本机设置，开启后会将符合条件的本机对话片段交给配置的模型提取候选，可能计费。
+- 身份、状态、索引和画像在本机常规会话中加载，容量依次为 8、6、4、1 KiB。其他四类资料各 32 KiB，按话题匹配，「继续上次任务」也会带入近期项目和决策。冷归档只供主动查阅。超出文件预算的自动条目仍留在原始数据库。直接在记忆中心编辑正文时请自行检查内容，手动编辑支持版本预览、回退和过期版本拒绝。
+- 系统默认记录本机会话名、进度和折叠或轮换前的检查点。可开启对话摘录，保留后续本机提问和回复的短片段。关闭后停止写入和自动引用摘录，已保存的日志仍可查阅。过滤不能识别所有私人信息，请避免输入凭据。
+- 远程 Web 无权调用记忆中心接口。原有 `--allow-workspace` 仍允许授权的主人设备访问工作区笔记及对话历史。新投影不会自动发送给渠道、群聊、执行节点或其他工作区。不要将他人可写的项目用作私有工作区。主人身份和敏感操作审批始终由运行时判断。
+
+### 文件、恢复和命令
+
+Rust 内核通过 `memory.fold` 的规划模式提供路由和核心文件容量。独立服务在 `tasks.sqlite` 内事务性保存内容、版本和已处理序号，提交后生成 `<实例目录>/memory/<工作区标识>/<副本编号>/` 下的 Markdown。位置可在记忆中心查看。项目中已有的 `.opencot/memory` 仍由内核读取。新副本由应用管理，手动修改磁盘副本不会导入，重新生成时外部改动会留作 `.external-*` 文件。拒绝符号链接、硬链接和异常文件。
+
+快照包含记忆数据库和生成这些文件所需的数据。恢复后会在新目录重建副本，保留恢复前的旧目录。历史备份、外部修改副本和旧目录可能包含敏感内容，请妥善保管。仅在本机运行以下命令。
+
+```powershell
+opencot-agent library list
+opencot-agent library show project
+opencot-agent library search 春季
+opencot-agent library logs sessions
+opencot-agent library logs archive
+opencot-agent library history project
+opencot-agent library sync --confirm
+```
+
+`library edit project --confirm` 从标准输入读取 `{"rev":1,"text":"项目正文"}`，`rev` 取自最新查询。回退使用 `library rollback project --confirm` 和 `{"rev":3,"version":1}`。自动内容请在来源笔记或候选记忆中撤回，恢复手动版本不会重新批准已撤回的内容。
 
 ## 电脑调度
 
-v0.9.14 合入技能学习、远程指挥与多设备调度。在普通用户实例启动智能体后，打开本机 Web 控制台的「电脑调度」。技能、设备、任务和计划按实例配置保存。主控和执行端都可以独立运行，无需 Electron。
+此版本支持技能学习、远程指挥与多设备调度。在普通用户实例启动智能体后，打开本机 Web 控制台的「电脑调度」。技能、设备、任务和计划按实例配置保存。主控和执行端都可以独立运行，无需 Electron。
 
 ### 从一份每周报表开始
 
@@ -60,7 +100,7 @@ v0.9.14 合入技能学习、远程指挥与多设备调度。在普通用户实
 
 节点约每 1.1 秒上报一次，18 秒无心跳记为离线。等待领取超过 20 秒可重新派发，最多尝试 4 次。执行中断线或超过 15 分钟会标为「结果不明」。已开始的任务不会自动重放。确认外部实际结果后，可从「核对后改派」创建一次新任务，调用上限重新计算。队列最多 80 项，排队 24 小时后超时。
 
-## 电脑操作（v0.9.12）
+## 电脑操作（v0.9.15）
 
 本版新增后台队列、分步模型选择、工作区材料审核、目标跟进、角色协作、技能试用与版本比较。电脑操作默认关闭，需在本机安装并启用。
 
@@ -104,7 +144,7 @@ opencot-agent computer show RUN_ID
 
 ### 双击安装
 
-1. 下载 [OpenCoT-Agent-Setup-0.9.12-x64.exe](https://github.com/opencots/opencot-agent/releases/download/v0.9.12/OpenCoT-Agent-Setup-0.9.12-x64.exe)。需要 Windows x64 和 .NET Framework 4.8。安装程序自带 Node.js 和 Rust 内核，无需另装 npm、Rust 或 Electron。
+1. 下载 [OpenCoT-Agent-Setup-0.9.15-x64.exe](https://github.com/opencots/opencot-agent/releases/download/v0.9.15/OpenCoT-Agent-Setup-0.9.15-x64.exe)。需要 Windows x64 和 .NET Framework 4.8。安装程序自带 Node.js 和 Rust 内核，无需另装 npm、Rust 或 Electron。
 2. 用当前用户运行安装向导。可选择当前用户独享的本机空文件夹，默认装到 `%LOCALAPPDATA%\Programs\OpenCoT Agent`。安装器不修改系统 PATH。建议从本页关联的 GitHub Release 下载并核对 `SHA256SUMS`，此版本安装程序未添加 Authenticode 签名。
 3. 保持完成页的「启动 OpenCoT Agent 并打开控制台」选中，或双击桌面和开始菜单里的 **OpenCoT Agent**。首次在「账号与模型」登录 OpenCoT ID，或在「实例配置」填写本地模型，然后点「启动实例」。后续双击时，已有配置的实例会自动启动。全程无需打开终端或输入管理地址。
 4. 托盘图标可双击，右键菜单提供「打开管理控制台」、启停与重启、运行状态、Windows 服务管理、检查更新和退出。需要在停止状态下修改模型时，先从托盘停止实例，再用右键菜单打开控制台。
@@ -128,13 +168,13 @@ opencot-agent computer show RUN_ID
 安装 **64 位 Node.js 22.16 或更高版本**，确认 `node -v` 和 `npm -v` 可用。在 PowerShell 中执行以下命令。安装包包含已编译的 Rust 内核，无需安装 Rust。
 
 ```powershell
-npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.9.12/opencot-agent-0.9.12-win32-x64.tgz
+npm install -g https://github.com/opencots/opencot-agent/releases/download/v0.9.15/opencot-agent-0.9.15-win32-x64.tgz
 opencot-agent --version
 ```
 
-如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.9.12-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.9.12-win32-x64.tgz`。
+如需先校验文件，从发布页下载 `.tgz` 和 `SHA256SUMS`，用 `Get-FileHash .\opencot-agent-0.9.15-win32-x64.tgz -Algorithm SHA256` 核对后，在下载目录执行 `npm install -g .\opencot-agent-0.9.15-win32-x64.tgz`。
 
-**升级到 v0.9.12** 时，普通实例先运行 `opencot-agent stop`。若旧版本已注册 Windows 服务，请在原用户的管理员终端先运行 `opencot-agent service uninstall`，再执行上面的 npm 安装命令，最后[重新安装服务](#安装和检查)。这会重建服务运行副本和凭据，原有配置、会话、任务和记忆保留，无需重新初始化。使用自定义数据目录时每一步都指定相同的 `--home`。
+**升级到 v0.9.15** 时，普通实例先运行 `opencot-agent stop`。若旧版本已注册 Windows 服务，请在原用户的管理员终端先运行 `opencot-agent service uninstall`，再执行上面的 npm 安装命令，最后[重新安装服务](#安装和检查)。这会重建服务运行副本和凭据，原有配置、会话、任务和记忆保留，无需重新初始化。使用自定义数据目录时每一步都指定相同的 `--home`。
 
 ## OpenCoT ID 与模型管理
 
@@ -257,7 +297,7 @@ pnpm --dir apps/desktop build
 
 ### 连接本机服务
 
-1. 在本机安装完整的 v0.9.12 包。已有实例可运行 `opencot-agent start`。首次使用也可在桌面上直接连接空目录，按下方「Web 管理控制台」步骤配置并启动实例。
+1. 在本机安装完整的 v0.9.15 包。已有实例可运行 `opencot-agent start`。首次使用也可在桌面上直接连接空目录，按下方「Web 管理控制台」步骤配置并启动实例。
 2. 选择「本机服务模式」，填写与 CLI 的 `--home` 一致的绝对路径。默认使用 `OPENCOT_AGENT_HOME` 或 `~/.opencot-agent`。这里填写智能体数据目录，工作区路径另在实例配置中指定。
 3. 桌面端从 PATH 查找 Node.js 和全局安装的 CLI。自定义 npm 前缀可在启动桌面前设置 `OPENCOT_AGENT_CLI` 为受信任的 `opencot-agent/src/cli.mjs` 绝对路径。桌面端启动仅监听回环地址的临时控制台，以一次性链接登录，通过现有本机管道连接后台。窗口关闭或桌面进程退出后，管道断开，临时控制台随之退出。
 
@@ -961,7 +1001,7 @@ cd opencot-agent
 npm run build
 npm test
 npm pack
-npm install -g ./opencot-agent-0.9.12.tgz
+npm install -g ./opencot-agent-0.9.15.tgz
 ```
 
 测试使用临时数据目录、独立内核、本地模拟模型服务和模拟 Telegram Bot API，无需真实密钥。`npm test` 不注册 Windows 服务。HTTPS 测试使用 OpenSSL 在临时目录生成测试证书。缺少 OpenSSL 时对应测试会跳过，也可用 `OPENCOT_TEST_OPENSSL` 指定可执行文件。另可在管理员 PowerShell 中显式运行以下集成测试。它会在独立目录中创建、启动、故意终止并卸载临时测试服务，不会重启计算机或注销账户。
@@ -988,7 +1028,7 @@ npm run build:installer
 可在没有同名安装和快捷方式的专用测试用户下，用 PowerShell 7 运行以下测试。测试短暂创建真实快捷方式和卸载项，验证覆盖安装和移除后保留测试数据。请指定一个全新目录。
 
 ```powershell
-.\test\installer.windows.ps1 -Installer .\dist\v0.9.12\OpenCoT-Agent-Setup-0.9.12-x64.exe -NewTestDirectory "$env:TEMP\opencot-setup-test" -AllowTemporaryShortcuts
+.\test\installer.windows.ps1 -Installer .\dist\v0.9.15\OpenCoT-Agent-Setup-0.9.15-x64.exe -NewTestDirectory "$env:TEMP\opencot-setup-test" -AllowTemporaryShortcuts
 ```
 
 ## 许可

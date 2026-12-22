@@ -177,6 +177,7 @@ async function quarantine(home, draft, m) {
       "UPDATE studio_runs SET state='uncertain',reason='备份时工具正在运行，请检查实际结果。' WHERE state='tool_running';"+
       "UPDATE studio_runs SET state='cancelled' WHERE state='cancelling'")
     if(exists('goal_follow')) db.exec("UPDATE goal_follow SET state='paused',revision=revision+1 WHERE state='active'")
+    if(exists('library_meta'))db.exec("UPDATE library_meta SET body=json_remove(body,'$.tree');UPDATE library_docs SET disk=NULL")
     if(exists('fleet_records'))db.exec(
       "DELETE FROM fleet_records WHERE kind='node' OR (kind='config' AND id='link');"+
       "UPDATE fleet_records SET body=json_remove(json_set(body,'$.enabled',json('false')),'$.grant','$.revision') WHERE kind IN ('skill','schedule');"+

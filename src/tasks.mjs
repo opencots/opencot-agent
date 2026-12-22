@@ -356,6 +356,7 @@ export class Tasks {
     const core = this.current()
     if (!core) return
     await this.memory.tick(core, now)
+    if(this.library?.next<=now)this.library.safeSync(now)
     await this.continuity.tick(core,now)
     this.tickStudio?.()
     await this.claim(core, now)

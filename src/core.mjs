@@ -216,7 +216,7 @@ export async function chat(core, session, prompt, timeoutMs = 300_000, override,
   await prepareSession(core, sessionId, false, !!options.isolated, work)
   const notes = session.startsWith('probe-') || options.isolated ? undefined : await recall(core, prompt)
   const injectedContext = [work?.context, notes, options.context].filter(Boolean).join('\n') || undefined
-  const input={sessionId,model,prompt,metadata:{workspaceId,providerId,injectedContext}}
+  const input={sessionId,model,prompt,metadata:{workspaceId,providerId,injectedContext,ownerMemory:options.ownerMemory}}
   options.signal?.throwIfAborted()
   work?.controller.signal.throwIfAborted()
   const start = work ? await core.call('work.start',{input,key:work.key}) : await core.call('run.start',input)

@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
 
 //! Workspace-scoped prompt context. The host owns discovery so providers only
@@ -152,6 +152,17 @@ pub(crate) fn compose(
     let core_memory = workspace_root
         .map(|root| crate::memory_files::CoreMemory::load_layered(root, persona_memory))
         .and_then(|memory| memory.render());
+    // Private standalone memory is supplied only by the local owner turn.
+    // Keep its budget separate from keyword recall and project instructions.
+    let owner_memory = metadata
+        .and_then(|value| value.get("ownerMemory"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 28 * 1024);
+    let core_memory = match (core_memory, owner_memory) {
+        (Some(shared), Some(private)) => Some(format!("{shared}\n\n{private}")),
+        (None, Some(private)) => Some(private.to_owned()),
+        (shared, None) => shared,
+    };
     // The mounted intent card, when the run resolved one.
     //
     // It rides with the persona rather than getting its own section because

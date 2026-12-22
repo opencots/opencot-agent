@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process'
+import { MemoryLibrary } from './library.mjs'
 import { Fleet } from './fleet.mjs'
 import { Computer } from './computer.mjs'
 import { Studio } from './studio.mjs'
@@ -151,6 +152,10 @@ export async function serve(home, report, transport, host, system) {
     if (state !== 'ready' || !core) throw new Error('Service is ' + state + '.')
     if (ops?.copying && method !== 'doctor') throw new Error('Backup in progress. Retry shortly.')
     if (method === 'telegram.retry' && telegram) return telegram.retry(id)
+    if(method==='library'){
+      if(remote)throw Error('记忆中心仅限本机主人。')
+      return tasks.library.command(action,id,options)
+    }
     if(method==='node')return plugins.fleet.remote(options?.credential,options?.packet)
     if(method==='fleet'){
       mutations++
@@ -175,7 +180,11 @@ export async function serve(home, report, transport, host, system) {
       mutations++
       try{
         if(method==='plugin')return await plugins.command(action,id,options)
-        if(method==='fact')return continuity.facts(action,id)
+        if(method==='fact'){
+          const result=continuity.facts(action,id)
+          if(action!=='list')tasks.library.safeSync()
+          return result
+        }
         if(method==='plan')return continuity.plans(action,id,options?.steps)
         if(!/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.test(session||'')||busy.has(session))throw Error('会话名无效或正在使用。')
         busy.add(session)
@@ -197,7 +206,11 @@ export async function serve(home, report, transport, host, system) {
       try {
         if (method === 'task') return await tasks.command(action, text, options)
         if (options.telegram && !config.telegram) throw new Error('No Telegram binding.')
-        return await tasks.memory.command(core, action, text, options.tz, Boolean(options.telegram))
+        const result=await tasks.memory.command(core, action, text, options.tz, Boolean(options.telegram))
+        if(!options.telegram&&['add','forget','restore','maintain','schedule'].includes(action)){
+          await tasks.library.refresh(core).catch(()=>{tasks.library.problem='记忆索引待重试。'})
+        }
+        return result
       } finally { mutations-- }
     }
     if (method === 'doctor') {
@@ -244,9 +257,10 @@ export async function serve(home, report, transport, host, system) {
       const turn=execute?work.start(instance,session,cursor.target,prompt,selection):null
       let state='interrupted'
       try{
-        const result=await chat(instance,session,prompt,300_000,selection,{target:cursor.target,context:continuity.context('local'),work:turn})
+        const result=await chat(instance,session,prompt,300_000,selection,{target:cursor.target,context:continuity.context('local',false,!remote),ownerMemory:remote?undefined:tasks.library.context(prompt),work:turn})
         if(!remote){
           continuity.record(thread,prompt,result.reply)
+          try{tasks.library.turn(session,prompt,result.reply)}catch{tasks.library.problem='同步未完成，请检查本机存储。'}
           if(!host&&!execute)plugins.studio.observe(session,prompt,result.reply)
         }
         state=turn?.events.some(e=>e.status==='failed')?'issues':
@@ -274,6 +288,7 @@ export async function serve(home, report, transport, host, system) {
     plugins.studio=new Studio(tasks,plugins)
     plugins.computer=new Computer(plugins.studio,undefined,!!host)
     plugins.fleet=new Fleet(plugins.computer,current)
+    tasks.library=await MemoryLibrary.open(home,tasks,core)
     if(!host)tasks.goalNotices=plugins.studio.notices
     if(!host)tasks.tickStudio=()=>{
       const liveCore=current()
