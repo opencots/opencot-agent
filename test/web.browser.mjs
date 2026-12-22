@@ -873,7 +873,7 @@ test('Chrome: account sign-in handoff, switch model providers and display separa
   const params=new URLSearchParams(new URL(url).hash.slice(1))
   assert.equal(params.get('client_id'),'opencot-agent')
   const redirect=new URL(params.get('redirect_uri'))
-  redirect.search=new URLSearchParams({state:params.get('state'),iss:'https://id.opencot.ai/realms/opencot-dev',error:'access_denied'})
+  redirect.search=new URLSearchParams({state:params.get('state'),iss:'https://auth.opencot.ai/realms/opencot-dev',error:'access_denied'})
   // The identity site is simulated. The loopback listener, 303, original
   // tab's sessionStorage and console polling are the installed implementation.
   const site=process.env.OPENCOT_TEST_AGENT_PORTAL
@@ -891,7 +891,7 @@ test('Chrome: account sign-in handoff, switch model providers and display separa
     await page.locator('#permissions:visible').waitFor()
     assert.equal(page.url(),'https://dev.opencot.ai/agent/authorize')
     const target=new URL(await page.locator('#approve').getAttribute('href'))
-    assert.equal(target.origin,'https://id.opencot.ai')
+    assert.equal(target.origin,'https://auth.opencot.ai')
     assert.equal(target.searchParams.get('client_id'),'opencot-agent')
     assert.equal(target.searchParams.get('redirect_uri'),params.get('redirect_uri'))
     assert.equal(target.searchParams.get('state'),params.get('state'))

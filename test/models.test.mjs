@@ -127,6 +127,8 @@ test('P8: native PKCE loopback, invalid state, isolated stores and cancellation'
   const args=new URLSearchParams(new URL(refused.loginUrl).hash.slice(1))
   const callback=new URL(args.get('redirect_uri'))
   callback.search=new URLSearchParams({iss:'https://id.opencot.ai/realms/opencot-dev',state:args.get('state'),error:'access_denied'})
+  assert.equal((await fetch(callback,{redirect:'manual'})).status,400)
+  callback.searchParams.set('iss','https://auth.opencot.ai/realms/opencot-dev')
   const reply=await fetch(callback,{redirect:'manual'})
   assert.equal(reply.status,303)
   assert.equal(reply.headers.get('location'),'http://127.0.0.1:54545/#account-return')

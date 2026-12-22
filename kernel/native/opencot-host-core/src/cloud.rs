@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-22 by OpenCoT Agent contributors for the auth.opencot.ai issuer migration.
 // Modified 2026-12-21 by OpenCoT Agent contributors for portal login, isolated identities and wallet queries.
 
 //! Local account bridge. Separate from the agent RPC router:
@@ -41,9 +42,13 @@ fn cloud_store() -> &'static str {
         _ => "cloud-dev.sqlite",
     }
 }
+const AGENT_ISSUER: &str = "https://auth.opencot.ai/realms/opencot-dev";
+// Local DPAPI entropy only, never an allowed network endpoint or token issuer.
+const LEGACY_AGENT_BINDING: &str = "https://id.opencot.ai/realms/opencot-dev";
+
 fn issuer() -> &'static str {
     if agent() {
-        "https://id.opencot.ai/realms/opencot-dev"
+        AGENT_ISSUER
     } else if dev() {
         "https://dev.opencot.ai/realms/opencot-dev"
     } else {
@@ -289,6 +294,10 @@ fn local_consent(_: &str) -> bool {
 }
 
 fn read(db: &Connection, scope: Scope, id: &str) -> Result<Option<Value>> {
+    read_bound(db, scope, id, issuer())
+}
+
+fn read_bound(db: &Connection, scope: Scope, id: &str, context: &str) -> Result<Option<Value>> {
     let exists: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM protected_credentials WHERE slot=?1)",
         [id],
@@ -297,7 +306,17 @@ fn read(db: &Connection, scope: Scope, id: &str) -> Result<Option<Value>> {
     if !exists {
         return Ok(None);
     }
-    let raw = credentials::read(db, scope, id, issuer())?.ok_or_else(|| anyhow!("locked"))?;
+    let mut raw = credentials::read(db, scope, id, context)?;
+    if raw.is_none()
+        && context == AGENT_ISSUER
+        && matches!(
+            (scope, id),
+            (Scope::Account, "cloud-session") | (Scope::Device, "cloud-owner")
+        )
+    {
+        raw = credentials::read(db, scope, id, LEGACY_AGENT_BINDING)?;
+    }
+    let raw = raw.ok_or_else(|| anyhow!("locked"))?;
     Ok(Some(serde_json::from_str(&raw)?))
 }
 
@@ -825,6 +844,25 @@ fn drive_summary(v: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn old_agent_slots_survive_the_issuer_change_without_widening_desktop_access() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE protected_credentials(scope TEXT,slot TEXT PRIMARY KEY,sealed BLOB NOT NULL)")?;
+        for (scope, id) in [(Scope::Account, "cloud-session"), (Scope::Device, "cloud-owner")] {
+            let tx = db.transaction()?;
+            credentials::store(&tx, scope, id, LEGACY_AGENT_BINDING, r#"{"accountId":"A"}"#)?;
+            tx.commit()?;
+            assert_eq!(read_bound(&db, scope, id, AGENT_ISSUER)?.unwrap()["accountId"], "A");
+            assert!(read_bound(&db, scope, id, "https://dev.opencot.ai/realms/opencot-dev").is_err());
+            let tx = db.transaction()?;
+            credentials::store(&tx, scope, id, AGENT_ISSUER, r#"{"accountId":"B"}"#)?;
+            tx.commit()?;
+            assert_eq!(read_bound(&db, scope, id, AGENT_ISSUER)?.unwrap()["accountId"], "B");
+        }
+        Ok(())
+    }
 
     #[test]
     fn stale_or_consumed_login_is_discarded() {
