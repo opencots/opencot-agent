@@ -18,6 +18,7 @@ export function desktopAction(op,frame){
     return {action:kind,target:{ref:node.ref},...(kind==='set_text'?{text:op.text}:{})}
   }
   ensure(frame.lane==='visual',bad)
+  if(frame.capabilities)ensure(Array.isArray(frame.capabilities)&&frame.capabilities.includes(kind),bad)
   const point=(x,y)=>{
     ensure(Number.isInteger(x)&&Number.isInteger(y)&&x>=0&&x<frame.width&&y>=0&&y<frame.height,bad)
     return {point:{space:'capture_px',x,y}}
@@ -96,7 +97,7 @@ export function nextPrompt(run,observation,assessment,shared=[],guidance,stage){
       '【执行】按照指定步骤和当前观察选择一个动作。只返回 {"step":1,"action":{"kind":"动作",...}}，step 是计划步骤编号，从 1 开始。失败时参考最新状态换方案。':
       '规划阶段。根据新观察修正剩余计划，失败时换方案。只返回 {"plan":["待办"],"action":{"kind":"动作",...}}，每次一个动作。')+
     (run.lane==='visual'?'可用 click(x,y,count=1或2)、drag(x,y,toX,toY)、scroll(x,y,direction,amount整数1到10)、type(text)、key(key)、hotkey(key)。'+
-      (run.clipboard?'仅在用户要求时可用 paste(text) 同时改写剪贴板并输入该文本。':'')+'使用截图原始像素。按键 '+
+      (run.clipboard?'仅在用户要求时可用 paste(text) 同时改写剪贴板并输入该文本。':'')+(observation.capabilities?'以上动作仅限此窗口支持的 '+observation.capabilities.join('、')+'。':'')+'使用截图原始像素。按键 '+
       keys.join(',')+'，快捷键 '+shortcuts.join(','):
       '只能使用给出的控件 ref 和 actions 中的 kind，set_text 另带 text。')+
     (observation.receipt?'要返回桌面，请先请求 {"kind":"observe"} 获取新观察。':'')+

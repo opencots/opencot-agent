@@ -6,23 +6,41 @@ import {dirname} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {ensure} from './work-files.mjs'
 
-const file=fileURLToPath(new URL('../runtime/opencot-desktop.exe',import.meta.url))
+const {platform,arch}=process
+const file=fileURLToPath(new URL(platform==='linux'?'../portable/desktop-x11.py':
+  platform==='darwin'?'../runtime/opencot-desktop-mac':'../runtime/opencot-desktop.exe',import.meta.url))
+const python='/usr/bin/python3'
+export const desktopType=platform==='win32'&&arch==='x64'?'windows':platform==='darwin'&&arch==='arm64'?'mac':
+  platform==='linux'&&['x64','arm64'].includes(arch)?'x11':null
+const hints={
+  windows:'请安装完整的 Windows x64 版本。',
+  mac:'需要 macOS 15 或更新版本、Apple Silicon、已解锁的用户桌面、屏幕录制与辅助功能授权。',
+  x11:'需要本机未锁定的 X11 桌面、系统 Python 3 和 X11 运行库，不支持 Wayland、SSH 或 root。'
+}
+export const desktopHint=hints[desktopType]||'当前平台未提供原生控制器。'
 const stopped='原生控制器已断开。若动作已发出，请先人工核对，不能自动重试。'
 const failed='窗口不可用，或控件、焦点、权限已变化。请重新预览。'
 const valid=op=>['health','windows','observe','act'].includes(op)
 export function nativeAvailable(){
-  return process.platform==='win32'&&process.arch==='x64'&&lstatSync(file,{throwIfNoEntry:false})?.isFile()===true
+  if(!desktopType||!lstatSync(file,{throwIfNoEntry:false})?.isFile())return false
+  if(platform!=='win32'&&!process.getuid?.())return false
+  return platform!=='linux'||!!(lstatSync(python,{throwIfNoEntry:false})&&
+    /^:\d{1,4}(\.\d{1,2})?$/.test(process.env.DISPLAY)&&!process.env.WAYLAND_DISPLAY&&
+    !process.env.SSH_CONNECTION&&(!process.env.XDG_SESSION_TYPE||process.env.XDG_SESSION_TYPE==='x11'))
 }
 
 // The binary path and arguments are fixed. One stdin/stdout pair belongs to
 // this process only. A partial write or timeout is terminal, never a retry.
 export class NativeDesktop{
   constructor(onClose){
-    ensure(nativeAvailable(),'当前安装缺少 Windows 原生控制器，请安装完整的 Windows x64 版本。')
+    ensure(nativeAvailable(),desktopHint)
     const env={}
-    for(const key of ['SystemRoot','WINDIR','TEMP','TMP','ProgramFiles','SystemDrive'])
+    const allowed=platform==='win32'?['SystemRoot','WINDIR','TEMP','TMP','ProgramFiles','SystemDrive']:
+      platform==='linux'?['DISPLAY','XAUTHORITY','HOME']:[]
+    for(const key of allowed)
       if(process.env[key])env[key]=process.env[key]
-    this.child=spawn(file,[],{cwd:dirname(file),env,windowsHide:true,stdio:['pipe','pipe','ignore']})
+    this.child=spawn(platform==='linux'?python:file,platform==='linux'?['-I','-S','-B',file]:[],
+      {cwd:dirname(file),env,windowsHide:true,stdio:['pipe','pipe','ignore']})
     this.onClose=onClose
     this.seq=0
     this.pending=new Map()

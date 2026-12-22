@@ -43,6 +43,27 @@ jobs:
           mkdir -p runtime
           tar -xzf "$RUNNER_TEMP/${{ matrix.target }}.tar.gz" -C runtime opencot-host-core platform.json kernel-tree
           test "$(git rev-parse HEAD:kernel)" = "$(cat runtime/kernel-tree)"
+      - name: Build Apple Silicon desktop helper
+        if: runner.os == 'macOS'
+        run: node scripts/build-desktop-mac.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: runner.os == 'macOS'
+        with:
+          name: desktop-darwin-arm64
+          path: |
+            runtime/opencot-desktop-mac
+            runtime/desktop-mac-sha
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify desktop controller on a private X server
+        if: runner.os == 'Linux' && hashFiles('portable/desktop-x11.py') != ''
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libx11-6 libxtst6 libxss1 libxres1 libxcomposite1 libxext6
+          xvfb-run -a env OPENCOT_X11_FIXTURE=1 XDG_SESSION_TYPE=x11 node --test test/portable-desktop.test.mjs
+      - name: Verify macOS controller protocol
+        if: runner.os == 'macOS'
+        run: node --test test/portable-desktop.test.mjs
       - name: Install package to private prefix and exercise runtime
         run: |
           set -eu

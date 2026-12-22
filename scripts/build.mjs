@@ -15,6 +15,7 @@ const name = process.platform === 'win32' ? 'opencot-host-core.exe' : 'opencot-h
 await mkdir(dirname(binary), { recursive: true })
 await copyFile(join(target, 'release', name), binary)
 await chmod(binary, 0o755)
+if (process.platform === 'darwin' && process.arch === 'arm64') await import('./build-desktop-mac.mjs')
 if (process.platform === 'win32') {
   await import('./build-service.mjs')
   await import('./build-desktop.mjs')
