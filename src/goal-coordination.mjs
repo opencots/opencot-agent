@@ -31,9 +31,11 @@ export function assignments(spec,r,count){
   })
 }
 
-const receipt=r=>({name:r.tool.name,command:r.tool.command,input:r.tool.input,result:r.receipt})
+const toolIdentity=t=>({name:t.name,command:t.command,input:t.input,
+  ...(t.name==='mcp'?{server:t.server,tool:t.tool,args:Object.fromEntries(Object.keys(t.args).sort().map(k=>[k,t.args[k]]))}:{})})
+const receipt=r=>({...toolIdentity(r.tool),result:r.receipt})
 export function evidence(r){
-  const history=r.toolHistory?.map(({approved,shared,...record})=>record)||[]
+  const history=r.toolHistory?.map(({approved,shared,trace,...record})=>record)||[]
   if(r.shared)history.push(receipt(r))
   return history.length?history:undefined
 }
@@ -45,7 +47,8 @@ export function context(r){
 export function selectAction(r,tool){
   if(r.tool){
     r.toolHistory??=[]
-    r.toolHistory.push({...receipt(r),approved:r.approved,shared:r.shared})
+    r.toolHistory.push({...receipt(r),approved:r.approved,shared:r.shared,trace:r.toolTrace})
+    delete r.toolTrace
     delete r.approved
     delete r.receipt
     delete r.shared
@@ -60,7 +63,7 @@ function nextTool(text,r){
   catch{throw Error(badTool)}
   ensure(result&&Object.hasOwn(result,'tool')&&Object.keys(result).length===1,badTool)
   const choice=selectTool(result.tool,r)
-  if(choice)ensure(!evidence(r).some(t=>t.name===choice.name&&t.command===choice.command&&t.input===choice.input),badTool)
+  if(choice)ensure(!evidence(r).some(t=>JSON.stringify(toolIdentity(t))===JSON.stringify(toolIdentity(choice))),badTool)
   return choice
 }
 

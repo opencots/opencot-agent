@@ -89,5 +89,34 @@ export const examples=[
       "publicKey": "MCowBQYDK2VwAyEAeBKJ8kDLdW9q38PLE7ZBgKLySAhRanFgNO6pl8J6eOw=",
       "signature": "TYeXjC0UJmfd08gVTe/76tdFSNBVKwyzXY19BWMHsO8iiMsnKKCrXxmWu7IlCqOug3ru0JuoTFZrLjfxspi4Aw=="
     }
+  },
+  {
+    "ref": "github:opencots/opencot-plugins/examples/courier",
+    "bundle": {
+      "manifest": {
+        "format": "opencot.package/1",
+        "repository": "opencots/opencot-plugins",
+        "id": "courier",
+        "kind": "adapter",
+        "version": "1.0.0",
+        "name": "信使 · 独立私聊",
+        "description": "本机独立客户端向已绑定的主人私聊收发文字。每条新消息会调用模型，可能计费。需另行绑定和启动本机客户端。",
+        "permissions": [
+          "owner-dm",
+          "model",
+          "reply"
+        ],
+        "requires": {
+          "agent": "0.9.23",
+          "plugins": {}
+        },
+        "steps": [
+          "opencot.channel/1"
+        ],
+        "example": "你好，请介绍一下你的功能。"
+      },
+      "publicKey": "MCowBQYDK2VwAyEASMM48phQ/XkNUq8EfXOHXYuCR6b3AFFn1r1vkrH8hts=",
+      "signature": "YmgnB3KbAJuko8GQhGJ8TwJWU+mE6O9nwP9cBM2DQpPqrBhEJAIRB+z4b3FAmXuTq2O49G91qMKGS8Pil5jKDg=="
+    }
   }
 ]

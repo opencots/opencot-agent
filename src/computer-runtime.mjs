@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {DesktopRelay,NativeDesktop,nativeAvailable} from './native-desktop.mjs'
 import {spawn,execFile} from 'node:child_process'
 import {once} from 'node:events'
 import {randomBytes,randomUUID,createPrivateKey} from 'node:crypto'
@@ -27,19 +28,41 @@ export class ComputerRuntime{
     this.base=join(plugins.home,'computer')
     this.archive=join(this.base,sha+'.zip')
   }
+  native(relay=false,onClose){
+    windows()
+    ensure(!this.connection&&!this.nativeWorker&&!this.child,'请先断开已有控制器。')
+    const close=()=>{
+      if(this.nativeWorker!==worker)return
+      this.nativeWorker=null
+      this.connection=null
+      onClose?.()
+    }
+    const worker=relay?new DesktopRelay(close):new NativeDesktop(close)
+    this.nativeWorker=worker
+    this.connection={backend:relay?'native-bridge':'native'}
+    return worker
+  }
+  async launch(onClose){
+    const worker=this.native(false,onClose)
+    try{
+      ensure((await worker.call('health')).ready===true,'桌面尚未就绪。请解除屏保或锁定，返回交互桌面后重试。')
+    }catch(e){worker.close();throw e}
+  }
   worker(){
+    if(this.nativeWorker)return this.nativeWorker
     const w=this.plugins.workers.get('computer')
     ensure(w?.state==='ready','请先安装并启用电脑操作插件。')
     return w
   }
   info(){
-    return {connected:!!this.connection,managed:!!this.child,installed:!!lstatSync(this.archive,{throwIfNoEntry:false})?.isFile(),
+    return {connected:!!this.connection,managed:!!this.child||!!this.nativeWorker,nativeAvailable:nativeAvailable(),
+      backend:this.connection?.backend||(this.connection?'noca':undefined),installed:!!lstatSync(this.archive,{throwIfNoEntry:false})?.isFile(),
       enabled:this.plugins.workers.get('computer')?.state==='ready',supported:process.platform==='win32'&&process.arch==='x64'}
   }
   async call(op,args={}){
     const w=this.worker(),connection=this.connection
     ensure(connection,'请先连接电脑控制器。')
-    const result=await w.request('computer',{...args,op,connection})
+    const result=w===this.nativeWorker?await w.call(op,args):await w.request('computer',{...args,op,connection})
     ensure(this.connection===connection&&w===this.worker(),'控制器连接已变化。')
     return result
   }
@@ -152,6 +175,7 @@ export class ComputerRuntime{
     }
   }
   async stop(){
+    this.nativeWorker?.close()
     this.connection=null
     const child=this.child
     if(child?.pid&&child.exitCode===null&&child.signalCode===null){

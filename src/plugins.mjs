@@ -81,7 +81,6 @@ export class Plugins {
     this.current=current
     this.telegram=telegram
     this.catalog=new Map(official)
-    this.market=new PluginMarket(this)
     this.workers=new Map()
     this.retries=new Map()
     this.locks=new Set()
@@ -95,6 +94,8 @@ export class Plugins {
       "CREATE INDEX IF NOT EXISTS mail_state ON mail(binding,state,seq);"+
       "UPDATE mail SET state='uncertain' WHERE state='sending'")
     upgradeMail(db)
+    this.market=new PluginMarket(this)
+    this.market.adapters.resume()
     for(const row of db.prepare('SELECT id FROM installed WHERE enabled=1').all())this.launch(row.id)
     this.timer=setInterval(()=>this.tick(),300)
   }
@@ -170,7 +171,7 @@ export class Plugins {
     const label={disabled:'停用',blocked:'配置变化',offline:'离线',starting:'连接中',ready:'可用',available:'可安装'}
     return ['Telegram · '+(this.telegram()?'已绑定':'内置，待绑定'),...this.list().map(p=>p.name+' · '+label[p.state]),
       ...(this.studio?.list().map(s=>s.name+' · '+(s.enabled?'已启用技能':s.installed?'已停用技能':'可安装技能'))||[]),
-      ...(this.market?.list().map(p=>p.name+' · '+(p.enabled?'已启用':'已停用')+' · /plugin '+p.id)||[]),
+      ...(this.market?.list().map(p=>p.name+' · '+(p.enabled?'已启用':'已停用')+(p.kind==='adapter'?' · 独立渠道':' · /plugin '+p.id))||[]),
       '在本机控制台的「插件与渠道」配置官方适配器，在「插件市场」安装独立插件。'].join('\n')
   }
   async toolPrompt(text){
@@ -386,10 +387,11 @@ export class Plugins {
   }
   async pump(core,worker,row,ticket){
     const binding=worker.binding
+    const adapter=binding.channel.startsWith('adapter-')
     row??=notices(this.db,binding.id,this.tasks,Date.now())[0]??heads(this.db,binding.id,Date.now())[0]
     if(!row)return
     const message=JSON.parse(row.payload)
-    const finish=body=>this.db.prepare("UPDATE mail SET state='reply',body=? WHERE seq=?").run(body.slice(0,100000),row.seq)
+    const finish=body=>this.db.prepare("UPDATE mail SET state='reply',body=? WHERE seq=? AND state IN ('running','queued')").run(body.slice(0,100000),row.seq)
     const identity=await core.call('channel.inspect',{binding,message})
     if(!identity.authorized||(!row.dispatch&&(identity.runId!==row.run||identity.sessionId!==row.session))){
       this.db.prepare("UPDATE mail SET state='revoked' WHERE seq=?").run(row.seq)
@@ -413,7 +415,7 @@ export class Plugins {
       this.db.prepare("UPDATE mail SET state='sending' WHERE seq=?").run(row.seq)
       try{
         const receipt=await worker.request('send',{deliveryId:row.run.slice(-24)+'-'+row.part,route:this.vault.open(row.route,binding.id),
-          message:{conversationId:message.conversationId,text:chunks[row.part]}})
+          message:{conversationId:message.conversationId,text:chunks[row.part],...(adapter?{last:row.part+1>=chunks.length}:{})}})
         if(binding.channel==='feishu'&&receipt?.undelivered==='authorization'&&Object.keys(receipt).length===1)
           return sendFailed(this.db,row,true)
         required(valid(receipt))
@@ -426,7 +428,9 @@ export class Plugins {
     const group=message.conversationKind==='group'
     if(row.state==='queued'){
       try{
-        if(!group){
+        // Paired adapters only get one isolated model conversation. They cannot
+        // issue local commands, inspect model configuration or approve actions.
+        if(!group&&!adapter){
           const response=await this.fleet?.chat(binding,row.session,message.text,row.run)||this.work?.answer(binding.id,row.session,message.text)
           if(response)return finish(response)
           if(row.urgent)return finish('操作已结束或未授权。')
@@ -434,15 +438,15 @@ export class Plugins {
           if(local)return finish(local)
         }
         await prepareSession(core,row.session,false,true)
-        const selected=group?undefined:await this.models.route(core,row.session)
+        const selected=adapter?core.config:group?undefined:await this.models.route(core,row.session)
         const route=await selectModel(core,selected)
         const scope=binding.channel+':'+binding.id
-        const injectedContext=[this.tasks.continuity.context(scope,group),!group&&this.tasks.dispatch?.handoff(scope)].filter(Boolean).join('\n')||undefined
+        const injectedContext=adapter?undefined:[this.tasks.continuity.context(scope,group),!group&&this.tasks.dispatch?.handoff(scope)].filter(Boolean).join('\n')||undefined
         if(await ticket?.stopRequested())return cancel()
         if(this.closed||this.workers.get(binding.channel)!==worker||this.current()!==core)return
         const start=await core.call('channel.start',{binding,message,...route,injectedContext})
         required(start.id===row.run&&start.sessionId===row.session)
-        this.db.prepare("UPDATE mail SET state='running',started=? WHERE seq=?").run(Date.now(),row.seq)
+        this.db.prepare("UPDATE mail SET state='running',started=? WHERE seq=? AND state='queued'").run(Date.now(),row.seq)
       }catch{if(this.current()===core)finish('本轮未完成，请在本机检查模型或渠道配置。')}
       return
     }
@@ -450,7 +454,7 @@ export class Plugins {
     required(state.sessionId===row.session)
     if(state.status==='completed'){
       const text=await answer(core,row.session,row.run).catch(()=>null)
-      if(!group&&text)this.tasks.continuity.capture(binding.channel+':'+binding.id,message.text)
+      if(!group&&!adapter&&text)this.tasks.continuity.capture(binding.channel+':'+binding.id,message.text)
       return finish(text||'本轮没有文本回复。')
     }
     if(['cancelled','failed','interrupted'].includes(state.status))return finish('任务已中断，请核对后重新发起。')

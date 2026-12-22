@@ -539,7 +539,7 @@ function taskInput(form,d) {
   return {action:id?'edit':'add',id,revision,options,prompt}
 }
 
-const market=marketPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close:()=>dialogs.close()})
+const market=marketPanel({api,service:()=>data?.instance?.service,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close:()=>dialogs.close()})
 const queue=dispatchPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,dateTime,labels,close:()=>dialogs.close()})
 const library=memoryPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,dateTime,close:()=>dialogs.close()})
 const fleet=fleetPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close:()=>dialogs.close()})

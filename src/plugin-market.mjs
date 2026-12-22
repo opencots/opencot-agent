@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Independent packages are signed data. No package receives credentials,
 // runtime module access, workspace paths, or execution of its own JavaScript.
+import {PairedAdapters} from './channel-adapter.mjs'
 import {randomUUID} from 'node:crypto'
 import {version} from './profile.mjs'
 import {skill} from './skill.mjs'
@@ -31,6 +32,7 @@ export class PluginMarket{
     this.db.exec('CREATE TABLE IF NOT EXISTS external_packages('+
       'profile TEXT,id TEXT,repository TEXT,author TEXT,current TEXT,previous TEXT,enabled INTEGER,'+
       'generation TEXT,highest TEXT,digest TEXT,PRIMARY KEY(profile,id))')
+    this.adapters=new PairedAdapters(this)
   }
   row(id){
     ensure(typeof id==='string'&&/^[a-z][a-z0-9-]{1,39}$/.test(id),'请输入正确的插件 ID。')
@@ -41,7 +43,8 @@ export class PluginMarket{
   }
   show(row){
     const {meta,ref,source}=pack(row)
-    return {...meta,ref,source,enabled:!!row.enabled,rollback:!!row.previous}
+    return {...meta,ref,source,enabled:!!row.enabled,rollback:!!row.previous,
+      ...(meta.kind==='adapter'?this.adapters.status(row):{})}
   }
   list(){
     return this.rows().map(row=>{
@@ -58,7 +61,7 @@ export class PluginMarket{
         const {id,kind,ref,name,description,version,author,digest}=item
         const {repository}=parseRef(ref)
         if(typeof id!=='string'||!/^[a-z][a-z0-9-]{1,39}$/.test(id)||id==='constructor'||official.has(id)||
-          !['tool','skill','channel'].includes(kind)||typeof name!=='string'||name.length>48||!name.trim()||
+          !['tool','skill','channel','adapter'].includes(kind)||typeof name!=='string'||name.length>48||!name.trim()||
           typeof description!=='string'||!description.trim()||description.length>240||/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/u.test(name+description)||
           ![author,digest].every(value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)))continue
         const old=next.get(id)
@@ -129,6 +132,9 @@ export class PluginMarket{
   }
   async review(options){
     const entry=await loadPackage(options,this.fetcher)
+    return this.stage(entry)
+  }
+  stage(entry){
     const {row,meta}=this.check(entry)
     const listing=this.catalog.find(item=>item.ref===entry.source)
     if(listing)ensure(listing.id===meta.id&&listing.author===meta.author&&listing.digest===meta.digest,
@@ -150,6 +156,7 @@ export class PluginMarket{
     const {meta}=this.check(entry)
     ensure(options.author===meta.author,'请独立核对并确认完整的作者公钥指纹。')
     this.mutable(id)
+    if(meta.kind==='adapter')this.adapters.revoke(id)
     this.db.prepare('INSERT INTO external_packages(profile,id,repository,author,current,previous,enabled,generation,highest,digest) '+
       'VALUES(?,?,?,?,?,NULL,0,?,?,?) ON CONFLICT(profile,id) DO UPDATE SET previous=current,current=excluded.current,'+
       'enabled=0,generation=excluded.generation,highest=excluded.highest,digest=excluded.digest')
@@ -168,6 +175,7 @@ export class PluginMarket{
         this.validate(pack(row,'previous').meta)
       }
       ensure(['disable','uninstall','rollback'].includes(action))
+      if(this.adapters.find(id))this.adapters.revoke(id)
       const extra=action==='disable'?'':action==='rollback'?',current=previous,previous=NULL':',current=NULL,previous=NULL'
       this.db.prepare('UPDATE external_packages SET enabled=0,generation=?'+extra+' WHERE profile=? AND id=?').run(randomUUID(),this.profile,id)
     }
@@ -210,7 +218,9 @@ export class PluginMarket{
     ensure(this.host.push(dest.binding,dispatch,token.result),'未能加入收件人队列。')
     return {queued:true,dispatch,channel}
   }
-  async updates(){
+  // Stage verified bytes, never a moving branch name. Pairing credentials live
+  // outside this transaction, so adapters always require an individual review.
+  async updates(batch=false){
     const installed=this.list().filter(p=>p.source?.startsWith('github:'))
     const updates=[]
     const signal=AbortSignal.timeout(20000)
@@ -224,22 +234,57 @@ export class PluginMarket{
         if(next.digest!==item.digest){
           this.check(entry)
           output.available=next.version
+          if(batch){
+            if(next.kind==='adapter')output.error='独立渠道需要单独确认绑定变更。'
+            else{
+              this.mutable(id)
+              ensure(pack(this.row(id)).source===source,reviewExpired)
+              output.preview=this.stage(entry)
+            }
+          }
         }
       }catch{output.error='更新检查未通过，请手动预览该来源。'}
       return output
     }
     for(let i=0;i<installed.length;i+=3)updates.push(...await Promise.all(installed.slice(i,i+3).map(check)))
-    return {updates}
+    if(!batch)return {updates}
+    const packages=updates.filter(x=>x.preview).map(x=>x.preview)
+    const skipped=updates.filter(x=>x.error)
+    if(!packages.length)return {packages,skipped}
+    const ticket=randomUUID(),expires=Math.min(...packages.map(x=>this.tokens.get(x.review)?.expires||0))
+    ensure(expires>Date.now(),reviewExpired)
+    this.batch={ticket,expires,items:packages.map(({review,id,author})=>({review,id,author}))}
+    return {ticket,expires,packages:packages.map(({review,...item})=>item),skipped}
+  }
+  applyBatch(ticket){
+    const batch=this.batch
+    ensure(batch&&ticket===batch.ticket&&batch.expires>Date.now(),reviewExpired)
+    this.batch=null
+    this.db.exec('SAVEPOINT update_plugins')
+    try{
+      const packages=batch.items.map(item=>this.install(item.id,item))
+      // Recheck dependencies after all writes, including those installed first.
+      for(const item of packages)this.validate(item)
+      this.db.exec('RELEASE update_plugins')
+      return {packages}
+    }catch(error){
+      this.db.exec('ROLLBACK TO update_plugins; RELEASE update_plugins')
+      throw error
+    }finally{
+      for(const item of batch.items)this.tokens.delete(item.review)
+    }
   }
   async command(action,id,options={}){
     if(action==='list')return {packages:this.list()}
     if(action==='catalog')return {packages:this.catalog}
-    if(action==='updates')return this.updates()
+    if(action==='updates'||action==='batch-review')return this.updates(action==='batch-review')
     if(action==='review')return this.review(options)
-    ensure(options.confirm===true,'请先确认操作。')
+    ensure(action==='queue'||options.confirm===true,'请先确认操作。')
+    if(action==='batch-apply')return this.applyBatch(id)
     if(action==='install')return this.install(id,options)
     const row=this.row(id)
     ensure(row?.current,'请先安装独立插件。')
+    if(action!=='uninstall'&&pack(row).meta.kind==='adapter')return this.adapters.command(action,row,options)
     if(action==='run'||action==='send'){
       ensure(row.enabled,'请先启用插件。')
       return action==='run'?this.run(row,options.text):this.send(row,options)

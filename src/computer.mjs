@@ -8,10 +8,13 @@ import {goalTools} from './goal-tools.mjs'
 import {selectModel} from './core.mjs'
 import {ensure} from './work-files.mjs'
 import {digest} from './plugin-store.mjs'
+import {approvedTool,bindRoles,checkRoles,invokeStage,executionView,validateChecks,modelChanged} from './execution.mjs'
 
 const stale='窗口、授权或任务已变化，请重新观察。'
 const unknown='执行结果不明。请检查实际状态，不会自动重试。'
 const text=(s,max)=>typeof s==='string'&&s.trim().length&&s.length<=max&&!s.includes('\0')
+const invalid='模型未按分工返回有效计划、步骤或可核对的依据，请检查当前状态。'
+const stepBudget=r=>r.routing?3:2
 const terminal=['completed','cancelled','exhausted']
 const pin=s=>({name:s.name,model:s.model,providerId:s.providerId})
 const vision=s=>/(?:gpt[-.]?(?:4[o.1]|[5-9])|vision|multimodal|(?:^|-)vl(?:-|$)|gemini|claude)/i.test(s.model)
@@ -57,7 +60,9 @@ export class Computer{
     const r=this.read(id)
     const {tools,...record}=r
     const p=this.current?.id===id?this.pending:null
-    return {...record,hasTools:!!tools?.length,pending:p?{ticket:p.ticket,review:p.review,expires:p.expires}:undefined}
+    const execution=executionView(r,r.plan.map((title,i)=>({id:i+1,title,
+      state:r.state==='completed'?'completed':r.state==='review'?'review':r.step===i+1?r.state:'pending'})),r.assessed)
+    return {...record,execution,hasTools:!!tools?.length,pending:p?{ticket:p.ticket,review:p.review,expires:p.expires}:undefined}
   }
   stop(cancel=false){
     this.sequence=randomUUID()
@@ -128,10 +133,14 @@ export class Computer{
     ensure(!this.current&&!this.job&&p&&o.confirm===true&&o.ticket===p.frame.id&&shareable(p.frame)&&
       p.connection===this.runtime.connection&&p.worker===this.runtime.worker(),stale)
     const {target,lane}=p.frame
+    const routing=o.roles===undefined?undefined:bindRoles(o.roles,p.models)
+    if(routing)ensure(routing.executor.model===o.model&&routing.executor.providerId===o.providerId,
+      '接收模型必须与执行模型一致。')
     let r
     if(id){
       r=this.read(id)
-      ensure(['paused','uncertain'].includes(r.state)&&r.calls+1<r.limit,'任务已结束或预算已用完。')
+      ensure(JSON.stringify(r.routing)===JSON.stringify(routing),'请重新确认全部原角色模型，恢复时不可更改。')
+      ensure(['paused','uncertain'].includes(r.state)&&r.calls+stepBudget(r)<=r.limit,'任务已结束或预算已用完。')
       ensure(r.state!=='uncertain'||o.checked===true,'请先人工检查上次动作是否生效。')
       ensure(r.lane===lane&&r.target.app===target.app&&r.model.providerId===o.providerId&&r.model.model===o.model,stale)
       r.files=!!r.files&&!this.service&&o.files===true
@@ -139,12 +148,20 @@ export class Computer{
       r.target=target
       r.feedback='主人已核对当前状态，重新规划。切勿重复已发生的操作。'
     }else{
-      const model=p.models.find(m=>m.providerId===o.providerId&&m.model===o.model)
+      const model=routing?.executor||p.models.find(m=>m.providerId===o.providerId&&m.model===o.model)
+      if(routing)ensure(o.limit>=3,'规划、执行和验收至少需要 3 次调用。')
       ensure(model&&text(o.goal,2600)&&Number.isInteger(o.limit)&&o.limit>=2&&o.limit<=24,'请核对目标、模型和 2 至 24 次调用上限。')
       const requirements=o.goal.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
       ensure(requirements.length>=1&&requirements.length<=8,'每行一条要求，最多 8 条。')
       r={id:randomUUID(),model:pin(model),target,lane,requirements,limit:o.limit,calls:0,plan:[],events:[],evidence:[],
         tools:o.tools===true?goalTools(this.studio,false):[],files:o.files===true}
+    }
+    if(routing){
+      r.routing=routing
+      r.plan=[]
+      r.attempts??=[]
+      delete r.assessed
+      delete r.step
     }
     r.clipboard=!this.service&&process.platform==='win32'&&lane==='visual'
     r.auto=o.auto===true
@@ -171,20 +188,26 @@ export class Computer{
     signal.throwIfAborted()
     ensure(this.current===r&&this.binding.connection===this.runtime.connection&&this.binding.worker===this.runtime.worker(),stale)
   }
-  async infer(core,r,frame,signal,result){
-    this.check(r,signal)
-    ensure(r.calls<r.limit,'调用预算已用完。')
-    const models=this.studio.plugins.models
-    await models.refresh()
-    const source=models.profiles.find(s=>s.providerId===r.model.providerId&&s.model===r.model.model)
-    ensure(source&&models.supported(source),'原模型已不可用。')
-    const selection=await selectModel(core,await models.prepare(core,source))
-    this.check(r,signal)
-    r.calls++
-    this.save(r,'thinking',result?'逐项验收':'根据当前状态规划')
-    const reply=await core.call('computer.infer',{...selection,prompt:nextPrompt(r,frame,result,this.shared,this.context),png:frame.png},70000)
-    this.check(r,signal)
-    return parse(reply.text)
+  async infer(core,r,frame,signal,result,stage=result?'assessor':'executor'){
+    const check=()=>{
+      this.check(r,signal)
+      ensure(shareable(frame),stale)
+    }
+    check()
+    const phase=stage==='planner'?'制定计划':stage==='assessor'?'逐项验收':r.routing?'执行计划':'根据当前状态规划'
+    r.attempts??=Array.from({length:r.calls},()=>({status:'unknown'}))
+    const save=()=>{if(this.current===r)this.save(r,'thinking')}
+    return invokeStage({models:this.studio.plugins.models,core,stage,route:r.model,request:r,signal,check,save,
+      reserve:r.routing?(stage==='planner'?2:stage==='executor'?1:0):0,
+      unavailable:'模型调用失败。',reason:e=>e instanceof SyntaxError?invalid:'模型调用失败。',
+      invoke:async source=>{
+        const selection=await selectModel(core,source)
+        check()
+        this.save(r,'thinking',phase)
+        const prompt=nextPrompt(r,frame,result,this.shared,this.context,r.routing&&stage)
+        const reply=await core.call('computer.infer',{...selection,prompt,png:frame.png},70000)
+        return parse(reply.text)
+      }})
   }
   park(r,state,review,extra={}){
     clearTimeout(this.expiration)
@@ -194,7 +217,7 @@ export class Computer{
   }
   pause(r,reason){
     this.pending=this.current=this.frame=this.binding=this.shared=this.context=null
-    this.save(r,r.calls+1>=r.limit?'exhausted':'paused',reason)
+    this.save(r,r.calls+stepBudget(r)>r.limit?'exhausted':'paused',reason)
   }
   run(core,r,frame,execute){
     ensure(!this.job)
@@ -207,31 +230,48 @@ export class Computer{
           if(!frame)return
         }
         await this.plan(core,r,frame,signal)
-      }catch{
+      }catch(error){
         if(this.current!==r||signal.aborted)return
         if(r.state==='dispatch'){
           this.save(r,'uncertain',unknown)
           this.current=this.pending=this.frame=this.binding=this.shared=this.context=null
-        }else this.pause(r,'已暂停，请核对控制器、窗口、模型和已有记录后再继续。')
+        }else this.pause(r,[modelChanged,invalid].includes(error.message)?error.message:'已暂停，请核对控制器、窗口、模型和已有记录后再继续。')
       }finally{this.job=null}
     })
   }
   async plan(core,r,frame,signal){
     let corrections=0
+    if(r.routing&&!r.plan.length){
+      const plan=await this.infer(core,r,frame,signal,undefined,'planner')
+      this.check(r,signal)
+      ensure(Array.isArray(plan?.plan)&&Object.keys(plan).length===1&&plan.plan.length&&plan.plan.length<=10&&
+        plan.plan.every(s=>text(s,300)),invalid)
+      r.plan=plan.plan
+      this.save(r,'thinking','规划已通过结构检查，交由执行模型')
+    }
     while(r.calls<r.limit){
       this.check(r,signal)
       if(!shareable(frame))return this.pause(r,'观察过期，请重新选择窗口。')
       let next
       try{next=await this.infer(core,r,frame,signal)}
-      catch(e){if(!(e instanceof SyntaxError))throw e}
+      catch(e){if(e.message!==invalid||r.routing)throw e}
       this.check(r,signal)
       if(next&&text(next.answer,4000)&&Array.isArray(next.evidence)&&next.evidence.includes(frame.id)&&
         next.evidence.every(id=>r.evidence.some(e=>e.id===id))){
         if(r.calls>=r.limit)break
         const report=await this.infer(core,r,frame,signal,next.answer)
         const checks=report?.checks
-        if(Array.isArray(checks)&&checks.length===r.requirements.length&&checks.every(c=>c?.pass===true&&
-          text(c.note,500)&&next.evidence.includes(c.id)&&r.evidence.some(e=>e.id===c.id))&&checks.some(c=>c.id===frame.id)){
+        const visible=new Set([frame.id,...this.shared.map(x=>x.id)])
+        let assessed
+        try{
+          assessed=validateChecks(r.requirements,checks,c=>
+            next.evidence.includes(c.id)&&r.evidence.some(e=>e.id===c.id)&&(!r.routing||visible.has(c.id))&&c.id,invalid,500)
+        }catch(error){
+          if(r.routing)throw error
+          // Legacy plans can correct an incomplete assessment in the next iteration.
+        }
+        if(r.routing)r.assessed=assessed
+        if(assessed?.every(c=>c.pass)&&checks.some(c=>c.id===frame.id)){
           r.answer=next.answer
           r.checks=checks.map(({id,note},i)=>({id,note,requirement:r.requirements[i]}))
           event(r,'模型已提交验收依据，等待主人核对')
@@ -240,9 +280,12 @@ export class Computer{
         r.feedback='验收未通过。逐项核对证据编号和最新状态，补做缺失步骤。'
       }else{
         try{
-          ensure(next&&Array.isArray(next.plan)&&next.plan.length>0&&next.plan.length<=10&&next.plan.every(s=>text(s,300)))
+          if(r.routing)ensure(Number.isSafeInteger(next?.step)&&next.step>=1&&next.step<=r.plan.length&&
+            Object.keys(next).every(k=>k==='action'||k==='step'),invalid)
+          else ensure(next&&Array.isArray(next.plan)&&next.plan.length>0&&next.plan.length<=10&&next.plan.every(s=>text(s,300)))
           const op=next.action
-          if(!frame.state&&!['read','create','browser','command','search'].includes(op?.kind)){
+          if(!frame.state&&!['read','create','browser','command','search','mcp'].includes(op?.kind)){
+            if(r.routing)ensure(op?.kind==='observe'&&Object.keys(op).length===1,invalid)
             const fresh=await this.capture(r.target,r.lane,signal)
             this.check(r,signal)
             this.remember(r,fresh)
@@ -250,11 +293,13 @@ export class Computer{
           }
           const prepared=prepareAction(this.studio,r,frame,op)
           if(r.calls+2>r.limit)break
-          r.plan=next.plan
-          event(r,'申请操作',{kind:op.kind,plan:r.plan[0]})
+          if(r.routing)r.step=next.step
+          else r.plan=next.plan
+          event(r,'申请操作',{kind:op.kind,plan:r.plan[(r.step||1)-1]})
           return this.park(r,'approval',{kind:op.kind,params:prepared.review},{op,prepared,frame})
         }catch{
           this.check(r,signal)
+          if(r.routing)throw Error(invalid)
           r.feedback='动作不在授权范围、格式错误或证据不明。重新规划，禁止猜测证据。'}
       }
       event(r,'重新规划',{why:r.feedback})
@@ -265,7 +310,11 @@ export class Computer{
   async dispatch(r,p,signal){
     const {op,prepared,frame}=p
     this.check(r,signal)
-    const key=randomUUID()
+    if(r.routing){
+      await this.studio.plugins.models.refresh()
+      this.check(r,signal)
+      checkRoles(this.studio.plugins.models,r.routing)
+    }
     if(prepared.action){
       // Owner can return focus from the approval window before native preflight.
       if(frame.lane==='visual')await wait(3200,undefined,{signal})
@@ -281,6 +330,7 @@ export class Computer{
         ensure(idx>=0&&live.controls[idx])
         action=prepareAction(this.studio,r,live,{...op,ref:live.controls[idx].ref}).action
       }
+      const key=randomUUID()
       event(r,'开始派发',{kind:op.kind,key,paramsHash:digest(JSON.stringify(prepared.review))})
       this.save(r,'dispatch')
       if(prepared.clipboard){
@@ -313,9 +363,8 @@ export class Computer{
       return
     }
     // Approval pins the complete command, file or adapter review until dispatch.
-    const current=prepareAction(this.studio,r,frame,op)
-    const paramsHash=digest(JSON.stringify(prepared.review))
-    ensure(digest(JSON.stringify(current.review))===paramsHash,stale)
+    const current=approvedTool(prepareAction(this.studio,r,frame,op),prepared.review)
+    const {paramsHash,id:key}=current.trace
     this.check(r,signal)
     event(r,'开始执行工具',{kind:op.kind,key,paramsHash})
     this.save(r,'dispatch')
@@ -323,7 +372,7 @@ export class Computer{
     this.check(r,signal)
     this.save(r,'observe')
     if(receipt.verified===false)return this.pause(r,'工具返回失败，请核对实际状态。')
-    const item={id:randomUUID(),kind:op.kind,sha256:digest(JSON.stringify(receipt))}
+    const item={id:randomUUID(),kind:op.kind,sha256:current.trace.receiptHash}
     r.evidence.push(item)
     event(r,'已取得工具回执',item)
     this.park(r,'receipt',{kind:op.kind,receipt},{frame:{...item,time:Date.now(),receipt}})
@@ -331,7 +380,7 @@ export class Computer{
   async command(core,action,id,o={}){
     if(action==='list')return this.list()
     if(this.service){
-      ensure(!['launch','install','remove','open','focus'].includes(action),'请在登录用户会话中启动桌面桥接，应用请手动打开。')
+      ensure(!['launch','launch-noca','install','remove','open','focus'].includes(action),'请在登录用户会话中启动桌面桥接，应用请手动打开。')
       ensure(!o.tools&&!o.files,'系统服务连接仅允许指定窗口的操作。')
     }
     if(action==='linked')return {linked:!!this.runtime.connection&&!!id&&this.bridge===id}
@@ -378,9 +427,10 @@ export class Computer{
           return label(r)
         }
         if(action==='replan'){
-          ensure(['approval','review'].includes(r.state)&&text(o.feedback,600)&&r.calls+1<r.limit,stale)
+          ensure(['approval','review'].includes(r.state)&&text(o.feedback,600)&&r.calls+stepBudget(r)<=r.limit,stale)
           this.pending=null
           r.feedback=o.feedback
+          if(r.routing){r.plan=[];delete r.assessed;delete r.step}
           delete r.answer
           delete r.checks
           this.save(r,'thinking','主人要求重新规划')
@@ -405,11 +455,12 @@ export class Computer{
         ensure(action==='start'?!id:!!id)
         return this.begin(core,id,o)
       }
-      if(['install','remove','connect','launch','open'].includes(action)){
+      if(['install','remove','connect','launch','launch-noca','open'].includes(action)){
         ensure(o.confirm===true,'请确认本次操作。')
         this.preview=this.windows=null
         if(action==='open')await launchApp(o.app)
-        else if(action==='launch')await this.runtime.start()
+        else if(action==='launch')await this.runtime.launch(()=>this.stop())
+        else if(action==='launch-noca')await this.runtime.start()
         else if(action==='connect'){
           const health=await this.runtime.connect(o)
           if(health?.ready===false){

@@ -42,7 +42,12 @@ const help = 'opencot-agent ' + version + '\n' + [
   '    install starts at boot. disable switches to manual startup.',
   '    On install/refresh supply required model and bot credentials via environment.',
   '  plugin refresh|search|list|install|configure|enable|disable|update|rollback|uninstall|probe|queue|retry|tool|inject|attachment ID [TEXT]',
+  '  mcp list | mcp register ID --confirm (trusted local .mjs entry, sha256, tools via JSON stdin)',
+  '  mcp enable|disable|remove ID --confirm | mcp review ID TOOL (JSON arguments via stdin)',
+  '  mcp call ID TICKET --confirm',
+  '  plugin external-bind|external-unbind ID --confirm | plugin external-queue ID | plugin external-retry ID SEQ --confirm',
   '  plugin catalog | plugin review [github:owner/repository@ref] | plugin external-list | plugin external-updates',
+  '  plugin external-batch-review | plugin external-batch-apply TICKET --confirm',
   '  plugin external-install|external-send ID --confirm (JSON stdin) | plugin external-run ID TEXT --confirm',
   '  plugin external-enable|external-disable|external-rollback|external-uninstall ID --confirm',
   '  studio learning | studio workflow ID | studio offer --confirm (JSON stdin)',
@@ -58,7 +63,8 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  fleet grant|join --confirm (JSON stdin) | fleet revoke|leave|unschedule|pause|cancel [ID] --confirm',
   '  computer bridge --confirm  Link a logged-in Windows user session to the local Agent',
   '  computer list|windows|show|view|stop [RUN_ID]',
-  '  computer install|launch|disconnect|remove --confirm',
+  '  computer launch|disconnect --confirm   Built-in Windows desktop controller',
+  '  computer install|launch-noca|bridge-noca|remove --confirm   Optional NOCA compatibility',
   '  computer preview|connect|open|focus|start|resume|approve|accept|share|cancel|replan [RUN_ID] --confirm (JSON stdin)',
   '  studio tracks | studio follow RUN_ID --confirm (JSON stdin)',
   '  studio hold|unhold|end ROOT_ID REVISION --confirm',
@@ -107,7 +113,7 @@ const allowed = {
   account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
-  dispatch:['confirm'], library:['confirm'], fleet:['confirm'], plugin: ['confirm'], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
+  mcp:['confirm'], dispatch:['confirm'], library:['confirm'], fleet:['confirm'], plugin: ['confirm'], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
   telegram: ['owner', 'bot', 'approval-ttl'],
   task: taskFlags, memory: ['tz', 'telegram'], service: [],
   health: [], update: [], backup: ['confirm', 'dir'],
@@ -130,7 +136,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['dispatch','library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['mcp','dispatch','library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -217,11 +223,22 @@ async function main() {
     const result=await request(home,cmd,{action,id,options})
     return console.log(JSON.stringify(result,null,flags.json?0:2))
   }
+  if(cmd==='mcp'){
+    const [action='list',id,key,...extra]=args
+    const write=['register','enable','disable','call','remove'].includes(action)
+    if(extra.length||(!write&&!['list','review'].includes(action))||Boolean(flags.confirm)!==write||
+      (action==='list')===Boolean(id)||['review','call'].includes(action)!==Boolean(key))throw Error('请核对 MCP 操作、参数及确认选项。')
+    const source=['register','review'].includes(action)
+    if(source&&process.stdin.isTTY)throw Error('请通过标准输入提供 JSON。')
+    const data=source?JSON.parse(await input(24000)):{}
+    const options=action==='review'?{tool:key,args:data}:action==='register'?{...data,confirm:true}:{ticket:key,confirm:write}
+    return console.log(JSON.stringify(await request(home,cmd,{action,id,options}),null,flags.json?0:2))
+  }
   if(cmd==='computer'){
     const [action='list',id,...extra]=args
-    if(action==='bridge'){
+    if(['bridge','bridge-noca'].includes(action)){
       if(id||flags.confirm!==true)throw Error('本机桌面桥接需要 --confirm。')
-      return (await import('./computer-bridge.mjs')).bridge(home)
+      return (await import('./computer-bridge.mjs')).bridge(home,action==='bridge-noca')
     }
     if(extra.length)throw Error('请核对任务编号。')
     const options=['preview','connect','open','focus','start','resume','approve','accept','share','replan'].includes(action)?
@@ -239,10 +256,19 @@ async function main() {
     options.confirm=!!flags.confirm
     return console.log(JSON.stringify(await request(home,cmd,{action,id,options}),null,flags.json?0:2))
   }
+  if(cmd==='plugin'&&['external-bind','external-unbind','external-retry','external-queue'].includes(args[0])){
+    const [action,id,seq,...extra]=args
+    if(!id||extra.length||Boolean(flags.confirm)===(action==='external-queue')||Boolean(seq)!==(action==='external-retry'))throw Error('请核对独立渠道命令和 --confirm。')
+    if(action==='external-bind'&&process.stdin.isTTY)throw Error('请从标准输入提供主人和私聊编号，妥善保管返回的一次性凭据。')
+    const options=action==='external-bind'?JSON.parse(await input(4096)):{}
+    if(seq){if(!/^[1-9][0-9]{0,14}$/.test(seq))throw Error('无效消息序号。');options.seq=Number(seq)}
+    options.confirm=!!flags.confirm
+    return console.log(JSON.stringify(await request(home,cmd,{action,id,options}),null,flags.json?0:2))
+  }
   if(cmd==='plugin'&&(args[0]?.startsWith('external-')||['catalog','review'].includes(args[0]))){
     const [verb,id,...tail]=args
     const action=verb.startsWith('external-')?verb:'external-'+verb
-    const read=['external-catalog','external-review','external-list','external-updates'].includes(action)
+    const read=['external-catalog','external-review','external-list','external-updates','external-batch-review'].includes(action)
     if(Boolean(flags.confirm)===read||(!read&&!id)||(read&&id&&action!=='external-review')||(tail.length&&action!=='external-run'))
       throw Error('请核对插件命令和 --confirm。')
     let options={}

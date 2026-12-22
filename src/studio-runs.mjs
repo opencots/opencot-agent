@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {draftGoal,goalRequest,executeGoal,goalDetail,extendBudget,isGoalError,goalProblem} from './goals.mjs'
 import {diagnosis} from './studio-control.mjs'
+import {checkRoles} from './execution.mjs'
 import {canImprove,improvement,compare,comparison,adopt} from './skill-evolution.mjs'
 import {suggestMemory,checkMemory,candidate} from './studio-focus.mjs'
 import {goalTools,toolDetail,decideTool} from './goal-tools.mjs'
@@ -116,7 +117,7 @@ export class StudioRuns{
     ensure(n<16,'已有 16 个任务排队，请稍后提交。')
   }
   async goal(options,session,preview=false){
-    ensure(preview||(!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools&&!options.continuous&&!options.teamwork&&!options.channels),'请先预览材料、记忆和工具选项。')
+    ensure(preview||(options.roles===undefined&&!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools&&!options.continuous&&!options.teamwork&&!options.channels),'请先预览材料、记忆和工具选项。')
     const request=await goalRequest(this.studio.plugins.models,options,session)
     if(typeof session==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(session))request.originSession=session
     if(options.reference){
@@ -199,7 +200,10 @@ export class StudioRuns{
     if(action==='improve')return improvement(this.studio,row)
     if(action==='compare')return compare(this,row,options)
     if(action==='adopt')return adopt(this,row,options)
-    if(action==='approve'||action==='share')return decideTool(this,row,action,options)
+    if(action==='approve'||action==='share'){
+      checkRoles(this.studio.plugins.models,row.request.routing)
+      return decideTool(this,row,action,options)
+    }
     if(action==='lesson'){
       ensure(row.kind==='goal'&&row.state==='completed'&&row.request.passed===true&&row.request.lesson,'没有可保存的复核经验。')
       return candidate(this.studio,'lesson',options.text,'目标复核 · '+id.slice(0,8))
@@ -312,7 +316,7 @@ export class StudioRuns{
       if(job.cancelled)finish('cancelled')
       else if(job.stalled)finish('interrupted',paused)
       else if(!signal.aborted&&!this.closed&&kind==='goal'&&goalProblem(e.message)==='model'&&
-          cleanCheckpoint(request,outputs)&&(request.retryCount||0)<retryBackoff.length){
+          !request.routing&&cleanCheckpoint(request,outputs)&&(request.retryCount||0)<retryBackoff.length){
         // 'model' means preflight failed, not an unconfirmed request. Keep
         // the same immutable model pins, call budget and reviewed materials.
         const now=Date.now()

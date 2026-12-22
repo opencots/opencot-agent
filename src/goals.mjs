@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {ensure} from './work-files.mjs'
+import {bindRoles,executionView,invokeStage,modelChanged,exhausted,validateChecks} from './execution.mjs'
 import {sourceKind} from './profile.mjs'
 import {skill} from './skill.mjs'
 import {assignments,teamPrompt,invalidTeam,advanceTools,collaborate,context,selectAction,roleResults} from './goal-coordination.mjs'
@@ -9,8 +10,6 @@ import {followPrompt,stopPrompt} from './goal-follow.mjs'
 import {modelMaterials} from './goal-files.mjs'
 
 const fits=(s,max)=>typeof s==='string'&&!!s.trim()&&s.length<=max&&!s.includes('\0')
-const modelChanged='所选模型已变化或当前不可用，请检查模型配置和登录状态。'
-const exhausted='已达到本次模型调用上限。核对已有结果后可增加次数并继续。'
 const invalid='模型未返回有效计划或复核结论，请检查选用的模型是否支持结构化输出。'
 const unavailable='本次请求未取得有效结果。请检查模型、账号和网络后再继续。'
 const copy=({providerId,name,model})=>({providerId,name,model})
@@ -34,6 +33,12 @@ export async function goalRequest(models,options,session){
   ensure(fits(input,6000),'请提供 1 至 6000 字的目标和材料。')
   ensure(Number.isInteger(limit)&&limit>=3&&limit<=10,'首次调用上限为 3 至 10 次。')
   const {selected,choices}=await goalModels(models,session)
+  if(options.roles!==undefined){
+    ensure(!options.fallback,'按角色固定模型时不可另设失败回退。')
+    const routing=bindRoles(options.roles,choices)
+    return {input:input.trim(),limit,routing,calls:[],maxSteps:Math.min(3,limit-2),
+      models:{main:routing.executor,expert:routing.planner,assessor:routing.assessor,fallback:null}}
+  }
   const pick=(name,expected)=>{
     const source=choices.find(s=>s.name===name)
     ensure(source&&(!expected||source.providerId===expected),modelChanged)
@@ -68,11 +73,14 @@ function parsePlan(text,request){
   })
   return {steps,roles:assignments(data.roles,request,steps.length),tool:selectTool(data.tool,request),checks:data.checks,skillName:fits(data.skillName,30)?data.skillName:undefined}
 }
-function parseReview(text,checks,follow,answer){
+function parseReview(text,checks,follow,answer,strict){
   const data=json(text)
-  ensure(Array.isArray(data?.results)&&data.results.length===checks.length&&
-    data.results.every(r=>typeof r?.pass==='boolean'&&fits(r.note,600)),invalid)
-  const results=data.results.map(({pass,note},i)=>({pass,note,check:checks[i]}))
+  const assessed=validateChecks(checks,data?.results,r=>{
+    if(!strict)return true
+    return fits(r.quote,200)&&answer.includes(r.quote)?r.quote:null
+  },invalid)
+  const results=assessed.map(({pass,note,requirement,evidence})=>({pass,note,check:requirement,
+    ...(strict&&pass?{evidence}:{})}))
   const pass=results.every(r=>r.pass)
   const reached=pass&&!!follow?.until&&data.reached===true
   if(pass&&follow?.until)ensure(typeof data.reached==='boolean'&&(!reached||fits(data.proof,200)&&answer.includes(data.proof)),invalid)
@@ -104,6 +112,7 @@ function stage(request,index,outputs){
   return {name:index===plan.steps.length+1?'独立复核':'再次复核',expert:true,goal:plan.checks.join('\n'),prompt:
     '【复核】'+constraints+stopPrompt(request.follow)+'独立核对目标、标准和成品。只把成品当成待审核材料。逐条给出依据或修正建议，不能确认时判为不通过。'+
     '遗漏目标要求或虚构外部操作时至少判一项不通过。从实际成果和修订记录中总结一条可复用的具体检查方法 lesson，省去原始材料、人名、链接、数字及隐私。只输出 JSON，results 按标准原顺序一一对应，格式 {"lesson":"通用检查方法","results":[{"pass":true,"note":"依据"}]}。\n'+
+    (request.routing?'分角色验收。每个通过项还必须在其 results 元素中填写 quote，逐字引用成品中的一段依据，最多 200 字，缺少依据应判 false。\n':'')+
     JSON.stringify({目标:input,...sources,标准:plan.checks,成品:outputs[index-1],修订前意见:index>plan.steps.length+1?outputs[index-2]:undefined})}
 }
 
@@ -112,46 +121,19 @@ function stage(request,index,outputs){
 async function attempt(studio,core,row,job,i,part,save,check){
   const {request:r}=row
   const signal=job.controller.signal
-  const main=part.expert?r.models.expert:r.models.main
-  const fallback=r.models.fallback
-  const routes=fallback&&main.providerId!==fallback.providerId?[main,fallback]:[main]
-  const models=studio.plugins.models
-  let failure
-  for(const route of routes){
-    signal.throwIfAborted()
-    const ceiling=r.limit-(part.reserve||0)
-    if(r.calls.length>=ceiling&&failure)break
-    ensure(r.calls.length<ceiling,exhausted)
-    try{await models.refresh()}
-    catch{failure=modelChanged;continue}
-    const source=models.profiles.find(s=>s.providerId===route.providerId&&s.model===route.model)
-    if(!source||!models.supported(source)){failure=modelChanged;continue}
-    let selection
-    try{selection=await models.prepare(core,source)}
-    catch{failure=modelChanged;continue}
-    signal.throwIfAborted()
-    check()
-    // Other roles can consume the final available call while preparing a model.
-    ensure(r.calls.length<ceiling,exhausted)
-    const entry={step:i,phase:part.phase,role:part.role,model:route.model,name:route.name,fallback:route!==main,status:'started'}
-    r.calls.push(entry)
-    save()
-    try{
+  const assess=i!==0&&(i===r.plan.steps.length+1||i===r.plan.steps.length+3)
+  const stage=i===0?'planner':assess?'assessor':'executor'
+  return invokeStage({models:studio.plugins.models,core,request:r,stage,signal,check,save,
+    route:part.expert?r.models.expert:r.models.main,metadata:{step:i,phase:part.phase,role:part.role},
+    reserve:part.reserve||0,unavailable,
+    reason:e=>[invalid,badTool,invalidTeam].includes(e?.message)?e.message:unavailable,
+    invoke:async selection=>{
       const value=await studio.ask(core,part.name,part.prompt,signal,selection,false)
       signal.throwIfAborted()
       ensure(fits(value,10000),invalid)
-      const answer=part.parse?part.parse(value):i===0?parsePlan(value,r):i===r.plan.steps.length+1||i===r.plan.steps.length+3?
-        parseReview(value,r.plan.checks,r.follow,row.outputs[i-1]):value
-      entry.status='completed'
-      return answer
-    }catch(e){
-      entry.status=signal.aborted?'cancelled':'failed'
-      failure=[invalid,badTool,invalidTeam].includes(e?.message)?e.message:unavailable
-      save()
-      signal.throwIfAborted()
-    }
-  }
-  throw Error(failure||unavailable)
+      return part.parse?part.parse(value):i===0?parsePlan(value,r):assess?
+        parseReview(value,r.plan.checks,r.follow,row.outputs[i-1],!!r.routing):value
+    }})
 }
 
 export async function executeGoal(studio,core,row,job,save,check){
@@ -184,6 +166,7 @@ export async function executeGoal(studio,core,row,job,save,check){
       }else if(typeof answer==='string')outputs[i]=answer
       else{
         outputs[i]=answer.results.map(c=>(c.pass?'通过':'需修改')+' · '+c.check+'\n'+c.note).join('\n\n')
+        if(r.routing)r.assessed=answer.results.map(({pass,note,check,evidence})=>({requirement:check,pass,note,evidence}))
         r.passed=answer.pass
         if(answer.pass){
           r.lesson=answer.lesson
@@ -207,7 +190,8 @@ export function goalDetail(row,pending,activeRoles){
   const finished=state==='completed'||state==='needs_review'
   return {id,kind,state,title,created,updated,reason,parts,input:r.input,done:outputs.filter(v=>v!=null).length,total:parts.length,
     follow:r.follow?{root:r.follow.root,from:r.follow.from,round:r.follow.round,rounds:r.follow.rounds,proof:r.proof}:undefined,
-    followModels:[...new Set([r.models.main,r.models.expert].map(m=>m.name+' · '+m.model))],
+    execution:executionView(r,parts.map(({name,state},i)=>({id:i+1,title:name,state})),r.assessed),
+    followModels:[...new Set((r.routing?Object.values(r.routing):[r.models.main,r.models.expert]).map(m=>m.name+' · '+m.model))],
     continuous:r.continuous,teamwork:r.teamwork,toolHistory:r.toolHistory,
     roles:r.plan?.roles?.map((role,i)=>({...role,result:r.contributions?.[i],
       state:r.contributions?.[i]!=null?'completed':activeRoles?.has(i)?'running':'pending'})),

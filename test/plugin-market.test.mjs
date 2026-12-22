@@ -131,6 +131,38 @@ test('GitHub review pins immutable bytes, no redirects or unbounded fetches, upd
   await assert.rejects(loadPackage({ref:pinned},async()=>Response.json(examples[0].bundle)),/仓库/)
 })
 
+for(const stale of [false,true])test('batch review binds bytes and '+(stale?'rolls back a partially applied stale plan':'commits once and leaves updates disabled'),async t=>{
+  const author=key()
+  let version='1.0.0'
+  const fetcher=async url=>{
+    if(url.startsWith('https://api.'))return new Response('1'.repeat(40))
+    return Response.json(signed(author,{id:url.split('/').at(-2),version}))
+  }
+  const {cmd}=setup(t,{fetcher})
+  for(const id of ['first','second']){
+    const p=await cmd('review',null,{ref:'github:example/plugin/'+id+'@main'})
+    await cmd('install',id,{...yes,review:p.review,author:p.author})
+    await cmd('enable',id)
+  }
+  version='1.0.1'
+  const {ticket,packages}=await cmd('batch-review')
+  assert.equal(packages.length,2)
+  assert.ok(packages.every(x=>x.digest&&!x.review&&x.previousVersion==='1.0.0'))
+  version='1.0.2'
+  await assert.rejects(cmd('batch-apply',ticket,{}),/确认/)
+  if(stale){
+    await cmd('disable','second')
+    await assert.rejects(cmd('batch-apply',ticket),/过期/)
+    assert.ok((await cmd('list')).packages.every(x=>x.version==='1.0.0'&&!x.rollback))
+    assert.equal((await cmd('list')).packages[0].enabled,true)
+  }else{
+    const result=await cmd('batch-apply',ticket)
+    assert.ok(result.packages.every(x=>x.version==='1.0.1'&&!x.enabled&&x.rollback))
+    assert.equal((await cmd('rollback','first')).version,'1.0.0')
+  }
+  await assert.rejects(cmd('batch-apply',ticket),/过期/)
+})
+
 test('channel plugins preview first, validate the same bound DM again and consume the send token once',async t=>{
   const {cmd,host,install}=setup(t)
   const events=[]
@@ -166,7 +198,7 @@ test('catalog refresh is passive, filters unexpected origins and binds previews 
   const item={...inspect(bundle),ref}
   market.sync([null,{...item,id:'other',ref:'file:///ignored'},{...item,script:'ignored'}])
   const listings=(await cmd('catalog')).packages
-  assert.equal(listings.length,4)
+  assert.equal(listings.length,examples.length+1)
   assert.equal(requests,0)
   assert.equal(listings.at(-1).script,undefined)
   assert.equal((await cmd('review',null,{ref})).author,item.author)

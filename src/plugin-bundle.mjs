@@ -26,7 +26,14 @@ export function manifest(m){
   required(string(m.repository,170)&&/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9_.-]{0,99}$/.test(m.repository))
   required(string(m.id,40)&&id.test(m.id)&&m.id!=='constructor'&&string(m.name,48)&&!m.name.includes('\n'))
   required(string(m.description,240)&&string(m.version,20)&&version.test(m.version)&&string(m.example,500))
-  required(['tool','skill','channel'].includes(m.kind))
+  required(['tool','skill','channel','adapter'].includes(m.kind))
+  if(m.kind==='adapter'){
+    required(JSON.stringify(m.permissions)===JSON.stringify(['owner-dm','model','reply']))
+    required(fields(m.requires,'agent plugins')&&compareVersions(m.requires.agent,'0.9.23')>=0&&
+      record(m.requires.plugins)&&Object.keys(m.requires.plugins).length===0)
+    required(JSON.stringify(m.steps)===JSON.stringify(['opencot.channel/1']))
+    return m
+  }
   const model=m.kind==='skill',channel=m.kind==='channel'
   const scopes=model?['text','model']:channel?['text','owner-message']:['text']
   required(JSON.stringify(m.permissions)===JSON.stringify(scopes))

@@ -5,11 +5,13 @@ import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {request} from './ipc.mjs'
+import {NativeDesktop} from './native-desktop.mjs'
 import {ComputerRuntime} from './computer-runtime.mjs'
 import {ensure} from './work-files.mjs'
 
-export async function bridge(home){
+export async function bridge(home,legacy=false){
   ensure(process.platform==='win32'&&process.env.LOCALAPPDATA,'需要当前 Windows 用户会话。')
+  if(!legacy)return nativeBridge(home)
   const id=randomUUID()
   const invoke=(action,options)=>request(home,'computer',{action,id,options})
   const info=await invoke('list')
@@ -34,5 +36,34 @@ export async function bridge(home){
     await invoke('disconnect',{confirm:true}).catch(()=>{})
     process.off('SIGINT',stop)
     process.off('SIGTERM',stop)
+  }
+}
+
+async function nativeBridge(home){
+  const state=await request(home,'computer',{action:'list'})
+  ensure(state.service&&!state.connected,'只有未连接的 Windows 系统服务需要桌面桥接。普通实例请使用 computer launch --confirm。')
+  const worker=new NativeDesktop()
+  let id,receipt,done=false
+  const stop=()=>{done=true;worker.close()}
+  process.once('SIGINT',stop)
+  process.once('SIGTERM',stop)
+  try{
+    ensure((await worker.call('health')).ready===true,'当前没有可用的交互桌面。')
+    ;({id}=await request(home,'desktop',{action:'attach',options:{confirm:true}}))
+    console.log('已通过本机管道连接原生控制器，按 Ctrl+C 断开。')
+    while(!done&&!worker.closed){
+      const {packet,closed}=await request(home,'desktop',{action:'next',id,options:receipt})
+      receipt=undefined
+      if(closed||done)break
+      if(!packet)continue
+      const {seq,op,args}=packet
+      try{receipt={seq,ok:true,data:await worker.call(op,args)}}
+      catch{receipt={seq,ok:false}}
+    }
+  }finally{
+    stop()
+    process.off('SIGINT',stop)
+    process.off('SIGTERM',stop)
+    if(id)await request(home,'desktop',{action:'detach',id}).catch(()=>{})
   }
 }

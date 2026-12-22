@@ -543,3 +543,9 @@ footer {padding-top:18px}
   .workspace:has(#ct-preview:not([hidden])) .stream {height:185px}
   #ct-preview img {max-height:95px}
 }
+.role-picker { margin:10px 0; padding:12px; border:1px solid var(--line); border-radius:10px }
+.role-picker .role-fields { display:none }
+.role-picker:has([name=useRoles]:checked) .role-fields { display:grid; gap:8px; padding-top:10px }
+form:has([name=useRoles]:checked) .single-model { display:none }
+.role-fields select { max-width:100%; min-width:0 }
+.role-summary p { overflow-wrap:anywhere; margin:5px 0 }

@@ -76,10 +76,10 @@ export class FollowUps{
       }
       if(!f.due||now<f.due)continue
       if(this.db.prepare("SELECT count(*) AS n FROM studio_runs WHERE profile=? AND state='queued'").get(this.profile).n>=16)break
-      const {main,expert}=last.request.models
+      const {main,expert,assessor}=last.request.models
       const follow={root:f.root,from:f.latest,round:f.issued+1,rounds:f.rounds,previous:answer,until:f.until}
       const request={input:f.direction,follow,limit:f.limit,calls:[],maxSteps:Math.min(3,f.limit-2),continuous:true,
-        models:{main,expert,fallback:null}}
+        routing:last.request.routing,models:{main,expert,assessor,fallback:null}}
       this.db.exec('BEGIN IMMEDIATE')
       try{
         const result=runs.insert('goal','跟进 '+follow.round+'/'+f.rounds+' · '+f.direction.replace(/\s+/g,' ').slice(0,52),request,1)

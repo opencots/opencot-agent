@@ -47,7 +47,7 @@ export async function listen(home, handle, onListening) {
     socket.once('close', () => clients.delete(socket))
     socket.setTimeout(10_000, () => socket.destroy())
     receive(socket, 7 * 1024 * 1024, async packet => {
-      if(packet?.method!=='node'&&JSON.stringify(packet).length>(packet?.method==='chat'&&packet.attachment?1600000:512*1024))return socket.destroy()
+      if(packet?.method!=='node'&&packet?.method!=='desktop'&&JSON.stringify(packet).length>(packet?.method==='chat'&&packet.attachment?1600000:512*1024))return socket.destroy()
       if (packet?.token !== token) return socket.destroy()
       socket.setTimeout(0)
       let result
@@ -86,7 +86,7 @@ export async function request(home, method, values = {}) {
     const socket = createConnection(endpoint(home, token))
     socket.once('error', reject)
     socket.once('close', () => reject(new Error('Service disconnected.')))
-    socket.setTimeout(['fleet','computer','studio','chat','plugin','thread', 'update', 'backup','account','wallet'].includes(method) ? 390_000 :
+    socket.setTimeout(['fleet','computer','mcp','studio','chat','plugin','thread', 'update', 'backup','account','wallet'].includes(method) ? 390_000 :
       method==='conversation' && values.action==='history'?75000:10000,
       () => socket.destroy(new Error('Local request timed out.')))
     socket.once('connect', () => socket.write(JSON.stringify({ ...values, method, token }) + '\n'))

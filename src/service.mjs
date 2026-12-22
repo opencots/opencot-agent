@@ -16,6 +16,7 @@ import { openChatModels, parseModelCommand } from './chat-models.mjs'
 import { conversations } from './workspace.mjs'
 import { lockHome, load, version } from './profile.mjs'
 import { listen, status } from './ipc.mjs'
+import { Mcp } from './mcp.mjs'
 import { Plugins } from './plugins.mjs'
 import { openTelegram } from './telegram.mjs'
 import { openTasks } from './tasks.mjs'
@@ -54,7 +55,7 @@ export async function serve(home, report, transport, host, system) {
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
-    restarts, since, lastError, active: busy.size + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active) + Number(!!plugins?.computer?.active) + Number(!!plugins?.fleet?.active),
+    restarts, since, lastError, active: busy.size + Number(!!plugins?.mcp?.lock) + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active) + Number(!!plugins?.computer?.active) + Number(!!plugins?.fleet?.active),
     plugins:plugins?.summary(), destinations:plugins?.destinations(),
     workspace: config.workspace, model: config.model, auth: config.auth,
     source:config.name, fallback:config.fallback, lastSelection:core?.lastSelection,
@@ -115,6 +116,7 @@ export async function serve(home, report, transport, host, system) {
       const closing=plugins
       plugins=undefined
       continuity=undefined
+      closing?.mcp?.close()
       await closing?.fleet?.close()
       await closing?.computer?.close()
       await closing?.studio?.runs.close()
@@ -150,7 +152,7 @@ export async function serve(home, report, transport, host, system) {
     }
     if (method === 'stop') {
       if (host) throw new Error('Use opencot-agent service stop for a Windows service.')
-      if (busy.size||plugins?.studio?.jobs||plugins?.studio?.runs.active||plugins?.computer?.active) throw new Error('A turn is running. Wait for it to finish before stopping.')
+      if (busy.size||plugins?.mcp?.lock||plugins?.studio?.jobs||plugins?.studio?.runs.active||plugins?.computer?.active) throw new Error('A turn is running. Wait for it to finish before stopping.')
       state = 'stopping'
       setTimeout(shutdown, 50)
       return { state }
@@ -177,6 +179,25 @@ export async function serve(home, report, transport, host, system) {
       mutations++
       try{return await plugins.fleet.command(core,action,id,options,remote)}
       finally{mutations--}
+    }
+    if(method==='mcp'){
+      if(remote||host||!plugins.mcp)throw Error('MCP 仅限本机普通实例。')
+      mutations++
+      try{return await plugins.mcp.command(action,id,options)}
+      finally{mutations--}
+    }
+    if(method==='desktop'){
+      const pc=plugins.computer
+      if(remote||!host||!pc)throw Error('桥接只接受本机服务的用户会话。')
+      if(action==='attach'&&options?.confirm===true&&!pc.lock&&!pc.active&&!pc.current){
+        const bridge=pc.runtime.native(true,()=>pc.stop())
+        return {id:bridge.id}
+      }
+      const bridge=pc.runtime.nativeWorker
+      if(!id||!bridge||id!==bridge.id)throw Error('桥接已断开。')
+      if(action==='next')return bridge.poll(id,options)
+      if(action==='detach'){bridge.close();return {closed:true}}
+      throw Error('无效的桥接请求。')
     }
     if(method==='computer'){
       if(remote||!plugins.computer)throw Error('电脑操作仅限本机主人。')
@@ -322,6 +343,7 @@ export async function serve(home, report, transport, host, system) {
       telegram = await openTelegram(home, config.telegram, token, current, transport, tasks, chatModels)
     }
     plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)
+    if(!host)plugins.mcp=new Mcp(tasks)
     plugins.studio=new Studio(tasks,plugins)
     plugins.computer=new Computer(plugins.studio,undefined,!!host)
     plugins.fleet=new Fleet(plugins.computer,current)

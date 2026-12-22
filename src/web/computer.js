@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {rolePicker,roleChoices,roleSummary} from './roles.js'
 export function computerPanel({api,esc,action,open,close,confirmAction,notify,form,code,refresh}){
   const call=(action,id,options)=>api('computer',{action,id,options})
   const button=(a,label,id='',primary=false)=>action('pc-'+a,label,id,primary)
@@ -14,12 +15,13 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
       '</strong><span>'+esc(n.value)+'</span></div>').join('')+'</div>'
   function page(s){
     service=s.service
-    const state=s.connected?'已连接':s.enabled?s.installed?'控制器已下载':'等待连接':'插件未启用'
-    const connect=!s.enabled?button('plugins','前往安装与启用','',true):s.connected?
-      (s.current?stop():button('windows','选择窗口','',true)+(service?'':button('open','打开应用')))+button('disconnect','断开连接'):
-      service?'<p>请在已登录的 Windows 桌面运行 <code>opencot-agent computer bridge --confirm</code>，首次会下载 NVIDIA 控制器。</p>':
-      !s.supported?'<small>可通过本机命令行连接独立控制器。</small>':s.installed?
-        button('launch','启动控制器','',true)+button('remove','移除控制器包'):button('install','下载 Windows 控制器','',true)
+    const state=s.connected?(s.backend==='noca'?'NOCA 兼容模式':'原生控制器已连接'):s.nativeAvailable?'已内置原生控制器':'等待连接'
+    const compat=s.enabled?(s.installed?button('launch-noca','启动 NOCA')+button('remove','移除 NOCA 包'):button('install','下载 NOCA 控制器')):button('plugins','安装兼容插件')
+    const connect=s.connected?(s.current?stop():button('windows','选择窗口','',true)+(service?'':button('open','打开应用')))+button('disconnect','断开连接'):
+      service?'<p>在登录用户的桌面运行 <code>opencot-agent computer bridge --confirm</code>，保持该终端打开。</p>':
+      !s.supported?'<small>原生控制器需要 Windows x64。其他平台可通过本机命令行连接兼容控制器。</small>':
+      (s.nativeAvailable?button('launch','启动原生控制器','',true):'<p>请安装完整 Windows 版本以使用内置控制器。</p>')+
+      '<details><summary>可选 · NOCA 兼容模式</summary><p>仅手动选择时使用旧控制器。</p>'+compat+'</details>'
     return '<section id="pc-home" class="panel focus-list"><div class="panel-top"><h2>电脑操作</h2><small>'+state+'</small></div>'+
       '<p>选择一个已登录的应用窗口。先在本机预览，确认后才会把内容发给选定的模型。</p>'+
       '<div class="row">'+connect+button('refresh','刷新状态')+'</div></section>'+
@@ -43,9 +45,10 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
     if(resume&&resume.lane!==lane)throw Error('请使用原来的观察模式。')
     const f=await call('preview',null,{root:windows[i].id,lane})
     const choices=resume?f.models.filter(m=>m.providerId===resume.model.providerId&&m.model===resume.model.model):f.models
-    preview={ticket:f.id,choices}
+    preview={ticket:f.id,choices,models:f.models}
     const fields=(resume?code(resume.requirements.join('\n')):'<label>任务要求<textarea name="goal" required rows="3" maxlength="2600" placeholder="每行一条，例如核对清单并补上验收日期">'+esc(draft)+'</textarea></label>')+
-      '<label>接收模型<select required name="model">'+choices.map((m,i)=>'<option value="'+i+'">'+esc(m.name+' · '+m.model)+
+      (resume?roleSummary(esc,resume.execution):rolePicker(esc,choices,choices[0]?.name))+
+      '<label class="single-model">接收模型<select required name="model">'+choices.map((m,i)=>'<option value="'+i+'">'+esc(m.name+' · '+m.model)+
         (m.vision&&lane==='visual'?' · 视觉候选':'')+'</option>').join('')+'</select></label>'+
       (lane==='visual'?'<small>按模型名称推荐视觉候选。请确认模型支持图片，无法识图时可改用控件模式。</small>':'')+
       (resume?'<p>沿用原模型与预算，剩余 '+(resume.limit-resume.calls)+' 次。已完成的动作不会自动重放。</p>':
@@ -62,7 +65,7 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
     const {kind,params}=review
     const names={click:'点击',type:'键盘输入',drag:'拖动',scroll:'滚动',key:'按键',paste:'改写剪贴板并输入相同文本',hotkey:'组合键',
       set_text:'填写控件',invoke:'触发控件',press:'按下',focus:'聚焦控件',select:'选中',expand:'展开',collapse:'收起',
-      command:'预设命令',read:'读取工作区文件',create:'新建工作区文件',browser:'读取公开页面',search:'联网搜索'}
+      mcp:'调用本地 MCP 工具',command:'预设命令',read:'读取工作区文件',create:'新建工作区文件',browser:'读取公开页面',search:'联网搜索'}
     const name=frame?.controls?.find(n=>n.ref===params.target?.ref)?.name
     const value=params.text||params.content?.data||params.keys?.join(' + ')||params.key||params.path||params.input
     return '<div class="goal-summary"><strong>'+esc(names[kind]||kind)+(name?' · '+esc(name):'')+'</strong>'+
@@ -84,7 +87,7 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
     const target=p&&(review||p.review.kind==='observation'||r.state==='review')?await call('view',id):null
     if(rev!==revision||watch&&!document.getElementById('pc-detail'))return
     open('电脑任务 · '+status[r.state],'<section id="pc-detail"><p>'+title(r.target)+'</p><small>'+esc(r.model.name)+' · 已调用 '+r.calls+' / '+r.limit+' 次</small>'+
-      '<div class="row">'+(p||running?stop():'')+button('show','刷新',id)+'</div>'+code(r.requirements.join('\n'))+
+      roleSummary(esc,r.execution)+'<div class="row">'+(p||running?stop():'')+button('show','刷新',id)+'</div>'+code(r.requirements.join('\n'))+
       (r.plan.length?'<h3>当前计划</h3><ol>'+r.plan.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ol>':'')+
       (target?'<details class="studio-part" open><summary>'+(target.receipt?'核对工具回执':'核对窗口内容')+'</summary>'+observation(target)+'</details>':'')+
       (r.answer?'<h3>候选成果</h3>'+code(r.answer)+(r.checks||[]).map(c=>'<div class="goal-summary"><strong>'+esc(c.requirement)+'</strong><p>'+esc(c.note)+
@@ -120,7 +123,7 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
     if(a==='replan')return open('要求重新规划',form('pc-replan',id,'<label>补充说明<textarea name="feedback" required maxlength="600"></textarea></label>','重新规划'))
     if(a==='open')return open('打开应用',form('pc-app','','<label>本机应用<select name="app"><option value="notepad">记事本</option><option value="calculator">计算器</option><option value="paint">画图</option><option value="excel">Excel</option></select></label>','确认打开'))
     const tips={install:'从 NVIDIA 官方下载 Windows x64 控制器包（约 79 MB），校验后保存在本机。第三方组件遵循各自许可。',
-      launch:'仅在当前交互会话启动本机电脑控制器。它有当前桌面的观察和操作权限。',remove:'删除已校验的 NVIDIA 控制器压缩包，保留任务记录。',
+      launch:'启动随安装包提供的原生控制器。仅本次登录会话可用，请只选择可授权的普通窗口。','launch-noca':'启动已独立安装的 NVIDIA 控制器。它有当前桌面的观察和操作权限。',remove:'删除已校验的 NVIDIA 控制器压缩包，保留任务记录。',
       disconnect:'接管当前任务，停止本实例启动的控制器并清理临时凭据。',cancel:'取消后无法继续。'}
     if(tips[a])return confirmAction('电脑操作',tips[a],()=>change(a,id),a==='cancel'||a==='remove')
     return change(a,key,{ticket})
@@ -128,8 +131,10 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
   async function submit(a,id,d){
     if(a==='pc-app')return change('open',null,{app:d.app})
     if(a==='pc-replan')return change('replan',id.split(':')[0],{ticket:id.split(':')[1],feedback:d.feedback})
-    const m=preview.choices[Number(d.model)]
-    return change(id?'resume':'start',id,{ticket:preview.ticket,goal:d.goal,limit:Number(d.limit),model:m.model,providerId:m.providerId,
+    const roles=resume?.execution?.routes||roleChoices(d,preview.choices)
+    const m=roles?.executor||preview.choices[Number(d.model)]
+    if(roles&&!resume&&Number(d.limit)<3)throw Error('分角色执行至少需要 3 次调用。')
+    return change(id?'resume':'start',id,{roles,ticket:preview.ticket,goal:d.goal,limit:Number(d.limit),model:m.model,providerId:m.providerId,
       checked:d.checked==='on',auto:d.auto==='on',tools:d.tools==='on',files:d.files==='on'})
   }
   return {page,click,submit,draft:value=>{draft=value||''}}

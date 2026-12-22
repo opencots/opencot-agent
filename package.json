@@ -1,6 +1,6 @@
 {
   "name": "opencot-agent",
-  "version": "0.9.20",
+  "version": "0.9.23",
   "opencotRuntime": 1,
   "description": "Standalone OpenCoT agent with a CLI and an optional authenticated HTTPS console",
   "license": "MIT",
@@ -8,7 +8,7 @@
   "bin": { "opencot-agent": "src/cli.mjs" },
   "engines": { "node": ">=22.16" },
   "repository": "github:opencots/opencot-agent",
-  "files": ["deploy/", "desktop/", "src/", "runtime/opencot-host-core*", "runtime/opencot-service.exe", "runtime/platform.json", "windows/", "scripts/", "docs/", "kernel/", "!kernel/native/target/**", "README.md", "LICENSE"],
+  "files": ["deploy/", "desktop/", "src/", "runtime/opencot-host-core*", "runtime/opencot-service.exe", "runtime/opencot-desktop.exe", "runtime/platform.json", "windows/", "scripts/", "docs/", "kernel/", "!kernel/native/target/**", "README.md", "LICENSE"],
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:installer": "node scripts/build-installer.mjs",

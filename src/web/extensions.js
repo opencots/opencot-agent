@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
+import {rolePicker,roleChoices,roleSummary} from './roles.js'
 import {computerPanel} from './computer.js'
 export function extensions({api,esc,btn,heading,open,confirmAction,notify,render,updateCount,thread,ready,offline,bound,close}){
+  let routingChoices=[]
   const tabs={plugin:'渠道和工具',computer:'电脑操作',studio:'技能与协作',plan:'分步计划',fact:'记忆审核',thread:'会话管理'}
   const titles={available:'可安装',disabled:'已停用',offline:'离线重连中',ready:'运行中',starting:'连接中',blocked:'需要重新配置',
     approval:'等待工具审批',receipt:'待核对工具回执',tool_running:'工具运行中',failed:'执行失败',needs_review:'需人工复核',pending:'未完成',queued:'等待运行',running:'正在执行',completed:'已完成',cancelled:'已取消',cancelling:'取消中',interrupted:'已中断',
     superseded:'已被更新',review:'待审核',shared:'跨私聊共享',private:'仅当前来源',sent:'已送达',uncertain:'待复核',reply:'等待发送',sending:'发送中'}
   const fieldNames={appId:'App ID',appSecret:'App Secret',clientId:'Client ID',clientSecret:'Client Secret',secret:'Secret',botId:'Bot ID',token:'iLink Bot Token'}
   const users={loopback:'demo-user',feishu:'Open ID',wecom:'User ID',wechat:'iLink User ID',dingtalk:'Staff ID 或 senderId'}
-  const info={computer:'通过 NVIDIA NOCA 连接本机桌面，由主人逐步审批。',loopback:'无需平台账号，发送模拟消息，验证完整的队列和回复流程。',feishu:'在飞书开放平台启用机器人和长连接，订阅 im.message.receive_v1。',wecom:'使用企业微信智能机器人的长连接凭据。',dingtalk:'开启企业内部应用机器人的 Stream 模式。',wechat:'使用已绑定微信账号的 iLink 凭据。',tools:'输入 count、json 或 sha256 和空格，再输入待处理的文本。',browser:'读取公开 HTTPS 网页。执行模式支持同站点交互、表单、文件和截图。',search:'输入关键词，查询 Wikipedia 和 GitHub。'}
+  const info={computer:'可选的 NOCA 兼容插件。使用内置原生控制器时无需安装。',loopback:'无需平台账号，发送模拟消息，验证完整的队列和回复流程。',feishu:'在飞书开放平台启用机器人和长连接，订阅 im.message.receive_v1。',wecom:'使用企业微信智能机器人的长连接凭据。',dingtalk:'开启企业内部应用机器人的 Stream 模式。',wechat:'使用已绑定微信账号的 iLink 凭据。',tools:'输入 count、json 或 sha256 和空格，再输入待处理的文本。',browser:'读取公开 HTTPS 网页。执行模式支持同站点交互、表单、文件和截图。',search:'输入关键词，查询 Wikipedia 和 GitHub。'}
   let tab='plugin',items=[],inspected,expanded=false,allNotices=false,sourceTodo
   const action=(a,label,id='',primary=false)=>btn('x-'+a,label,null,primary?'primary':'',id)
   const label=s=>esc(titles[s]||s)
@@ -53,14 +55,14 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     panel.id='goal-preview'
     panel.innerHTML='<p class="warning">确认后，所选模型可能收到以下原文、文件名和行号。材料将随任务保存在本机及备份中。请再次核对敏感信息。</p>'+
       '<p><strong>接收模型</strong> · '+esc(review.models.join('、'))+' · 上限 '+review.limit+' 次</p>'+
-      '<p>目标</p>'+code(review.input)+
+      roleSummary(esc,{routes:review.roles})+'<p>目标</p>'+code(review.input)+
       (review.continuous?'<p>持续推进 · 安全进度可在重启后自动续跑，可能继续消耗调用次数。每个外部操作单独审批。</p>':'')+
       (review.teamwork?'<p>动态分工 · 可并行安排 2 至 3 个独立角色。角色可能收到全部确认材料，共用上述调用上限。</p>':'')+
       (review.routes?.length?'<div class="goal-summary"><strong>主人私聊提醒</strong><p>'+esc(review.routes.map(r=>r.name).join('、'))+'</p>'+
         '<small>仅发送目标短编号和状态。'+(review.routes[0].quiet?'静默时段 '+esc(review.routes[0].quiet+' · '+review.routes[0].zone):'不设静默时段')+'</small></div>':'')+
       (review.reference?'<p>参考技能步骤</p>'+code(review.reference.join('\n')):'')+
       (review.memories?'<p>本次引用的记忆 · '+review.memories.length+' 条</p>'+(review.memories.map(code).join('')||'<small>没有找到相关的已审核记忆。</small>'):'')+
-      (review.tools?'<p>可用工具 · '+(review.continuous?'最多 3 次，每次核对后再继续':'最多 1 次')+'</p>'+code(review.tools.map(t=>({inspect:'片段统计和 JSON 校验',browser:'读取公开网页',search:'联网搜索',command:'预设命令 · '+t.command})[t.name]).join('\n'))+
+      (review.tools?'<p>可用工具 · '+(review.continuous?'最多 3 次，每次核对后再继续':'最多 1 次')+'</p>'+code(review.tools.map(t=>({inspect:'片段统计和 JSON 校验',browser:'读取公开网页',search:'联网搜索',mcp:'MCP · '+t.server+' / '+t.tool,command:'预设命令 · '+t.command})[t.name]).join('\n'))+
         '<small>仅片段统计和校验自动执行，联网和运行命令需另行批准。</small>':'')+
       review.materials.map(material).join('')+
       '<small>五分钟内有效，确认后使用此版本的材料。</small><div class="dialog-actions">'+
@@ -197,11 +199,11 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   function toolCard(r){
     const t=r.tool
     if(!t)return ''
-    const title={command:'运行预设命令',browser:'读取公开网页',search:'联网搜索',inspect:'片段统计与校验'}[t.name]
+    const title={mcp:'调用已登记的 MCP 工具',command:'运行预设命令',browser:'读取公开网页',search:'联网搜索',inspect:'片段统计与校验'}[t.name]
     const approval=r.state==='approval',receipt=r.state==='receipt'
     const json=value=>code(JSON.stringify(value,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16)))
     const detail=t.review?json(t.review):t.command?code(t.command):t.input?code(t.input):''
-    const risk=approval?(t.name==='command'?'命令将以当前系统账户运行，可能执行项目代码或修改数据。':'批准后将向外部站点发送上方请求，请核对是否含有私人信息。')+
+    const risk=approval?(t.name==='mcp'?'MCP 服务将按当前用户权限处理这些参数，请核对工具及参数。':t.name==='command'?'命令将以当前系统账户运行，可能执行项目代码或修改数据。':'批准后将向外部站点发送上方请求，请核对是否含有私人信息。')+
       '回执会保存在本机及备份中，交给模型前还需确认。':receipt?'确认后，上方回执将交给所选模型。请逐项检查是否存在隐私信息。':''
     if(t.shared&&t.receipt){
       const summary=t.name==='inspect'?t.receipt.map(v=>'片段 '+v.index+' · '+v.lines+' 行 · '+v.characters+' 字符 · '+v.bytes+' 字节'+
@@ -236,7 +238,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     const goal=r.kind==='goal'
     const outcome={started:'已发起',completed:'有结果',failed:'失败',cancelled:'取消',unknown:'未确认'}
     const usage=goal?'<details class="studio-part"><summary>模型调用 · '+r.calls.length+' / '+r.limit+' 次</summary>'+
-      r.calls.map(c=>'<p>'+esc(c.phase==='coordinate'?'核对回执':c.phase==='role'?r.roles?.[c.role]?.role:r.parts[c.step].name)+' · '+esc(c.name)+' · '+esc(c.model)+(c.fallback?' · 备用':'')+' · '+esc(outcome[c.status])+'</p>').join('')+'</details>':''
+      r.calls.map(c=>'<p>'+esc(c.phase==='coordinate'?'核对回执':c.phase==='role'?r.roles?.[c.role]?.role:r.parts[c.step]?.name||c.phase)+' · '+esc(c.name)+' · '+esc(c.model)+(c.fallback?' · 备用':'')+' · '+esc(outcome[c.status])+'</p>').join('')+'</details>':''
     const output=r.comparison?experiment(r):goal?(r.answer?'<h3>'+(done?'成果 · 已通过模型复核':'待核对的成果')+'</h3>'+code(r.answer):''):done?'<h3>'+(r.kind==='save'?'试跑通过，已保存为停用技能':r.kind==='team'?'汇总结果':'运行结果')+'</h3>'+code(r.parts.at(-1).result):''
     const steps=r.parts.map((p,i)=>'<details class="studio-part"><summary>'+esc(p.name)+' · '+label(p.state)+'</summary><p>'+esc(p.goal)+'</p>'+
       (p.result==null||(goal?r.answer&&i===r.parts.length-2:done&&i===r.parts.length-1)?'':code(p.result))+'</details>').join('')
@@ -246,7 +248,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         (r.follow.proof?'<strong>已满足停止条件 · 成果原文</strong>'+code(r.follow.proof):'')+action('openRun','查看上一轮',r.follow.from):'')+
       (r.diagnosis?'<div class="warning run-diagnosis"><strong>自动诊断 · '+esc(r.diagnosis.title)+'</strong>'+
         '<p>'+(r.diagnosis.step?'第 '+r.diagnosis.step+' 步未完成。':'')+esc(r.diagnosis.action)+'</p></div>':
-        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+output+evaluation(r)+coordination(r)+toolCard(r)+usage+steps+
+        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+roleSummary(esc,r.execution)+output+evaluation(r)+coordination(r)+toolCard(r)+usage+steps+
       (r.memories?.length?'<details class="studio-part"><summary>本次引用的记忆 · '+r.memories.length+' 条</summary>'+r.memories.map(code).join('')+'</details>':'')+
       (r.lesson?action('lesson','保存复核经验',id):'')+
       (r.canImprove?action('improve','改进原技能',id):'')+
@@ -482,11 +484,14 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
             '<small>请先绑定 Telegram，或启用渠道插件并完成一次主人私聊。</small>')+'</details></div>'+
           '<label>参考已启用技能<select name="reference"><option value="">不引用技能</option>'+
             items.skills.filter(s=>s.enabled).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.active.name)+' · v'+esc(s.installed)+'</option>').join('')+'</select></label>'+
-          select('main','常规步骤')+select('expert','规划、复杂步骤与复核','沿用常规模型')+
-          select('fallback','请求失败时的备用模型','不切换')+
+          rolePicker(esc,choices,selected)+'<div class="single-model">'+select('main','常规步骤')+select('expert','规划、复杂步骤与复核','沿用常规模型')+
+          select('fallback','请求失败时的备用模型','不切换')+'</div>'+
           '<label>调用上限 · 3 至 10 次<input required type="number" name="limit" value="7" min="3" max="10"></label>'+
           '<small>所选模型可能收到全部已确认材料及参考技能步骤。失败和备用调用均计入次数，实际费用由平台结算。未通过复核时最多修订一次。</small>',
           '提交后台任务'))
+        routingChoices=choices
+        const toggle=document.querySelector('[name=useRoles]')
+        toggle.addEventListener('change',()=>{for(const el of document.querySelectorAll('.single-model select'))el.disabled=toggle.checked})
         for(const el of document.querySelectorAll('.goal-assist input[type=checkbox]'))el.addEventListener('change',updateFiles)
         return
       }
@@ -616,8 +621,10 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       if(document.getElementById('goal-path').value.trim())throw Error('请点击「加入材料」，或清空未加入的路径。')
       if(d.reference)d.referenceReview=JSON.stringify(items.skills.find(s=>s.id===d.reference)?.active)
       d.limit=Number(d.limit)
-      d.pins={}
-      for(const key of ['main','expert','fallback']){
+      d.roles=roleChoices(d,routingChoices)
+      if(d.roles){delete d.main;delete d.expert;delete d.fallback}
+      else d.pins={}
+      if(!d.roles)for(const key of ['main','expert','fallback']){
         if(d[key]==='-')delete d[key]
         else d.pins[key]=form.elements[key].selectedOptions[0].dataset.pin
       }
@@ -629,7 +636,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       const channels=new FormData(form).getAll('channels')
       if(channels.length)d.channels=channels
       else if(d.quiet)throw Error('设置静默时段前请先勾选提醒渠道。')
-      if(files.length||d.recall||d.tools||d.continuous||d.teamwork||channels.length)return preview(form,d)
+      if(d.roles||files.length||d.recall||d.tools||d.continuous||d.teamwork||channels.length)return preview(form,d)
     }
     if(action==='resume')d.extra=Number(d.extra)
     if(action==='learn'){
