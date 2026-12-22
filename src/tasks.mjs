@@ -345,6 +345,8 @@ export class Tasks {
   }
 
   pushPolicy(dispatch, now = Date.now()) {
+    if(dispatch?.startsWith('approval-')||dispatch?.startsWith('owner-alert-'))
+      return this.ownerWork?.mayForward(this.binding,dispatch)?'send':'cancel'
     if(dispatch.startsWith('flow-'))return this.workflows?.policy(dispatch,now)??'cancel'
     if(dispatch.startsWith('project-'))return this.dispatch?.projects?.policy(dispatch,now)??'cancel'
     if(dispatch.startsWith('goal-'))return this.goalNotices?.policy(dispatch,now)??'hold'

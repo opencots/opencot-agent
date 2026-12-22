@@ -10,6 +10,7 @@ import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
 import { official, discover, location, stage, verify, vault } from './plugin-store.mjs'
 import { prepareSession, selectModel, answer } from './core.mjs'
+import {ownerReply} from './owner-reply.mjs'
 import { control, descriptor, heads, notices, NotSubmitted, sendFailed, upgradeMail } from './channel-queue.mjs'
 import { PluginMarket } from './plugin-market.mjs'
 
@@ -135,6 +136,9 @@ export class Plugins {
     const row=this.row(id)
     return row?.meta&&row.profile===this.tasks.profile?row.binding:undefined
   }
+  canNotify(id){
+    return official.get(id)?.kind==='channel'&&!!this.row(id)?.enabled&&!this.conflicts.has(id)
+  }
   destination(id){
     const binding=this.binding(id)
     if(!binding)return
@@ -142,6 +146,9 @@ export class Plugins {
   }
   destinations(){
     return [...official.keys()].filter(id=>this.destination(id)).map(id=>[id,official.get(id).name])
+  }
+  receipt(dispatch){
+    return this.db.prepare("SELECT receipt FROM mail WHERE dispatch=? AND state='sent'").get(dispatch)?.receipt
   }
   delivery(dispatch){
     return this.db.prepare('SELECT state FROM mail WHERE dispatch=?').get(dispatch)?.state
@@ -153,6 +160,7 @@ export class Plugins {
     if(!dest)return false
     const message={...JSON.parse(dest.payload),messageId:'notice-'+dispatch,text:'notice'}
     const route=this.vault.open(dest.route,binding)
+    delete route.quoted
     delete route.replyTo
     delete route.resource
     const result=this.db.prepare("INSERT OR IGNORE INTO mail(binding,dispatch,run,payload,route,state,body) VALUES(?,?,?,?,?,'reply',?)")
@@ -337,7 +345,7 @@ export class Plugins {
         if(this.workers.get(id)!==worker)throw Error('stopped')
         if(!identity.authorized)return
         const result=this.db.prepare("INSERT OR IGNORE INTO mail(binding,run,session,payload,route,state,attachment,urgent) VALUES(?,?,?,?,?,'queued',?,?)")
-          .run(row.binding,identity.runId,identity.sessionId,JSON.stringify(message),this.vault.seal(packet.route||{},row.binding),Number(!!packet.route?.resource),control(message))
+          .run(row.binding,identity.runId,identity.sessionId,JSON.stringify(message),this.vault.seal(packet.route||{},row.binding),Number(!!packet.route?.resource),control(message)||Number(binding.channel==='feishu'&&!!ownerReply(message.text,packet.route?.quoted)))
         if(result.changes)this.note(result.lastInsertRowid,id)
       },child=>{
         release?.()
@@ -419,7 +427,7 @@ export class Plugins {
     if(row.state==='reply'){
       if(row.dispatch?.startsWith('fleet-')){
         if(!this.fleet?.mayDeliver(binding.id,row.dispatch))return this.db.prepare("UPDATE mail SET state='revoked' WHERE seq=?").run(row.seq)
-      }else if(row.dispatch?.startsWith('approval-')){
+      }else if(row.dispatch?.startsWith('approval-')||row.dispatch?.startsWith('owner-alert-')){
         if(!this.work?.mayForward(binding.id,row.dispatch))return this.db.prepare("UPDATE mail SET state='revoked' WHERE seq=?").run(row.seq)
       }else if(row.dispatch&&!/^owner-[0-9a-f-]{36}$/.test(row.dispatch)){
         const policy=this.tasks.pushPolicy(row.dispatch)
@@ -447,12 +455,15 @@ export class Plugins {
         // Paired adapters only get one isolated model conversation. They cannot
         // issue local commands, inspect model configuration or approve actions.
         if(!group&&!adapter){
+          const quoted=binding.channel==='feishu'?this.vault.open(row.route,binding.id)?.quoted:undefined
+          const answer=this.work?.answer(binding.id,row.session,message.text,quoted)||this.work?.desk?.who(message.text)
+          if(answer)return finish(answer)
           const project=this.tasks.dispatch?.projects?.inbound(binding.channel,binding.id,row.session,message.text,row.run)
           if(project){
             if(!project.dispatch)return finish(project.body)
             return this.db.prepare("UPDATE mail SET state='reply',body=?,dispatch=? WHERE seq=? AND state='queued'").run(project.body,project.dispatch,row.seq)
           }
-          const response=await this.fleet?.chat(binding,row.session,message.text,row.run)||this.work?.answer(binding.id,row.session,message.text)
+          const response=await this.fleet?.chat(binding,row.session,message.text,row.run)
           if(response)return finish(response)
           if(row.urgent)return finish('操作已结束或未授权。')
           const local=this.query(message.text)||await this.models.handle(core,row.session,message.text,row.run)

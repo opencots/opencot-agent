@@ -154,6 +154,23 @@ namespace OpenCoT {
                     Call(chat,"SendOrCancel");
                     await Wait(ready);
                     Require(Field<string>(chat,"requestId")==null,"in-progress request left behind");
+                    var job=bridge.Call("send",new {session="pet-two",prompt="test-owner-win",execute=true,requestId=Guid.NewGuid().ToString("N")});
+                    PetData state=null;
+                    for(int i=0;i<100;i++){
+                        state=await bridge.Call("state",new {session="pet"});
+                        if(state.ownerPending>0)break;
+                        await Task.Delay(60);
+                    }
+                    chat.Status(state);
+                    Require(state.ownerPending==1&&Field<Button>(chat,"review").Text.Contains("在这里核对"),"owner prompt");
+                    var item=(await bridge.Call("reviews")).items.Single();
+                    Require(item.session=="pet-two","origin session");
+                    var details=await bridge.Call("inspect",new {session=item.session,reviewId=item.id});
+                    Require(details.recoverable&&details.text.Contains("checked.md"),"full review");
+                    var approval=await bridge.Call("decide",new {session=item.session,reviewId=item.id,decision="approve"});
+                    Require(approval.reply.Contains("已允许"),"approval");
+                    await job;
+                    Require((await bridge.Call("reviews")).items.Length==0,"owner request cleared");
                     Require(!chat.Visible&&!pet.Visible,"unexpected interactive window");
                     Require((await bridge.Config()).session=="pet","session persisted");
                 }

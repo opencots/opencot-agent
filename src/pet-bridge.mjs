@@ -58,13 +58,30 @@ export function companion(home,ask=request){
   const config=settings(home)
   const active=new Map()
   const sent=new Set()
-  return async ({op,session,prompt,requestId,name,execute,patch:changes,quote,attachment,draftId})=>{
+  return async ({op,session,prompt,requestId,reviewId,decision,challenge,name,execute,patch:changes,quote,attachment,draftId})=>{
     if(op==='get')return config()
     if(op==='set')return config(changes)
     if(op==='state'){
       if(session!==undefined)checkSession(session)
       try{return await ask(home,'pet',{session:session||'main',draftId})}
       catch(e){return {state:['ENOENT','ECONNREFUSED'].includes(e.code)?'stopped':'offline',model:'',notifications:[],approvals:[]}}
+    }
+    if(op==='reviews'){
+      const list=await ask(home,'work',{session:'main',action:'inbox'})
+      return {items:list.pending.map(r=>({id:r.id,session:r.session,title:r.title+' · '+r.session+' · '+r.id.slice(0,8)}))}
+    }
+    if(op==='inspect'||op==='decide'){
+      checkSession(session)
+      const action=op==='inspect'?'inspect':decision
+      if(op==='decide'&&!['approve','deny','defer','resume','dismiss'].includes(action))fail('未知审批选择。')
+      const data=await ask(home,'work',{session,id:reviewId,action,options:{via:'pet',challenge}})
+      if(op==='decide')return {reply:({approve:'已允许本次操作，等待执行结果。',deny:'已拒绝。',defer:'已暂存，24 小时内可再次核对。',resume:'文件已写入并验证。',dismiss:'已放弃。'})[action]}
+      if(!['pending','deferred'].includes(data.state)||data.expires<=Date.now())fail('此项审批已结束。')
+      const {state,recoverable,goal,workspace,tool,details,expires}=data
+      const params=JSON.stringify({任务:goal,工作区:workspace,动作:tool,参数:details},null,2)
+        .replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16))
+      return {state,challenge:data.challenge,recoverable,text:'发起会话 · '+session+'\n有效期至 '+new Date(expires).toLocaleString('zh-CN',{hour12:false})+
+        (state==='deferred'?'\n仅执行此文件操作，不继续原任务。':'\n请核对下列操作，允许后将立即执行。')+'\n\n'+params}
     }
     if(op==='sessions'){
       const {sessions}=await ask(home,'conversation',{action:'list'})

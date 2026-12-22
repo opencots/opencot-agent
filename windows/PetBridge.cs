@@ -12,6 +12,7 @@ namespace OpenCoT {
     // The bridge accepts only the local pet protocol. Conversation data,
     // prompts, and session ids never go on a command line or in pet.json.
     internal sealed class PetItem {
+        public string session { get; set; }
         public string id { get; set; }
         public string name { get; set; }
         public string kind { get; set; }
@@ -35,6 +36,11 @@ namespace OpenCoT {
         public PetItem[] themes { get; set; }
     }
     internal sealed class PetData {
+        public int ownerPending { get; set; }
+        public string ownerName { get; set; }
+        public bool loginNeeded { get; set; }
+        public string challenge { get; set; }
+        public bool recoverable { get; set; }
         public string boot { get; set; }
         public int rev { get; set; }
         public bool busy { get; set; }

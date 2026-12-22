@@ -10,7 +10,9 @@ import {sandbox} from './fixture.mjs'
 const execute=promisify(execFile)
 test('hidden WinForms desktop pet and quick chat: profiles, DPI, model, multiplex and history',
   {skip:process.platform!=='win32',timeout:90000},async t=>{
-    const {home,run,init,calls,blocked,release}=await sandbox(t,(_,prompt)=>({role:'assistant',content:prompt.includes('slow-one')?'alpha':'今日进展\n完成了新版安装包的制作。\n\n明日计划\n进行回归测试，重点核对安装、升级与数据保留。' }))
+    const {home,run,init,calls,blocked,release}=await sandbox(t,(data,prompt)=>prompt.includes('test-owner-win')&&data.messages.at(-1).role!=='tool'?
+      {role:'assistant',tool_calls:[{index:0,id:'win',type:'function',function:{name:'work_create',arguments:JSON.stringify({path:'checked.md',content:'pet-owner'})}}]}:
+      ({role:'assistant',content:prompt.includes('slow-one')?'alpha':'今日进展\n完成了新版安装包的制作。\n\n明日计划\n进行回归测试，重点核对安装、升级与数据保留。' }))
     await run(init)
     await run(['models','add','sol','--model','test-sol','--base-url',init[2],'--auth','none'])
     await run(['start'])
@@ -33,7 +35,8 @@ test('hidden WinForms desktop pet and quick chat: profiles, DPI, model, multiple
       await copyFile(join(home,'pet-sample.png'),resolve('.artifacts/pet33/quick-chat.png'))
       await copyFile(join(home,'pet-empty.png'),resolve('.artifacts/pet33/empty.png'))
     }
-    assert.deepEqual(calls.map(c=>c.model),['test-sol','test-model','test-sol'])
+    assert.deepEqual(calls.slice(0,3).map(c=>c.model),['test-sol','test-model','test-sol'])
+    assert.equal(await readFile(join(home,'workspace','checked.md'),'utf8'),'pet-owner')
     const prefs=JSON.parse(await readFile(join(home,'pet.json'),'utf8'))
     assert.equal(prefs.character,'huazhi')
     assert.equal(prefs.session,'pet')

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {OwnerDesk} from './owner-desk.mjs'
 import { randomUUID } from 'node:crypto'
 import { ensure, prepareFile } from './work-files.mjs'
 import {pathKey} from './workflows.mjs'
@@ -13,7 +14,7 @@ const validSession=s=>typeof s==='string'&&/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.tes
 
 
 export class Work {
-  constructor(tasks,plugins){
+  constructor(tasks,plugins,label){
     this.tasks=tasks
     this.plugins=plugins
     this.live=new Map()
@@ -21,6 +22,7 @@ export class Work {
     this.db.exec('CREATE TABLE IF NOT EXISTS work_log(id TEXT PRIMARY KEY, profile TEXT, session TEXT, started INTEGER, state TEXT, events TEXT);'+
       'CREATE INDEX IF NOT EXISTS work_history ON work_log(profile,session);'+
       "UPDATE work_log SET state='interrupted' WHERE state='running'")
+    this.desk=new OwnerDesk(this,label)
   }
   start(core,session,sessionId,goal,override){
     ensure(validSession(session)&&!this.live.has(session)&&!core.service,'执行模式需要本机普通实例和空闲会话。')
@@ -62,23 +64,9 @@ export class Work {
     if(!row)return {session,state:'idle',events:[]}
     return {...row,session,...(this.live.get(session)?.stop?{stopping:true}:{}),events:JSON.parse(row.events),pending:this.live.get(session)?.pending?.view}
   }
-  mayForward(binding,dispatch){
-    return [...this.live.values()].some(t=>!t.stop&&t.pending?.forward?.dispatch===dispatch&&
-      t.pending.forward.binding===binding&&t.pending.view.expires>Date.now())
-  }
-  answer(binding,session,text){
-    const match=/^\/(approve|deny) ([0-9a-f-]{36})$/.exec(text.trim())
-    if(!match)return
-    for(const t of this.live.values()){
-      const pending=t.pending,route=pending?.forward
-      if(!route||binding!==route.binding||session!==route.session||match[2]!==route.code||
-        Date.now()>=pending.view.expires||t.stop||this.plugins.delivery(route.dispatch)!=='sent')continue
-      pending.resolve(match[1]==='approve'?'approved':'denied')
-      return match[1]==='approve'?'已批准本次操作。':'已拒绝本次操作。'
-    }
-    return '审批未转交到此私聊、已结束或已过期。'
-  }
-  command(action,session,id,channel){
+  mayForward(binding,dispatch){return this.desk.policy(dispatch,binding)}
+  answer(...args){return this.desk.answer(...args)}
+  command(action,session,id,channel,via='local'){
     ensure(validSession(session))
     if(action==='status')return this.status(session,id)
     const t=this.live.get(session)
@@ -87,33 +75,29 @@ export class Work {
       ensure(id===t.id,'任务编号不匹配。')
       t.stop='cancelled'
       t.controller.abort()
-      t.pending?.resolve(t.stop)
+      t.pending?.resolve(t.stop,via)
       void t.core.call('run.cancel',{runId:t.id}).catch(()=>{})
       return {ok:true}
     }
     const p=t.pending
     if(action==='forward'){
-      ensure(p&&!p.forward&&p.view.id===id&&Date.now()<p.view.expires&&p.view.destinations.some(([key])=>key===channel))
-      const dest=this.plugins.destination(channel)
-      ensure(dest?.session&&dest.binding===this.plugins.binding(channel))
-      const code=randomUUID(),dispatch='approval-'+randomUUID()
-      const detail=JSON.stringify(p.view.details).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16))
-      const body='OpenCoT 单次审批 · '+p.view.tool+' · '+session+'\n参数（仅供核对）\n'+detail+
-        '\n截止 '+new Date(p.view.expires).toISOString()+'\n批准请回复\n/approve '+code+'\n拒绝请回复\n/deny '+code
-      ensure(body.length<=1200,'内容过长，请在本机审批。')
-      ensure(this.plugins.push(dest.binding,dispatch,body))
-      p.forward={code,dispatch,binding:dest.binding,session:dest.session}
-      p.view.forwarded=channel
-      return {queued:true}
+      ensure(p&&p.view.id===id)
+      return this.desk.forward(p,channel)
+    }
+    if(action==='defer'){
+      ensure(p&&p.view.id===id&&p.view.expires>Date.now()&&['work_create','work_replace'].includes(p.view.tool))
+      p.resolve('deferred',via)
+      return {ok:true}
     }
     ensure(['approve','deny'].includes(action)&&p&&p.view.id===id&&Date.now()<p.view.expires,'审批不存在、已过期或与当前会话不符。')
-    p.resolve(action==='approve'?'approved':'denied')
+    p.resolve(action==='approve'?'approved':'denied',via)
     return {ok:true}
   }
   request(t,tool,details){
     const timeout=tool==='work_extension'?55000:90000
     const expires=Date.now()+timeout
-    const view={id:randomUUID(),runId:t.id,session:t.session,goal:t.goal,workspace:this.tasks.config.workspace,tool,details,expires,destinations:this.plugins.destinations?.()||[]}
+    const view={id:randomUUID(),runId:t.id,session:t.session,goal:t.goal,workspace:this.tasks.config.workspace,tool,details,expires,destinations:this.desk.destinations()}
+    this.desk.register(view)
     return new Promise(resolve=>{
       const event=t.events?.at(-1)
       if(event){
@@ -122,14 +106,17 @@ export class Work {
         this.save(t)
       }
       const timer=setTimeout(()=>t.pending?.resolve('expired'),timeout)
-      t.pending={view,resolve:decision=>{
+      t.pending={view,resolve:(decision,via='local')=>{
         if(t.pending?.view!==view)return
         clearTimeout(timer)
         t.pending=null
         const outcome=Date.now()>=expires?'expired':decision
+        try{this.desk.settle(view.id,outcome,via)}catch{resolve('interrupted');return 'interrupted'}
         if(event)event.decision=outcome
         resolve(outcome)
+        return outcome
       }}
+      try{this.desk.announce(t.pending)}catch{/* Local review stays available. */}
     })
   }
   async invoke(core,p){
@@ -225,15 +212,17 @@ export class Work {
     }finally{
       t.active=null
       event.finished=Date.now()
+      this.desk.finish(event.approval,event.status)
       this.save(t)
     }
   }
   abort(core,invocationId){
     for(const t of this.live.values()){
       if(t.core===core&&(!invocationId||t.active===invocationId)){
-        t.stop='cancelled'
+        t.stop=!invocationId&&t.pending?
+          (['work_create','work_replace'].includes(t.pending.view.tool)?'deferred':'interrupted'):'cancelled'
         t.controller.abort()
-        t.pending?.resolve('cancelled')
+        t.pending?.resolve(t.stop,'runtime')
       }
     }
   }

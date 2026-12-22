@@ -141,6 +141,13 @@ export class ChatModels {
       } catch { info=null }
       this.problem=!info || (info.signedIn&&!Array.isArray(info.models))?'暂时无法获取账户模型列表。':
         !info.signedIn && this.configured.some(account)?'请重新登录 OpenCoT ID。':''
+      const primary=account(this.primary)
+      const matches=info?.signedIn&&(!primary||this.primary.accountId===info.accountId)
+      const name=info?.displayName
+      this.ownerName=matches&&typeof name==='string'&&/^[^@<>\p{C}]{1,32}$/u.test(name)?name.trim():''
+      this.loginNeeded=primary&&!!info&&!matches
+      this.accountOffline=primary&&!info
+      this.onAccount?.()
       const discovered=accountSources(info,this.configured)
       this.#allowed=new Set(discovered.map(s=>s.providerId))
       for (const s of this.configured) {

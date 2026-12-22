@@ -1,15 +1,15 @@
 # Linux、macOS 与 Docker 部署
 
-从 [v0.9.40 发布页](https://github.com/opencots/opencot-agent/releases/tag/v0.9.40) 下载所需的文件。请先核对校验值，首次启动请使用独立的空目录。保留现有目录时请先备份，在同一台机器上一次只运行一个使用该目录的实例。
+从 [v0.9.43 发布页](https://github.com/opencots/opencot-agent/releases/tag/v0.9.43) 下载所需的文件。请先核对校验值，首次启动请使用独立的空目录。保留现有目录时请先备份，在同一台机器上一次只运行一个使用该目录的实例。
 
 | 目标 | 文件 | 推荐环境 |
 | --- | --- | --- |
-| Linux x86-64 | `opencot-agent-0.9.40-linux-x64.tgz` | Ubuntu 24.04 或 Debian 13 |
-| Linux ARM64 | `opencot-agent-0.9.40-linux-arm64.tgz` | Ubuntu 24.04 或 Debian 13，64 位系统 |
-| macOS Apple Silicon | `opencot-agent-0.9.40-darwin-arm64.tgz` | macOS 15，原生 ARM64 Node |
-| 部署模板 | `opencot-agent-0.9.40-deploy.zip` | Docker Compose 或 Linux systemd 用户服务 |
+| Linux x86-64 | `opencot-agent-0.9.43-linux-x64.tgz` | Ubuntu 24.04 或 Debian 13 |
+| Linux ARM64 | `opencot-agent-0.9.43-linux-arm64.tgz` | Ubuntu 24.04 或 Debian 13，64 位系统 |
+| macOS Apple Silicon | `opencot-agent-0.9.43-darwin-arm64.tgz` | macOS 15，原生 ARM64 Node |
+| 部署模板 | `opencot-agent-0.9.43-deploy.zip` | Docker Compose 或 Linux systemd 用户服务 |
 
-直接安装需要 Node.js 22.16 以上，建议 Node.js 22.24 或 24。Linux 包使用 glibc 和 libstdc++，不适用于 Alpine/musl。macOS 包未经 Apple 公证。若系统策略禁止运行，请在本机使用对应源码自行构建。Windows 安装包、Windows 常驻服务、DPAPI 账号登录和密钥存储与自动替换运行时仍仅供 Windows 使用。Linux 本地 X11 和 Apple Silicon Mac 已支持[受限的本机截图与交互](https://github.com/opencots/opencot-agent/blob/v0.9.40/docs/portable-desktop-v25.md)。在其他平台通过环境变量提供模型 Token。请勿复制 Windows 凭据库到其他机器。
+直接安装需要 Node.js 22.16 以上，建议 Node.js 22.24 或 24。Linux 包使用 glibc 和 libstdc++，不适用于 Alpine/musl。macOS 包未经 Apple 公证。若系统策略禁止运行，请在本机使用对应源码自行构建。Windows 安装包、Windows 常驻服务、DPAPI 账号登录和密钥存储与自动替换运行时仍仅供 Windows 使用。Linux 本地 X11 和 Apple Silicon Mac 已支持[受限的本机截图与交互](https://github.com/opencots/opencot-agent/blob/v0.9.43/docs/portable-desktop-v25.md)。在其他平台通过环境变量提供模型 Token。请勿复制 Windows 凭据库到其他机器。
 
 ## 直接安装
 
@@ -17,7 +17,7 @@
 
 ```sh
 target=$(node -p 'process.platform+"-"+process.arch')
-pkg="opencot-agent-0.9.40-$target.tgz"
+pkg="opencot-agent-0.9.43-$target.tgz"
 awk -v name="$pkg" '$2 == name {print $0}' SHA256SUMS | shasum -a 256 -c - &&
   npm install --prefix "$HOME/.local" -g "./$pkg"
 export PATH="$HOME/.local/bin:$PATH"

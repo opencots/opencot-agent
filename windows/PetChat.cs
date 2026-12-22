@@ -97,7 +97,9 @@ namespace OpenCoT {
             try{await bridge.Call("seen",new {session=name,patch=new {rev}});}
             catch{if(name==current&&ack==rev)ack=0;}
         }
-        bool HasReview {get{return waiting.Length>0||workState=="waiting"||workState=="running";}}
+        int ownerPending;
+        Form reviews;
+        bool HasReview {get{return ownerPending>0||waiting.Length>0||workState=="waiting"||workState=="running";}}
         float scale;
         PetItem[] waiting=new PetItem[0];
 
@@ -259,6 +261,7 @@ namespace OpenCoT {
         }
         internal void Status(PetData d) {
             if(disposed)return;
+            ownerPending=d.ownerPending;
             waiting=d.approvals??new PetItem[0];
             bool online=d.state=="ready";
             workState=d.workState;
@@ -272,7 +275,8 @@ namespace OpenCoT {
             execute.Visible=online&&d.canRun;
             if(!online||!d.canRun)execute.Checked=false;
             review.Visible=HasReview;
-            if(workState=="waiting")review.Text="当前任务等待审批 · 去网页核对  ›";
+            if(ownerPending>0)review.Text="有 "+ownerPending+" 项操作等你确认 · 在这里核对  ›";
+            else if(workState=="waiting")review.Text="当前任务等待审批 · 去网页核对  ›";
             else if(workState=="running")review.Text="当前任务执行中 · 查看任务详情  ›";
             else if(waiting.Length>0)review.Text="有 "+waiting.Length+" 项审批待核对   ›";
             if(Visible&&online&&!busy){
@@ -284,10 +288,64 @@ namespace OpenCoT {
                 if(!peerBusy&&revision!=null&&revision!=d.boot+":"+d.rev)Reload();
             }
             subtitle.ForeColor=online?mint:muted;
-            subtitle.Text=(online?"在线":"离线 · 请在控制台启动")+"   ·   "+PetArt.Names[PetArt.Index(character)];
+            subtitle.Text=!online?"离线 · 请在控制台启动":d.loginNeeded?"模型需要重新登录":String.IsNullOrEmpty(d.ownerName)?"在线 · "+PetArt.Names[PetArt.Index(character)]:"在线 · "+(d.ownerName=="本机主人"?d.ownerName:"主人 "+d.ownerName);
             Arrange();
         }
+        // An independent non-modal window stays responsive during a chat run.
+        // Capture the reviewed id in each handler. Never reuse an old choice
+        // when the selection changes or a different session starts a task.
+        async void ReviewOwner() {
+            if(reviews!=null&&!reviews.IsDisposed){reviews.Activate();return;}
+            var win=reviews=new Form{Text=Agent.Title+" · 主人确认",ShowIcon=false,Font=regular,
+                StartPosition=FormStartPosition.CenterParent,BackColor=surface,ForeColor=ink,
+                ClientSize=new Size(Px(486),Px(472)),MinimumSize=new Size(Px(340),Px(290)),Padding=new Padding(Px(12))};
+            var list=new ComboBox {Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="待确认操作"};
+            var detail=new TextBox{ReadOnly=true,Dock=DockStyle.Fill,Multiline=true,ScrollBars=ScrollBars.Vertical,
+                BackColor=Color.White,ForeColor=ink,BorderStyle=BorderStyle.FixedSingle,AccessibleName="操作详情",TabStop=true};
+            var bar=new FlowLayoutPanel{Dock=DockStyle.Bottom,AutoSize=true,Padding=new Padding(0,Px(6),0,0)};
+            win.Controls.AddRange(new Control[]{detail,list,bar});
+            win.FormClosed+=(s,e)=>{if(reviews==win)reviews=null;};
+            win.Show(this);
+            try{
+                var items=(await bridge.Call("reviews")).items;
+                if(win.IsDisposed)return;
+                if(items==null||items.Length==0){detail.Text="当前没有待确认操作。";return;}
+                foreach(var item in items)list.Items.Add(item.title);
+                list.SelectedIndexChanged+=async delegate {
+                    int i=list.SelectedIndex;
+                    if(i<0)return;
+                    var item=items[i];
+                    while(bar.Controls.Count>0)bar.Controls[0].Dispose();
+                    detail.Text="正在核对…";
+                    try{
+                        var data=await bridge.Call("inspect",new {session=item.session,reviewId=item.id});
+                        if(win.IsDisposed||i!=list.SelectedIndex)return;
+                        detail.Text=data.text.Replace("\n","\r\n");detail.Select(0,0);
+                        bool later=data.state=="deferred";
+                        Action<string,string> addButton=(label,choice)=>{
+                            var b=Btn(label,choice=="approve"||choice=="resume");
+                            b.AutoSize=true;b.Padding=new Padding(Px(8),Px(5),Px(8),Px(5));
+                            b.Click+=async delegate{
+                                if(!bar.Enabled||i!=list.SelectedIndex)return;
+                                list.Enabled=bar.Enabled=false;
+                                try{
+                                    var reply=await bridge.Call("decide",new {session=item.session,reviewId=item.id,decision=choice,challenge=data.challenge});
+                                    if(!disposed)Note(reply.reply);
+                                    if(!win.IsDisposed)win.Close();
+                                }catch(Exception error){if(!win.IsDisposed)detail.Text=error.Message+" 请关闭后再核对。";}
+                            };
+                            bar.Controls.Add(b);
+                        };
+                        addButton(later?"执行此文件操作":"仅本次允许",later?"resume":"approve");
+                        addButton(later?"放弃":"拒绝",later?"dismiss":"deny");
+                        if(!later&&data.recoverable)addButton("稍后处理","defer");
+                    }catch(Exception error){if(!win.IsDisposed&&i==list.SelectedIndex)detail.Text=error.Message;}
+                };
+                list.SelectedIndex=0;
+            }catch(Exception error){if(!win.IsDisposed)detail.Text=error.Message;}
+        }
         void Inspect() {
+            if(ownerPending>0){ReviewOwner();return;}
             if(workState=="waiting"||workState=="running"){Continue(true);return;}
             if(waiting.Length==0)return;
             // An alert never grants a capability. Use the existing review
@@ -474,7 +532,7 @@ namespace OpenCoT {
             history.Add(prompt,true);
             history.Add("",false);
 
-            Note(executing?"正在执行，审批请到网页核对":"正在生成…");
+            Note(executing?"正在执行，需要确认时请点上方提示":"正在生成…");
             if(!executing)progress.Start();
             try {
                 var attachment=picture==null?null:new {name="截图.png",type="image/png",data=picture};

@@ -68,6 +68,7 @@ export function prepareFile(root,tool,args){
   }
   if(!check)ensure(!output.includes('\0')&&Buffer.byteLength(output)<=textLimit&&Buffer.from(output).toString()===output)
   if(!create)review.originalSha256=old.digest
+  if(tool==='work_replace')review.targetVersion=hash(JSON.stringify([old.dev,old.ino,old.mode,old.digest]))
   const verifyOriginal=()=>{
     const now=snapshot(root,args.path,create)
     ensure(now.path===path&&now.digest===old.digest&&now.ino===old.ino&&now.dev===old.dev&&now.mode===old.mode,'文件已变化，请重新读取和申请。')

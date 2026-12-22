@@ -89,7 +89,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  studio show|draft|cancel RUN_ID | studio resume RUN_ID [EXTRA_CALLS]',
   '  plan add "step one" "step two" | plan list|show|resume|cancel [ID]',
   '  chat --execute "goal"     One local execution turn with owner review',
-  '  work status|approve|deny|cancel|forward [ID] [CHANNEL] [--session NAME]',
+  '  work inbox|inspect|status|approve|deny|cancel|forward|defer|resume|dismiss [ID] [CHANNEL_OR_CHALLENGE] [--session NAME]',
   '  fact list|private|shared|forget [ID]',
   '  thread status|compact|rotate [--session NAME] | thread policy COMPACT_CHARS ROTATE_TURNS',
   '  telegram bind --owner ID [--bot ID] [--approval-ttl SECONDS]',
@@ -413,6 +413,7 @@ async function main() {
         try{options=JSON.parse(await input(32768))}catch{throw Error('请输入有效配置 JSON。')}
       }else options={text:tail.join(' ')}
     }
+    if(cmd==='work'&&['resume','dismiss'].includes(action))options.challenge=tail[0]
     if(cmd==='work'&&action==='forward')options.channel=tail[0]
     if(cmd==='plan'&&action==='add')options.steps=args.slice(1)
     if(cmd==='thread'&&action==='policy')options={compact:Number(id),rotate:Number(tail[0])}

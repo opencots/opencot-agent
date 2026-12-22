@@ -1,3 +1,4 @@
+import {ownerReply} from './owner-reply.mjs'
 import { setTimeout as wait } from 'node:timers/promises'
 import { answer, prepareSession, selectModel } from './core.mjs'
 import { mailbox } from './mailbox.mjs'
@@ -29,7 +30,7 @@ export async function openTelegram(home, binding, token, current, transport, tas
     }
     if (!current()) return
     const updates = await api('getUpdates', {
-      offset: box.offset(), limit: 50, timeout: 25, allowed_updates: ['message'],
+      offset: box.offset(), limit: 50, timeout: 25, allowed_updates: ['message','callback_query'],
     }, signal)
     if (!Array.isArray(updates)) throw new DeliveryError('Invalid Telegram update list.')
     for (const update of updates) {
@@ -37,6 +38,21 @@ export async function openTelegram(home, binding, token, current, transport, tas
       if (signal.aborted || !core) return
       const { update_id: id, message } = update
       if (!Number.isSafeInteger(id) || id < 0) throw new DeliveryError('Invalid Telegram update ID.')
+      if(update.callback_query){
+        const {from,data,message:parent,id:callbackId}=update.callback_query
+        let result
+        // Callback data is untrusted. Validate the clicker through the same
+        // binding as a DM, then require the original bot message receipt.
+        if(parent?.from?.id===binding.botId&&parent.from.is_bot===true&&ownerReply(data)?.code){
+          const click={...parent,text:data,from}
+          const check=await core.call('telegram.inspect',{botId:binding.botId,message:click})
+          if(current()!==core||signal.aborted)return
+          if(check.authorized)result=tasks?.ownerWork?.answer(binding.id,'telegram',data,parent.message_id)
+        }
+        box.receive(id,null,null)
+        if(result)await api('answerCallbackQuery',{callback_query_id:callbackId,text:result},signal).catch(()=>{})
+        continue
+      }
       let identity
       if (typeof message?.text === 'string') {
         identity = await core.call('telegram.inspect', { botId: binding.botId, message })
@@ -45,6 +61,8 @@ export async function openTelegram(home, binding, token, current, transport, tas
       // Include rejected updates in the offset, never store their contents.
       // Retain only the fields needed for re-authorization, not names/profile data.
       const envelope = identity?.authorized ? {
+        ...(message.reply_to_message?{quoted:message.reply_to_message.from?.id===binding.botId&&Number.isSafeInteger(message.reply_to_message.message_id)
+          ?message.reply_to_message.message_id:'unrelated'}:{}),
         date: message.date, message_id: message.message_id, text: message.text,
         from: { id: message.from.id, is_bot: message.from.is_bot },
         chat: { id: message.chat.id, type: message.chat.type },
@@ -81,7 +99,9 @@ export async function openTelegram(home, binding, token, current, transport, tas
 
   async function deliver(row) {
     try {
+      const code=row.dispatch?.startsWith('approval-')&&row.body.match(/\n\/approve ([0-9a-f-]{36})\n拒绝请回复\n\/deny \1$/)?.[1]
       const reply = await api('sendMessage', {
+        ...(code?{reply_markup:{inline_keyboard:[[{text:'仅本次允许',callback_data:'/approve '+code},{text:'拒绝',callback_data:'/deny '+code}]]}}:{}),
         chat_id: row.destination, text: row.body, link_preview_options: { is_disabled: true },
         ...(row.mid > 0 ? { reply_parameters: { message_id: row.mid, allow_sending_without_reply: true } } : {}),
       }, signal)
@@ -97,6 +117,12 @@ export async function openTelegram(home, binding, token, current, transport, tas
   async function control(core, cmd) {
     const decision = JSON.parse(cmd.message)
     const command = decision.text.trim()
+    if(ownerReply(command,decision.quoted)){
+      const owner=await core.call('telegram.inspect',source(cmd))
+      if(!owner.authorized||owner.sessionId!==cmd.session||owner.runId!==cmd.run||current()!==core)
+        return box.run("UPDATE inbox SET state='done' WHERE binding=? AND id=?",cmd.id)
+      return box.finish(cmd,tasks?.ownerWork?.answer(binding.id,'telegram',command,decision.quoted)||'没有匹配的审批。')
+    }
     const active = box.next()
     const waiting = active?.state === 'waiting' && active.expires > Date.now()
     if (command === '/pending') {
@@ -193,6 +219,8 @@ export async function openTelegram(home, binding, token, current, transport, tas
         box.run("UPDATE inbox SET state='done' WHERE binding=? AND id=?",row.id)
         return
       }
+      const intro=tasks?.ownerWork?.desk.who(incoming.message.text)
+      if(intro)return box.finish(row,intro)
       const project=tasks?.dispatch?.projects?.inbound('telegram',binding.id,row.session,incoming.message.text,row.run)
       if(project){
         if(!project.dispatch)return box.finish(row,project.body)
@@ -267,6 +295,7 @@ export async function openTelegram(home, binding, token, current, transport, tas
       errors: { ...errors }, ...box.stats() }),
     retry: id => box.retry(id),
     push: (binding, dispatch, text) => box.push(binding, dispatch, text),
+    receipt: dispatch => box.receipt(dispatch),
     delivery: dispatch => box.delivery(dispatch),
     async close() {
       controller.abort()

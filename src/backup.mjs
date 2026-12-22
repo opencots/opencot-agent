@@ -171,6 +171,13 @@ async function quarantine(home, draft, m) {
     const exists=name=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
     // Revoke all outstanding workflow capabilities on restore, even when the
     // restored snapshot predates a real external effect.
+    if(exists('owner_profile'))db.exec("UPDATE owner_profile SET mode='local',channel='',binding='',dm=''")
+    if(exists('owner_notice'))db.exec('DELETE FROM owner_notice')
+    if(exists('owner_review')){
+      db.exec("UPDATE work_log SET state='uncertain' WHERE id IN (SELECT run FROM owner_review WHERE state IN ('approved','pending','deferred'));"+
+        "INSERT INTO owner_events(scope,id,at,kind,via) SELECT scope,id,unixepoch()*1000,'uncertain','restore' FROM owner_review WHERE state IN ('approved','pending','deferred');"+
+        "UPDATE owner_review SET state='uncertain',updated=unixepoch()*1000,via='restore',route=NULL,dispatch=NULL WHERE state IN ('approved','pending','deferred')")
+    }
     if(exists('workflows'))db.exec("UPDATE workflows SET state='cancelled' WHERE state NOT IN ('completed','cancelled')")
     if(exists('plans')) db.exec("UPDATE plans SET state='interrupted' WHERE state IN ('running','queued','cancelling')")
     if(exists('facts')) db.exec("UPDATE facts SET state='review' WHERE state='shared'")

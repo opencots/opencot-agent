@@ -36,6 +36,7 @@ const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js
   ['/computer.js', ['computer.js', 'text/javascript']],
   ['/extensions.js', ['extensions.js', 'text/javascript']],
   ['/inbox.css', ['inbox.css', 'text/css']],
+  ['/owner.js',['owner.js','text/javascript']],
   ['/transcript.js',['transcript.js','text/javascript']],
   ['/inbox.js', ['inbox.js', 'text/javascript']],
   ['/work.js', ['work.js', 'text/javascript']],
@@ -144,8 +145,9 @@ async function action(home, route, body, initial, remote) {
       allow(body,['action','session','prompt','requestId','draftId'])
       return request(home,'chat',{session,prompt:text(body.prompt,12000,true),execute:true,requestId:body.requestId,draftId:body.draftId})
     }
-    allow(body,['action','session','id','channel'])
-    return request(home,'work',{action,session,id,options:{channel:body.channel}})
+    allow(body,action==='policy'?['action','session','nickname','channel','mode','confirm']:['action','session','id','channel','challenge'])
+    const {nickname,channel,mode,confirm,challenge}=body
+    return request(home,'work',{action,session,id,options:{nickname,channel,mode,confirm,challenge,via:'web'}})
   }
   if(route==='fleet'){
     allow(body,['action','id','options'])
@@ -419,7 +421,7 @@ export async function openConsole(home, port, flags = {}) {
       if(route==='fleet')requireInput(fleet,'未开放电脑调度。',403)
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
-      const read=['runtime.list','runtime.scores','runtime.review','runtime.route','runtime.dialog','mcp.list','plugin.external-client-health','plugin.external-client-review','plugin.external-queue','studio.learning','studio.workflow','plugin.external-list','plugin.external-catalog','plugin.external-updates','conversation.search','conversation.receipt','conversation.progress','dispatch.list','dispatch.result','dispatch.show','dispatch.flow-show','dispatch.tool-skill-list','dispatch.tool-skill-show','library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
+      const read=['runtime.list','runtime.scores','runtime.review','runtime.route','runtime.dialog','mcp.list','plugin.external-client-health','plugin.external-client-review','plugin.external-queue','studio.learning','studio.workflow','plugin.external-list','plugin.external-catalog','plugin.external-updates','conversation.search','conversation.receipt','conversation.progress','dispatch.list','dispatch.result','dispatch.show','dispatch.flow-show','dispatch.tool-skill-list','dispatch.tool-skill-show','library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.inbox','work.inspect','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','conversation.pulse','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
@@ -429,7 +431,7 @@ export async function openConsole(home, port, flags = {}) {
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
-      const skipped=(!remote&&['dispatch.tool-skill-list','mcp.list','studio.inbox','conversation.list','plugin.external-list','plugin.external-catalog'].includes(op))||['conversation.pulse','conversation.progress','studio.learning','dispatch.list','fleet.list','computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
+      const skipped=(!remote&&['dispatch.tool-skill-list','mcp.list','studio.inbox','conversation.list','plugin.external-list','plugin.external-catalog'].includes(op))||['conversation.pulse','conversation.progress','studio.learning','dispatch.list','fleet.list','computer.list','computer.show','studio.attention','studio.list','work.inbox','work.inspect','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
         if (exclusive) writing=true

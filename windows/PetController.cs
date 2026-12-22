@@ -231,7 +231,7 @@ namespace OpenCoT {
         }
         internal void Status(PetData state){
             online=state.state=="ready";
-            approval=state.workState=="waiting"||state.approvals!=null&&state.approvals.Length>0;
+            approval=state.ownerPending>0||state.workState=="waiting"||state.approvals!=null&&state.approvals.Length>0;
             running=state.busy||state.workState=="running";
         }
         internal void Bubble(string text){bubble=text;until=clock.Elapsed.TotalSeconds+5;}

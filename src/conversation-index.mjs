@@ -40,7 +40,7 @@ export class ConversationIndex {
     return [...map.values()].map(s=>{
       const r=meta.get(s.name)??this.row(s.name)
       const flag=flags.get(s.name)
-      return {...s,pinned:flag?!!flag.pinned:s.name==='main',archived:!!flag?.archived,title:r?.title||titleOf(s.name),snippet:r?.snippet||'',unread:!!r&&r.rev>r.seen,
+      return {...s,pinned:s.name==='main'||!!flag?.pinned,archived:s.name!=='main'&&!!flag?.archived,title:r?.title||titleOf(s.name),snippet:r?.snippet||'',unread:!!r&&r.rev>r.seen,
         updated:r?.changed?new Date(r.changed).toISOString():s.updated}
     }).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||Number(b.name==='main')-Number(a.name==='main')||
       (Date.parse(b.updated)||0)-(Date.parse(a.updated)||0))
@@ -54,7 +54,7 @@ export class ConversationIndex {
   }
   update(name,action,options={}) {
     checkSession(name)
-    if(action==='flags'&&typeof options.pinned==='boolean'&&typeof options.archived==='boolean'){
+    if(action==='flags'&&name!=='main'&&typeof options.pinned==='boolean'&&typeof options.archived==='boolean'){
       this.db.prepare('INSERT OR REPLACE INTO chat_flags VALUES(?,?,?,?)').run(this.scope,name,+options.pinned,+options.archived)
     }else if(action==='seen'&&Number.isSafeInteger(options.rev)&&options.rev>=0){
       this.db.prepare('UPDATE chat_index SET seen=? WHERE scope=? AND name=? AND rev=?').run(options.rev,this.scope,name,options.rev)
@@ -66,9 +66,9 @@ export class ConversationIndex {
   }
   record(name,prompt,result) {
     this.notices.delete(name)
-    if(result.control==='model'){
+    if(result.control==='model'||result.control==='owner'){
       if(this.notices.size>=32)this.notices.delete(this.notices.keys().next().value)
-      this.notices.set(name,{kind:'model',text:result.reply.slice(0,12000)})
+      this.notices.set(name,{kind:result.control,text:result.reply.slice(0,12000)})
     }
     const snippet=result.control?'已处理会话指令':clean(result.reply||'',54)
     this.db.prepare('INSERT INTO chat_index(scope,name,title,snippet,changed,rev) VALUES(?,?,?,?,?,1) '+

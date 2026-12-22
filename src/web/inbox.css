@@ -11,6 +11,20 @@
 .ib-identity,.ib-heading,.ib-edit,.ib-list span,.ib-tabs,.ib-side #pick {display:flex;align-items:center;gap:9px}
 .ib-identity {margin-left:4px}
 .ib-identity b,.ib-name strong {font-size:16px;color:var(--ink);display:block;line-height:1.5;overflow-wrap:anywhere}
+
+#owner-desk {flex:none;min-width:0}
+.od-row,.od-bar {display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.od-bar {min-height:34px;flex-wrap:nowrap;overflow:auto}
+#owner-desk button {font-size:13px;min-height:28px;padding:5px 9px;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.od-bar button {overflow:hidden;white-space:nowrap!important;text-overflow:ellipsis}
+.od-bar button:nth-child(2) {flex:none}
+.od-panel:not([hidden]),.od-settings {display:grid;align-items:start;gap:10px}
+.od-panel {max-height:40dvh;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:14px;font-size:14px;margin:4px 0 8px;overflow-wrap:anywhere}
+.od-panel .od-row:first-child {justify-content:space-between}
+.od-panel small,.od-panel pre {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+.od-panel pre {font-size:13px;border-left:3px solid var(--brand);margin:0;padding:0 12px}
+.od-panel p {margin:0}
+.od-settings input,.od-settings select {display:block;width:100%;margin-top:4px;min-width:0}
 .ib-identity i {display:inline-block;width:7px;height:7px;border-radius:50%;background:#1aa581;vertical-align:middle}
 .ib-identity small,.ib-name small {display:block;color:#5d7285;font-size:12px}
 .ib-mark {display:grid;place-items:center;width:39px;height:39px;border-radius:13px;color:#087760;background:#d4f4e9;flex:none}

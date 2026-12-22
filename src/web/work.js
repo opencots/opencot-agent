@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 const titles={work_extension:'扩展操作',work_create:'新建文件',work_replace:'修改文件',work_plan:'执行计划',work_check:'校验文件',work_command:'运行预设命令',work_browser:'访问网页',work_search:'联网搜索',work_text:'处理文本'}
-const states={uncertain:'结果待核对',running:'处理中',completed:'已结束',planned:'已规划',verified:'已验证',denied:'已拒绝',expired:'审批已超时',cancelled:'已取消',failed:'未通过',waiting:'等待审批',executing:'执行中',issues:'部分操作未通过',interrupted:'已中断',no_action:'未收到执行结果'}
+const states={step_verified:'文件已验证，原任务已暂停',deferred:'待再次核对',uncertain:'结果待核对',running:'处理中',completed:'已结束',planned:'已规划',verified:'已验证',denied:'已拒绝',expired:'审批已超时',cancelled:'已取消',failed:'未通过',waiting:'等待审批',executing:'执行中',issues:'部分操作未通过',interrupted:'已中断',no_action:'未收到执行结果'}
 const quote=x=>JSON.stringify(x,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16))
 const clock=n=>new Date(n).toLocaleTimeString('zh-CN',{hour12:false})
 export function workPanel({api,esc,showError}){

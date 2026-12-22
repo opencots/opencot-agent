@@ -32,7 +32,7 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     const list=find('.ib-list')
     if(!list)return
     const flags=find('.ib-flags'),current=rows.find(s=>s.name===active)
-    if(flags&&current)flags.innerHTML='<button data-ib="pin">'+(current.pinned?'取消置顶':'置顶')+'</button><button data-ib="hide">'+(current.archived?'移回会话':'归档')+'</button>'
+    if(flags&&current&&active!=='main')flags.innerHTML='<button data-ib="pin">'+(current.pinned?'取消置顶':'置顶')+'</button><button data-ib="hide">'+(current.archived?'移回会话':'归档')+'</button>'
     const visible=rows.filter(s=>query?[s.name,s.title||loose(s.name)].join(' ').toLowerCase().includes(query.toLowerCase()):!!s.archived===archived)
     const mark=text=>{
       const i=query?text.toLowerCase().indexOf(query.toLowerCase()):-1
@@ -44,7 +44,7 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
       const title=s.title||loose(s.name)
       const draft=!inflight.has(s.name)&&drafts.get(s.name)
       const subtitle=draft?'[草稿] '+draft.slice(0,56):s.snippet||(s.name==='main'?'常用对话':s.name===title?'个人会话':s.name)
-      const state=[s.waiting?'待审批':s.busy||inflight.has(s.name)?'正在回复':'',s.unread?'未读':''].filter(Boolean).join(' · ')
+      const state=[s.waiting?'待审批':s.busy||inflight.has(s.name)?'正在回复':'',s.alerts?'有通知':s.unread?'未读':''].filter(Boolean).join(' · ')
       const group=s.pinned?'置顶':new Date(s.updated).toDateString()===today?'今天':'更早'
       const label=query||groups.has(group)?'':'<small class="ib-group">'+group+'</small>'
       groups.add(group)

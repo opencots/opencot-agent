@@ -1,3 +1,4 @@
+import {request} from '../src/ipc.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -13,6 +14,9 @@ const owner = { id: 42, is_bot: false }
 
 function respond(data, prompt) {
   const current = data.messages.slice(data.messages.findLastIndex(m => m.role === 'user'))
+  if(prompt.includes('local-request')&&!current.some(m=>m.role==='tool'))
+    return {role:'assistant',tool_calls:[{index:0,id:'file',type:'function',function:{
+      name:'work_create',arguments:JSON.stringify({path:prompt.includes('second')?'second.md':'one.md',content:'ok'})}}]}
   const file = prompt.match(/make-(\w+)/)?.[1]
   if (file && !current.some(m => m.role === 'tool')) {
     return { role: 'assistant', tool_calls: [{ index: 0, id: 'provider-reuses-this-id', type: 'function',
@@ -40,6 +44,7 @@ async function setup(t, ttl = 30) {
     const body = JSON.parse(init.body)
     const ok = result => Response.json({ ok: true, result })
     switch (url.split('/').at(-1)) {
+      case 'answerCallbackQuery': return ok(true)
       case 'getMe': return ok(bot)
       case 'getUpdates':
         offsets.push(body.offset)
@@ -74,8 +79,41 @@ async function setup(t, ttl = 30) {
       sent: sent.map(m => m.text), tries: attempts.length, offset: offsets.at(-1) }))
   }
   const delivered = text => until(() => sent.find(m => m.text.includes(text)))
-  return { add, calls, bot, start, stop, until, home, sent, delivered, attempts, run, offsets, init }
+  return { updates, add, calls, bot, start, stop, until, home, sent, delivered, attempts, run, offsets, init }
 }
+
+test('Telegram owner buttons and quoted replies require the bound sender and the exact delivered message',async t=>{
+  const {updates,add,sent,home,start,stop,delivered,until}=await setup(t)
+  await start()
+  try{
+    add(1,'谁是你的主人')
+    await delivered('这个实例的主人')
+    await request(home,'work',{action:'policy',session:'main',options:{nickname:'',mode:'files',channel:'telegram',confirm:true}})
+    const run=prompt=>request(home,'chat',{session:'pet',prompt,execute:true})
+    const first=run('local-request')
+    first.catch(()=>{})
+    const msg=await delivered('one.md')
+    const button=msg.reply_markup.inline_keyboard[0][0]
+    const parent={message_id:701+sent.indexOf(msg),from:{id:77,is_bot:true},chat:{type:'private',id:42},date:Math.floor(Date.now()/1000)}
+    const push=(from,message)=>updates.push({update_id:100+updates.length,callback_query:{id:'button',from,data:button.callback_data,message}})
+    push({id:43,is_bot:false},parent)
+    push(owner,{...parent,message_id:999})
+    add(2,'同意',{reply_to_message:{...parent,message_id:900}})
+    await delivered('审批未转交')
+    assert.equal((await request(home,'work',{action:'inbox'})).pending.length,1)
+    push(owner,parent)
+    assert.equal((await first).execution.state,'completed')
+    const second=run('local-request second')
+    second.catch(()=>{})
+    const next=await until(()=>sent.find(s=>s.text.includes('second.md')))
+    add(3,'同意',{reply_to_message:{...parent,message_id:701+sent.indexOf(next)},forward_date:1})
+    add(4,'拒绝',{reply_to_message:{...parent,message_id:701+sent.indexOf(next)}})
+    await delivered('已拒绝本次操作')
+    await second.catch(()=>{})
+    const log=await request(home,'work',{action:'inbox'})
+    assert.equal(log.recent[0].state,'denied')
+  }finally{await stop()}
+})
 
 test('Telegram project relay verifies the owner and returns only the authorized status without model calls',async t=>{
   const {add,calls,start,stop,delivered,run,sent}=await setup(t)

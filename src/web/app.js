@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {ownerPanel} from './owner.js'
 import { inboxView } from './inbox.js'
 import { marketPanel } from './market.js'
 import { dispatchPanel } from './dispatch.js'
@@ -557,6 +558,7 @@ const clients=new Map(),inflight=new Map()
 const sending=()=>inflight.has(thread)
 const drafts=new Map()
 const modelNotices=new Map()
+const watchOwner=ownerPanel({api,esc,notify,showError,go})
 const watchWork=workPanel({api,esc,showError})
 const board=workbench({api,esc,icon,btn,label,badge,stamp,power})
 function chatUI(){
@@ -621,7 +623,8 @@ function workspacePageHtml() {
       <button class="btn primary">${icon(chat?'arrow':'plus',16)}${chat?'发送':'保存记忆'}</button></div>
       ${chat&&!remote?chatUI().tools():''}
     </form>`
-  return chat?inbox.layout(thread,data,content,picker,work):intro+'<section class="panel workspace">'+content+'</section>'
+  const owner=work?'<section id="owner-desk"><div class="od-bar" aria-live="polite"></div><div hidden class="od-panel"></div></section>':''
+  return chat?inbox.layout(thread,data,owner+content,picker,work):intro+'<section class="panel workspace">'+content+'</section>'
 }
 
 let nextModelRefresh=0
@@ -678,7 +681,7 @@ async function loadWorkspace(quiet=false,range={}) {
       const messages=book.draw(thread,result,chatUI())
       stream.innerHTML=(remote&&result.truncated?'<small>仅展示最近的消息</small>':'')+
         (messages||(notice?'':blank('conversation','在这里开始对话')))+
-        (notice?'<article class="model-notice"><small>'+esc(({computer:'电脑操作',goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'):!remote&&notice.kind==='computer'?btn('see-computer','打开电脑操作'): '')+'</article>':'')+
+        (notice?'<article class="model-notice"><small>'+esc(({owner:'主人身份',computer:'电脑操作',goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'):!remote&&notice.kind==='computer'?btn('see-computer','打开电脑操作'): '')+'</article>':'')+
         (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')+(waiting&&!remote?chatUI().timeline():'')
       if(waiting&&!remote)chatUI().mount(true)
       if(follow)bottom()
@@ -821,6 +824,7 @@ function render() {
   document.body.classList.toggle('conversations',page==='conversation'&&ready())
   if (workspacePage(page)) {
     $('#main').innerHTML=workspacePageHtml()
+    watchOwner($('#owner-desk'))
     watchWork($('#work-log'),thread,book.task())
     if($('#work-log'))book.releaseTask()
     void loadWorkspace()

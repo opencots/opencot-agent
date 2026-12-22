@@ -1,3 +1,4 @@
+import {ownerReply} from './owner-reply.mjs'
 import { join } from 'node:path'
 
 // Keep this DB separate from the kernel and the process lock. A binding nonce
@@ -57,7 +58,7 @@ export class Mailbox {
       if (identity?.authorized) {
         this.run(`INSERT INTO inbox(binding,mid,update_id,session,run,message,control)
           VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, message.message_id, updateId, identity.sessionId,
-          identity.runId, JSON.stringify(message), Number(/^\/(?!(?:models?|project)\b)/i.test(message.text.trim())))
+          identity.runId, JSON.stringify(message), Number(!!ownerReply(message.text,message.quoted)||/^\/(?!(?:models?|project)\b)/i.test(message.text.trim())))
       }
       this.run('INSERT OR REPLACE INTO cursors(binding,offset,updated) VALUES(?,?,?)', updateId + 1, Date.now())
     })
@@ -88,6 +89,10 @@ export class Mailbox {
       const inserted = this.run('INSERT OR IGNORE INTO pushes(binding,dispatch) VALUES(?,?)', dispatch)
       if (inserted.changes) this.enqueue(-inserted.lastInsertRowid, text)
     })
+  }
+
+  receipt(dispatch){
+    return this.get("SELECT o.receipt FROM pushes p JOIN outbox o ON o.binding=p.binding AND o.mid=-p.id WHERE p.binding=? AND p.dispatch=? AND o.state='sent'",dispatch)?.receipt
   }
 
   delivery(dispatch) {

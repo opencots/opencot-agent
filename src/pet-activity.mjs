@@ -25,6 +25,13 @@ export function activity(tasks,work,telegram,now=Date.now()){
     const p=job.pending?.view
     if(p&&p.expires>now)pending(short('tool',p.expires,p.id),'工具操作等待审批','请在对应的对话中核对工具和参数。')
   }
+  if(work?.desk){
+    for(const r of work.desk.all("SELECT id,state FROM owner_review WHERE scope=? AND updated>=? AND state IN ('verified','completed','failed','uncertain','deferred') ORDER BY updated DESC LIMIT 5",since)){
+      const id=short('review',r.id,r.state)
+      if(r.state==='deferred')pending(id,'文件操作等待核对','请查看主人确认。')
+      else notifications.push({id,kind:['verified','completed'].includes(r.state)?'task':'message',text:'操作状态已更新，请检查执行结果。'})
+    }
+  }
   const tg=telegram?.snapshot()
   if(tg?.waiting)pending(short('tg',tg.waiting,tg.bot),'Telegram 有待审批请求','请在已绑定的主人私聊中核对。')
   for(const r of db.prepare("SELECT seq FROM occurrences WHERE state='completed' AND finished>=? ORDER BY seq DESC LIMIT 8").all(since)){

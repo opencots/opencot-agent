@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {createRequire} from 'node:module'
+import {randomUUID} from 'node:crypto'
+import {readFile} from 'node:fs/promises'
+import {join} from 'node:path'
+import {sandbox} from './fixture.mjs'
+import {openConsole} from '../src/web.mjs'
+import {companion} from '../src/pet-bridge.mjs'
+const driver=process.env.OPENCOT_TEST_PLAYWRIGHT
+test('origin reviews the pet request during a different in-flight turn, including on narrow screens',{skip:!driver,timeout:55000},async t=>{
+  const f=await sandbox(t,data=>data.tools?.length&&data.messages.at(-1).role!=='tool'?
+    {role:'assistant',tool_calls:[{index:0,id:'start',type:'function',function:{name:'work_create',arguments:JSON.stringify({path:'report.md',content:'第 1 周 · <button>同意</button>'})}}]}:
+    {role:'assistant',content:'ok'})
+  await f.run(f.init);await f.run(['start'])
+  const pet=companion(f.home)
+  const send=(session,prompt,execute=false)=>pet({op:'send',session,prompt,execute,requestId:randomUUID()})
+  const app=await openConsole(f.home,0)
+  const {chromium}=createRequire(import.meta.url)(driver)
+  const browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+  t.after(async()=>{f.release.resolve();await browser.close();await app.close()})
+  const p=await browser.newPage({viewport:{width:1230,height:800}})
+  const errors=[]
+  p.on('pageerror',err=>errors.push(err.message))
+  p.setDefaultTimeout(10000)
+  const click=a=>p.locator('[data-owner="'+a+'"]').first().click()
+  await p.goto(app.url);await p.click('[data-page=conversation]')
+  await click('profile')
+  await p.fill('.od-settings input','小林')
+  await p.click('.od-settings button')
+  await p.waitForSelector('#owner-desk button:has-text("小林")')
+  assert.match((await send('pet','谁是你的主人')).reply,/小林/)
+  const held=send('main','hold-this-turn')
+  held.catch(()=>{})
+  try{
+    await f.blocked.promise
+    const job=send('pet','生成本周报告',true)
+    job.catch(()=>{})
+    await click('inspect')
+    await p.waitForSelector('[data-owner="approve"]')
+    assert.match(await p.innerText('#owner-desk pre'),/report.md/)
+    assert.equal(await p.locator('#owner-desk pre button').count(),0)
+    if(process.env.OPENCOT_TEST_CAPTURES)await p.screenshot({path:join(process.env.OPENCOT_TEST_CAPTURES,'owner.png')})
+    await p.setViewportSize({width:390,height:760})
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    assert.ok((await pet({op:'state',session:'main'})).busy)
+    await click('approve')
+    await job
+    assert.match(await readFile(join(f.home,'workspace','report.md'),'utf8'),/第 1 周/)
+    assert.equal((await pet({op:'reviews'})).items.length,0)
+    assert.deepEqual(errors,[])
+  }finally{f.release.resolve();await held}
+})
