@@ -109,13 +109,19 @@ export class Supervision{
       job.controller.abort()
     }
   }
+  admission(ref){
+    if(ref.kind!=='plan'||ref.state!=='queued')return ref
+    const w=this.tasks.dispatch?.projects?.planWindow(ref.id)
+    // Intentional sleep and delayed admission do not count as a stuck worker.
+    return w?{...ref,at:w.phase==='sleep'?Infinity:Math.max(ref.at,w.due,w.updated),window:w}:ref
+  }
   summary(now=Date.now()){
     // This also serves health polling. No titles, file paths or results.
     const version=this.db.prepare('SELECT max(seq) AS v FROM work_transitions').get().v
     if(this.cache?.expires>now&&this.cache.version===version)return this.cache.counts
-    const rows=this.db.prepare("SELECT state,kind,at FROM work_transitions WHERE seq IN "+
+    const rows=this.db.prepare("SELECT id,state,kind,at FROM work_transitions WHERE seq IN "+
       "(SELECT max(seq) FROM work_transitions WHERE profile=? GROUP BY id,kind) AND state NOT IN ('completed','cancelled')").all(this.profile)
-    this.cache={version,expires:now+5000,counts:counts(rows,now)}
+    this.cache={version,expires:now+5000,counts:counts(rows.map(r=>this.admission(r)),now)}
     return this.cache.counts
   }
   latest(id){
@@ -136,7 +142,8 @@ export class Supervision{
     const limit=r?.limit??row.limit
     const budget=Number.isInteger(limit)?Math.max(0,limit-used):null
     const title=clean(plan?row.steps[0]:pc?row.requirements[0]:node?row.name:row.title,100)
-    const stale=stalled(ref,now)
+    const admitted=this.admission(ref)
+    const stale=stalled(admitted,now)
     let canResume=state==='interrupted'&&!pc&&!node
     if(canResume&&!plan){
       canResume=!this.service&&(budget!==0||!row.outputs.includes(null))&&!(r.approved&&!r.shared)&&!r.toolTicket
@@ -144,7 +151,8 @@ export class Supervision{
     }
     const reason=clean(row.reason)||(stale?'长时间没有新的进展。':state==='interrupted'?'本轮执行中断。':'')
     const item={id,kind,state,title,done,total,used,at,stale,reason,budget,canResume,revision:ref.seq}
-    item.next=diagnose(item,row,this.service)
+    item.next=admitted.window?.phase==='sleep'?'项目休眠中，唤醒后继续调度。':
+      admitted.window?.due>now?'尚未到项目的最早启动时间。':diagnose(item,row,this.service)
     if(!details)return item
     item.history=this.db.prepare('SELECT at,state,done,total,used FROM work_transitions WHERE profile=? AND id=? AND kind=? ORDER BY seq')
       .all(this.profile,id,kind)

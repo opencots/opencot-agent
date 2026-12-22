@@ -543,7 +543,7 @@ const market=marketPanel({api,service:()=>data?.instance?.service,esc,btn,headin
 const queue=dispatchPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,dateTime,labels,close:()=>dialogs.close()})
 const library=memoryPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,dateTime,close:()=>dialogs.close()})
 const fleet=fleetPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close:()=>dialogs.close()})
-const ext=extensions({api,esc,btn,heading,open,confirmAction,notify,render,updateCount:n=>{attention=n;bar()},thread:()=>thread,ready,offline,bound:()=>data.config?.bound,close:()=>dialogs.close()})
+const ext=extensions({api,service:()=>data?.instance?.service,esc,btn,heading,open,confirmAction,notify,render,updateCount:n=>{attention=n;bar()},thread:()=>thread,ready,offline,bound:()=>data.config?.bound,close:()=>dialogs.close()})
 const workspacePage = key=>['conversation','notes'].includes(key)
 let thread='main', noteDraft='', workspaceEpoch=0, sending=false
 const drafts=new Map()

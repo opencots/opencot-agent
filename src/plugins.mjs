@@ -282,6 +282,7 @@ export class Plugins {
             this.db.prepare('UPDATE installed SET enabled=0,binding=?,config=?,cursor=NULL,profile=? WHERE id=?').run(next,sealed,this.tasks.profile,id)
             this.db.exec('COMMIT')
           }catch(e){this.db.exec('ROLLBACK');throw e}
+          this.tasks.dispatch?.projects?.revokeChannel(id)
           for(const mail of revoked)this.note(mail.seq,id)
         }else if(action==='enable'){
           if(meta.kind==='channel')required(row.config&&row.profile===this.tasks.profile,'请先配置渠道并绑定主人。')
@@ -290,6 +291,7 @@ export class Plugins {
         }else if(action==='disable'||action==='uninstall'){
           await this.stop(id)
           this.db.prepare('UPDATE installed SET enabled=0 WHERE id=?').run(id)
+          this.tasks.dispatch?.projects?.revokeChannel(id)
           if(action==='uninstall')this.db.prepare('UPDATE installed SET prior=NULL,meta=NULL WHERE id=?').run(id)
         }else throw Error('未知插件操作。')
       }
@@ -431,6 +433,11 @@ export class Plugins {
         // Paired adapters only get one isolated model conversation. They cannot
         // issue local commands, inspect model configuration or approve actions.
         if(!group&&!adapter){
+          const project=this.tasks.dispatch?.projects?.inbound(binding.channel,binding.id,row.session,message.text)
+          if(project){
+            if(!project.dispatch)return finish(project.body)
+            return this.db.prepare("UPDATE mail SET state='reply',body=?,dispatch=? WHERE seq=? AND state='queued'").run(project.body,project.dispatch,row.seq)
+          }
           const response=await this.fleet?.chat(binding,row.session,message.text,row.run)||this.work?.answer(binding.id,row.session,message.text)
           if(response)return finish(response)
           if(row.urgent)return finish('操作已结束或未授权。')

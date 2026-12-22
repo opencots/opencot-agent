@@ -345,6 +345,7 @@ export class Tasks {
   }
 
   pushPolicy(dispatch, now = Date.now()) {
+    if(dispatch.startsWith('project-'))return this.dispatch?.projects?.policy(dispatch,now)??'cancel'
     if(dispatch.startsWith('goal-'))return this.goalNotices?.policy(dispatch,now)??'hold'
     const ref = this.db.prepare('SELECT task FROM occurrences WHERE dispatch=?').get(dispatch)
     const task = ref && this.get(ref.task)
@@ -361,6 +362,7 @@ export class Tasks {
     this.tickDispatch?.()
     await this.memory.tick(core, now)
     if(this.library?.next<=now)this.library.safeSync(now)
+    this.dispatch?.projects?.tick(now)
     await this.continuity.tick(core,now)
     this.tickStudio?.()
     await this.claim(core, now)

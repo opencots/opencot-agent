@@ -77,6 +77,26 @@ async function setup(t, ttl = 30) {
   return { add, calls, bot, start, stop, until, home, sent, delivered, attempts, run, offsets, init }
 }
 
+test('Telegram project relay verifies the owner and returns only the authorized status without model calls',async t=>{
+  const {add,calls,start,stop,delivered,run,sent}=await setup(t)
+  await start()
+  try{
+    const input=x=>({input:JSON.stringify(x)})
+    const p=await run(['project','create','--confirm'],input({name:'准备演示',note:'本机记录'}))
+    const g=await run(['project','grant',p.id,'--confirm'],input({...p.choices[0],revision:p.revision,excerpt:'指定的交接摘要'}))
+    add(1,'/project 准备演示',{from:{id:43,is_bot:false}})
+    add(2,'/project 准备演示',{chat:{id:42,type:'group'}})
+    add(3,'/project 准备演示')
+    const reply=await delivered('指定的交接摘要')
+    assert.doesNotMatch(reply.text,/本机记录/)
+    assert.equal(sent.length,1)
+    await run(['project','revoke',p.id,'--confirm'],input({grant:g.grants[0].id}))
+    add(4,'项目进度 准备演示')
+    await delivered('没有唯一匹配')
+    assert.equal(calls.length,0)
+  }finally{await stop()}
+})
+
 test('only the bound owner can select the Telegram chat model, in FIFO order',async t=>{
   const {add,calls,start,stop,until,run,init,sent}=await setup(t)
   await run(['models','add','sol','--model','gpt-6.2-sol','--base-url',init[2],'--auth','none'])

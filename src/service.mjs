@@ -16,6 +16,7 @@ import { openChatModels, parseModelCommand } from './chat-models.mjs'
 import { conversations } from './workspace.mjs'
 import { lockHome, load, version } from './profile.mjs'
 import { listen, status } from './ipc.mjs'
+import { Engines } from './engines.mjs'
 import { Mcp } from './mcp.mjs'
 import { Plugins } from './plugins.mjs'
 import { openTelegram } from './telegram.mjs'
@@ -55,7 +56,7 @@ export async function serve(home, report, transport, host, system) {
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
-    restarts, since, lastError, active: busy.size + Number(!!plugins?.mcp?.lock) + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active) + Number(!!plugins?.computer?.active) + Number(!!plugins?.fleet?.active),
+    restarts, since, lastError, active: busy.size + Number(!!plugins?.engines?.busy)+Number(!!plugins?.mcp?.lock) + Math.max(plugins?.studio?.jobs||0,Number(!!plugins?.studio?.runs.active)) + Number(!!continuity?.active) + Number(!!plugins?.active) + Number(!!plugins?.computer?.active) + Number(!!plugins?.fleet?.active),
     plugins:plugins?.summary(), destinations:plugins?.destinations(),
     workspace: config.workspace, model: config.model, auth: config.auth,
     source:config.name, fallback:config.fallback, lastSelection:core?.lastSelection,
@@ -116,6 +117,7 @@ export async function serve(home, report, transport, host, system) {
       const closing=plugins
       plugins=undefined
       continuity=undefined
+      closing?.engines?.close()
       closing?.mcp?.close()
       await closing?.fleet?.close()
       await closing?.computer?.close()
@@ -152,7 +154,7 @@ export async function serve(home, report, transport, host, system) {
     }
     if (method === 'stop') {
       if (host) throw new Error('Use opencot-agent service stop for a Windows service.')
-      if (busy.size||plugins?.mcp?.lock||plugins?.studio?.jobs||plugins?.studio?.runs.active||plugins?.computer?.active) throw new Error('A turn is running. Wait for it to finish before stopping.')
+      if (busy.size||plugins?.engines?.busy||plugins?.mcp?.lock||plugins?.studio?.jobs||plugins?.studio?.runs.active||plugins?.computer?.active) throw new Error('A turn is running. Wait for it to finish before stopping.')
       state = 'stopping'
       setTimeout(shutdown, 50)
       return { state }
@@ -178,6 +180,12 @@ export async function serve(home, report, transport, host, system) {
     if(method==='fleet'){
       mutations++
       try{return await plugins.fleet.command(core,action,id,options,remote)}
+      finally{mutations--}
+    }
+    if(method==='runtime'){
+      if(remote||host||!plugins.engines)throw Error('运行时管理仅限本机普通实例。')
+      mutations++
+      try{return await plugins.engines.command(action,id,options,plugins.studio,core)}
       finally{mutations--}
     }
     if(method==='mcp'){
@@ -278,6 +286,8 @@ export async function serve(home, report, transport, host, system) {
         if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
         if (!remote && !postId && !upload && !session.startsWith('probe-')) {
           if(!execute){
+            const project=tasks.dispatch.projects.chat(prompt,session)
+            if(project)return {session,reply:project,control:'project'}
             const fleet=plugins.fleet.localPrompt(prompt)
             if(fleet)return {session,reply:fleet,control:'fleet'}
             const local=await plugins.computer.localPrompt(prompt)
@@ -309,7 +319,7 @@ export async function serve(home, report, transport, host, system) {
         let executionState='interrupted'
         try{
           const result=await chat(instance,session,prompt+(upload?.suffix||''),300_000,selection,{target:cursor.target,context:continuity.context('local',false,!remote),ownerMemory:remote?undefined:
-            [tasks.supervision.context(prompt,session),tasks.library.context(prompt,session)].filter(Boolean).join('\n')||undefined,
+            [tasks.supervision.context(prompt,session),tasks.library.context(prompt,session),tasks.dispatch.projects.context(prompt,session)].filter(Boolean).join('\n')||undefined,
             signal,ticket,live,image:upload?.image,work:turn})
           if(!remote){
             continuity.record(thread,prompt,result.reply)
@@ -344,6 +354,7 @@ export async function serve(home, report, transport, host, system) {
     }
     plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)
     if(!host)plugins.mcp=new Mcp(tasks)
+    if(!host)plugins.engines=new Engines(tasks)
     plugins.studio=new Studio(tasks,plugins)
     plugins.computer=new Computer(plugins.studio,undefined,!!host)
     plugins.fleet=new Fleet(plugins.computer,current)

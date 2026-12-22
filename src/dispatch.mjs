@@ -2,6 +2,7 @@
 // The original inbox/occurrence tables remain authoritative for delivery.
 // This journal orders admission, never replays an external operation itself.
 import {answer} from './core.mjs'
+import {Projects} from './projects.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -35,6 +36,7 @@ export class Dispatch {
     // are automatically resumed. Never infer that a model call didn't run.
     this.db.prepare("UPDATE dispatch_log SET state='interrupted',reason='实例已重启，请核对会话后再继续。',changed=? WHERE profile=? AND source IN ('local','remote','post') AND state IN ('running','waiting','cancelling')").run(now(),this.profile)
     this.db.prepare("UPDATE dispatch_log SET state='cancelled' WHERE profile=? AND source IN ('local','remote') AND state='queued'").run(this.profile)
+    this.projects=new Projects(this)
     this.prune()
   }
   prune() {
@@ -207,6 +209,7 @@ export class Dispatch {
     return {busy:this.active.size,waiting:this.pending.length,stale}
   }
   async command(action,id,options={}) {
+    if(action==='project')return this.projects.command(id,options)
     const {supervision}=this.tasks
     if(action==='list') {
       const rows=this.db.prepare(`SELECT d.id,source,channel,priority,state,created,changed,reason,stop,

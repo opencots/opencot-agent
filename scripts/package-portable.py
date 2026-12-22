@@ -3,6 +3,7 @@
 """Join a trusted npm pack with CI kernels for the same committed kernel tree."""
 import argparse
 import copy
+import hashlib
 import io
 import json
 import subprocess
@@ -65,6 +66,16 @@ def assemble(base, native, out, target):
                 item.mode = 0o755 if name == "opencot-host-core" else 0o644
                 expected.add(item.name)
                 dest.addfile(item, kernel.extractfile(name))
+            if platform == "darwin":
+                folder = native.parent.parent / "desktop-darwin-arm64"
+                src_hash = hashlib.sha256((ROOT / "portable/desktop-mac.m").read_bytes()).hexdigest()
+                require((folder / "desktop-mac-sha").read_text().strip() == src_hash, "Mac helper source differs")
+                helper = (folder / "opencot-desktop-mac").read_bytes()
+                require(helper[:8] == bytes.fromhex("cffaedfe0c000001"), "Not a native Mac ARM64 helper")
+                item = tarfile.TarInfo("package/runtime/opencot-desktop-mac")
+                item.size, item.mode = len(helper), 0o755
+                expected.add(item.name)
+                dest.addfile(item, io.BytesIO(helper))
         with tarfile.open(out, "r:gz") as check:
             require(set(check.getnames()) == expected and len(check.getmembers()) == len(expected), "Bad output")
         print(target, len(expected), out.name)

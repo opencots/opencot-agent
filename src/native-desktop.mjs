@@ -36,9 +36,10 @@ export class NativeDesktop{
     ensure(nativeAvailable(),desktopHint)
     const env={}
     const allowed=platform==='win32'?['SystemRoot','WINDIR','TEMP','TMP','ProgramFiles','SystemDrive']:
-      platform==='linux'?['DISPLAY','XAUTHORITY','HOME']:[]
+      platform==='linux'?['DISPLAY','XAUTHORITY']:[]
     for(const key of allowed)
       if(process.env[key])env[key]=process.env[key]
+    if(platform==='linux'&&!env.XAUTHORITY&&process.env.HOME)env.XAUTHORITY=process.env.HOME+'/.Xauthority'
     this.child=spawn(platform==='linux'?python:file,platform==='linux'?['-I','-S','-B',file]:[],
       {cwd:dirname(file),env,windowsHide:true,stdio:['pipe','pipe','ignore']})
     this.onClose=onClose

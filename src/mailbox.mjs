@@ -57,7 +57,7 @@ export class Mailbox {
       if (identity?.authorized) {
         this.run(`INSERT INTO inbox(binding,mid,update_id,session,run,message,control)
           VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, message.message_id, updateId, identity.sessionId,
-          identity.runId, JSON.stringify(message), Number(/^\/(?!models?\b)/i.test(message.text.trim())))
+          identity.runId, JSON.stringify(message), Number(/^\/(?!(?:models?|project)\b)/i.test(message.text.trim())))
       }
       this.run('INSERT OR REPLACE INTO cursors(binding,offset,updated) VALUES(?,?,?)', updateId + 1, Date.now())
     })

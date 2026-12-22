@@ -1,15 +1,15 @@
 # Linux、macOS 与 Docker 部署
 
-从 [v0.9.23 发布页](https://github.com/opencots/opencot-agent/releases/tag/v0.9.23) 下载所需的文件。请先核对校验值，首次启动请使用独立的空目录。保留现有目录时请先备份，在同一台机器上一次只运行一个使用该目录的实例。
+从 [v0.9.25 发布页](https://github.com/opencots/opencot-agent/releases/tag/v0.9.25) 下载所需的文件。请先核对校验值，首次启动请使用独立的空目录。保留现有目录时请先备份，在同一台机器上一次只运行一个使用该目录的实例。
 
 | 目标 | 文件 | 推荐环境 |
 | --- | --- | --- |
-| Linux x86-64 | `opencot-agent-0.9.23-linux-x64.tgz` | Ubuntu 24.04 或 Debian 13 |
-| Linux ARM64 | `opencot-agent-0.9.23-linux-arm64.tgz` | Ubuntu 24.04 或 Debian 13，64 位系统 |
-| macOS Apple Silicon | `opencot-agent-0.9.23-darwin-arm64.tgz` | macOS 15，原生 ARM64 Node |
-| 部署模板 | `opencot-agent-0.9.23-deploy.zip` | Docker Compose 或 Linux systemd 用户服务 |
+| Linux x86-64 | `opencot-agent-0.9.25-linux-x64.tgz` | Ubuntu 24.04 或 Debian 13 |
+| Linux ARM64 | `opencot-agent-0.9.25-linux-arm64.tgz` | Ubuntu 24.04 或 Debian 13，64 位系统 |
+| macOS Apple Silicon | `opencot-agent-0.9.25-darwin-arm64.tgz` | macOS 15，原生 ARM64 Node |
+| 部署模板 | `opencot-agent-0.9.25-deploy.zip` | Docker Compose 或 Linux systemd 用户服务 |
 
-直接安装需要 Node.js 22.16 以上，建议 Node.js 22.24 或 24。Linux 包使用 glibc 和 libstdc++，不适用于 Alpine/musl。macOS 包未经 Apple 公证。若系统策略禁止运行，请在本机使用对应源码自行构建。Windows 安装包、Windows 常驻服务、DPAPI 账号登录和密钥存储、桌面控制与自动替换运行时仍仅供 Windows 使用。在其他平台通过环境变量提供模型 Token。请勿复制 Windows 凭据库到其他机器。
+直接安装需要 Node.js 22.16 以上，建议 Node.js 22.24 或 24。Linux 包使用 glibc 和 libstdc++，不适用于 Alpine/musl。macOS 包未经 Apple 公证。若系统策略禁止运行，请在本机使用对应源码自行构建。Windows 安装包、Windows 常驻服务、DPAPI 账号登录和密钥存储与自动替换运行时仍仅供 Windows 使用。Linux 本地 X11 和 Apple Silicon Mac 已支持[受限的本机截图与交互](https://github.com/opencots/opencot-agent/blob/v0.9.25/docs/portable-desktop-v25.md)。在其他平台通过环境变量提供模型 Token。请勿复制 Windows 凭据库到其他机器。
 
 ## 直接安装
 
@@ -17,7 +17,7 @@
 
 ```sh
 target=$(node -p 'process.platform+"-"+process.arch')
-pkg="opencot-agent-0.9.23-$target.tgz"
+pkg="opencot-agent-0.9.25-$target.tgz"
 awk -v name="$pkg" '$2 == name {print $0}' SHA256SUMS | shasum -a 256 -c - &&
   npm install --prefix "$HOME/.local" -g "./$pkg"
 export PATH="$HOME/.local/bin:$PATH"
@@ -61,4 +61,4 @@ docker compose -p opencot -f deploy/compose.yaml exec agent opencot-agent chat
 
 ## 重建与验证
 
-`scripts/build.mjs` 使用锁定的 Rust 依赖，直接在目标平台执行后可运行 `npm pack`。发布时使用 Portable kernel 工作流在各自架构上构建，产物记录 Git 的 kernel 目录树编号。只使用同一仓库主分支可信构建的产物。在 Windows 打包目录运行 `python scripts/package-portable.py <Windows-npm包> <CI产物目录> <输出目录>`，脚本会逐一核对目录树编号、平台、二进制文件头，保留完整内核源码与署名。Portable package 验证工作流另行检查来源，离线安装后运行隔离测试。
+`scripts/build.mjs` 使用锁定的 Rust 依赖，直接在目标平台执行后可运行 `npm pack`。发布时使用 Portable kernel 工作流在各自架构上构建，产物记录 Git 的 kernel 目录树编号。只使用同一仓库主分支可信构建的产物。在 Windows 打包目录运行 `python scripts/package-portable.py <Windows-npm包> <CI产物目录> <输出目录>`，同时将相同提交的 Verify portable package 工作流生成的 desktop-darwin-arm64 下载到 CI 产物目录下的同名子目录。脚本会逐一核对目录树编号、平台、二进制文件头，保留完整内核源码与署名。Portable package 验证工作流另行检查来源，离线安装后运行隔离测试。

@@ -89,6 +89,10 @@ export class StudioRuns{
     if(kind==='team')return
     if(kind==='goal'){
       checkMemory(this.studio,request.memories)
+      if(request.runtime){
+        ensure(this.studio.plugins.engines,'外部引擎需要本机普通实例。')
+        this.studio.plugins.engines.verify(request.runtime)
+      }
       if(request.reference){
         const row=this.studio.row(request.reference.id)
         ensure(row?.enabled&&JSON.stringify(skill(JSON.parse(row.manifest)))===JSON.stringify(request.reference),changed)
@@ -117,8 +121,13 @@ export class StudioRuns{
     ensure(n<16,'已有 16 个任务排队，请稍后提交。')
   }
   async goal(options,session,preview=false){
-    ensure(preview||(options.roles===undefined&&!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools&&!options.continuous&&!options.teamwork&&!options.channels),'请先预览材料、记忆和工具选项。')
+    ensure(preview||(!options.runtime&&options.roles===undefined&&!options.files&&!options.materials&&!options.ticket&&!options.recall&&!options.tools&&!options.continuous&&!options.teamwork&&!options.channels),'请先预览材料、记忆和工具选项。')
     const request=await goalRequest(this.studio.plugins.models,options,session)
+    if(options.runtime){
+      ensure(preview&&this.studio.plugins.engines&&!options.roles&&!options.continuous&&!options.teamwork&&!options.fallback,
+        '外部执行引擎需要单次预览，不支持额外分工、持续推进或备用模型。')
+      request.runtime=this.studio.plugins.engines.pin(options.runtime)
+    }
     if(typeof session==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(session))request.originSession=session
     if(options.reference){
       const row=this.studio.row(options.reference)
@@ -280,7 +289,7 @@ export class StudioRuns{
         if(ok==='approval')finish('approval')
         else if(ok){
           finish('completed')
-          if(!request.follow)this.studio.learning?.observe(request.input)
+          if(!request.follow&&!request.runtime&&!request.project&&!request.external&&!request.channel)this.studio.learning?.observeGoal(row)
         }
         else finish('needs_review','修订后仍有未通过项，请查看复核意见。')
         return

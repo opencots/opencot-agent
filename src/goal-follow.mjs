@@ -34,6 +34,7 @@ export class FollowUps{
   }
   start(root,options,now=Date.now()){
     const source=this.studio.runs.read(root)
+    ensure(!source.request.runtime,'外部引擎按单次任务授权，请重新预览。')
     ensure(source.kind==='goal'&&source.state==='completed'&&source.request.passed===true&&source.outputs.at(-2),'请选择已通过复核的目标。')
     const {direction,hours,rounds,limit=5,until=''}=options
     ensure(options.confirm===true&&typeof direction==='string'&&direction.trim()&&direction.length<=1200&&

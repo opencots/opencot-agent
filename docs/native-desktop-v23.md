@@ -1,6 +1,6 @@
 # Windows 原生电脑控制器
 
-从 v0.9.23 起，Windows x64 完整安装包内置 `opencot-desktop.exe`。本机可直接使用 Windows 的 UI Automation 和窗口绘制接口，无需安装 NOCA、Electron 或浏览器扩展。模型推理仍使用你选定的模型服务。Linux、macOS 和没有交互桌面的容器仍可运行 Agent，本版本只在 Windows 提供原生桌面控制器。
+从 v0.9.23 起，Windows x64 完整安装包内置 `opencot-desktop.exe`。本机可直接使用 Windows 的 UI Automation 和窗口绘制接口，无需安装 NOCA、Electron 或浏览器扩展。模型推理仍使用你选定的模型服务。Linux、macOS 和没有交互桌面的容器仍可运行 Agent，自 v0.9.25 起，Linux X11 和 macOS 另有[单窗口视觉控制器](portable-desktop-v25.md)。
 
 ## 第一次使用
 

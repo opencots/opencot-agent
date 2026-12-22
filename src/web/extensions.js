@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
+import {engineSelector,engineSummary} from './engines.js'
 import {rolePicker,roleChoices,roleSummary} from './roles.js'
 import {computerPanel} from './computer.js'
-export function extensions({api,esc,btn,heading,open,confirmAction,notify,render,updateCount,thread,ready,offline,bound,close}){
+export function extensions({api,service,esc,btn,heading,open,confirmAction,notify,render,updateCount,thread,ready,offline,bound,close}){
   let routingChoices=[]
   const tabs={plugin:'渠道和工具',computer:'电脑操作',studio:'技能与协作',plan:'分步计划',fact:'记忆审核',thread:'会话管理'}
   const titles={available:'可安装',disabled:'已停用',offline:'离线重连中',ready:'运行中',starting:'连接中',blocked:'需要重新配置',
@@ -25,7 +26,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     document.getElementById('goal-picked').innerHTML=files.map((f,index)=>'<div class="goal-picked"><span>'+esc(f.path)+
       ' · '+esc(fileLines(f))+'</span>'+action('dropFile','移除',String(index))+'</div>').join('')
     const form=document.getElementById('ext-form')
-    form.querySelector('.dialog-actions button').textContent=files.length||form.querySelector('.goal-assist input:checked')?'预览并核对材料':'提交后台任务'
+    form.querySelector('.dialog-actions button').textContent=files.length||form.elements.runtime?.value||form.querySelector('.goal-assist input:checked')?'预览并核对材料':'提交后台任务'
   }
   function picker(){
     return '<div><details id="goal-picker"><summary>添加工作区文件（可选）</summary>'+
@@ -55,7 +56,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     panel.id='goal-preview'
     panel.innerHTML='<p class="warning">确认后，所选模型可能收到以下原文、文件名和行号。材料将随任务保存在本机及备份中。请再次核对敏感信息。</p>'+
       '<p><strong>接收模型</strong> · '+esc(review.models.join('、'))+' · 上限 '+review.limit+' 次</p>'+
-      roleSummary(esc,{routes:review.roles})+'<p>目标</p>'+code(review.input)+
+      engineSummary(esc,review.runtime)+roleSummary(esc,{routes:review.roles})+'<p>目标</p>'+code(review.input)+
       (review.continuous?'<p>持续推进 · 安全进度可在重启后自动续跑，可能继续消耗调用次数。每个外部操作单独审批。</p>':'')+
       (review.teamwork?'<p>动态分工 · 可并行安排 2 至 3 个独立角色。角色可能收到全部确认材料，共用上述调用上限。</p>':'')+
       (review.routes?.length?'<div class="goal-summary"><strong>主人私聊提醒</strong><p>'+esc(review.routes.map(r=>r.name).join('、'))+'</p>'+
@@ -105,7 +106,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   function learning(l){
     if(!l)return ''
     const offers=l.suggestions.map(s=>'<div class="focus-entry"><div><strong>'+esc(s.name)+'</strong>'+
-      '<small>'+(s.revise?'收到至少两次需改进评价，建议补上复核步骤':'最近 45 天已重复 '+s.seen+' 次')+' · 草稿仅处理文本</small></div><div class="row">'+
+      '<small>'+(s.revise?'收到至少两次需改进评价，建议补上复核步骤':s.topic==='process'?'从同一会话的三个复核通过目标中提炼':'最近 45 天已重复 '+s.seen+' 次')+' · 草稿仅处理文本</small></div><div class="row">'+
       action('workflow','核对草稿',s.id,true)+action('ignoreFlow','忽略建议',s.id)+'</div></div>').join('')
     const routines=l.routines.map(r=>'<div class="focus-entry"><div><strong>'+esc(r.name)+' · v'+esc(r.version)+'</strong>'+
       '<small>'+esc(({active:'运行中',done:'已完成',paused:'已暂停',ended:'已结束'})[r.state])+' · 已提交 '+r.issued+' / '+r.rounds+' 轮 · '+
@@ -113,8 +114,9 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       (r.reason?' · '+esc(r.reason):'')+'</small></div><div class="row">'+(r.latest?action('openRun','最近结果',r.latest):'')+
       (['active','paused'].includes(r.state)?action('stopRoutine','结束计划',r.id):'')+'</div></div>').join('')
     return '<section class="panel focus-list"><div class="panel-top"><h2>技能建议</h2>'+
-      action('offer',l.enabled?'关闭建议':'开启建议')+'</div><small>'+esc(l.problem||(l.enabled?
-        '同类本机任务达到三次时提供建议。查看草稿不调用模型。':'可选择在本机识别重复的任务，生成可编辑草稿。默认关闭。'))+
+      '<div class="row">'+(l.enabled?action('processes',l.processes?'关闭流程学习':'开启流程学习'):'')+
+      action('offer',l.enabled?'关闭建议':'开启建议')+'</div></div><small>'+esc(l.problem||(l.enabled?
+        l.processes?'已开启流程学习。同一会话的三个自主目标通过复核后，尝试提取共同方法。查看草稿不调用模型。':'同类本机任务达到三次时提供建议。也可单独开启流程学习，从自主目标中发现新技能。':'可选择在本机识别重复的任务，生成可编辑草稿。默认关闭。'))+
       '</small>'+offers+'</section>'+(routines?'<section class="panel focus-list"><h2>定时技能</h2>'+routines+'</section>':'')
   }
   function evaluation(r){
@@ -127,7 +129,11 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
   }
   function scorecard(s){
     const scores=items.learning?.reports.filter(r=>r.skill===s.id)||[]
-    return scores.length?'<small>结果评价 · '+scores.map(r=>'v'+esc(r.version)+' 有用 '+r.helpful+' / '+r.votes).join(' · ')+'</small>':''
+    const runs=items.learning?.performance?.filter(r=>r.skill===s.id)||[]
+    return runs.map(r=>'<small>'+(r.previous?'上版':'当前')+' v'+esc(r.version)+' · 正式运行完成率 '+r.rate+'%（'+
+      r.completed+'/'+r.total+'） · 连续完成 '+r.streak+' 次'+(r.votes?' · 有用 '+r.helpful+'/'+r.votes:'')+'</small>'+
+      (r.advice?'<small>'+esc(r.advice)+'</small>':'')).join('')+
+      (scores.length?'<small>全部评价（含试跑） · '+scores.map(r=>'v'+esc(r.version)+' 有用 '+r.helpful+' / '+r.votes).join(' · ')+'</small>':'')
   }
   function tracking(rows){
     if(!rows?.length)return ''
@@ -248,7 +254,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         (r.follow.proof?'<strong>已满足停止条件 · 成果原文</strong>'+code(r.follow.proof):'')+action('openRun','查看上一轮',r.follow.from):'')+
       (r.diagnosis?'<div class="warning run-diagnosis"><strong>自动诊断 · '+esc(r.diagnosis.title)+'</strong>'+
         '<p>'+(r.diagnosis.step?'第 '+r.diagnosis.step+' 步未完成。':'')+esc(r.diagnosis.action)+'</p></div>':
-        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+roleSummary(esc,r.execution)+output+evaluation(r)+coordination(r)+toolCard(r)+usage+steps+
+        r.reason?'<p class="warning">'+esc(r.reason)+'</p>':'')+engineSummary(esc,r.runtime)+roleSummary(esc,r.execution)+output+evaluation(r)+coordination(r)+toolCard(r)+usage+steps+
       (r.memories?.length?'<details class="studio-part"><summary>本次引用的记忆 · '+r.memories.length+' 条</summary>'+r.memories.map(code).join('')+'</details>':'')+
       (r.lesson?action('lesson','保存复核经验',id):'')+
       (r.canImprove?action('improve','改进原技能',id):'')+
@@ -324,17 +330,23 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
     }
     if(a.startsWith('pc-'))return pc.click(a.slice(3),id)
     if(tab==='studio'){
+      if(a==='processes'){
+        const processes=!items.learning.processes
+        return confirmAction(processes?'开启流程学习':'关闭流程学习',processes?
+          '只处理开启后在本机发起、通过复核的纯文本自主目标。按会话记录步骤摘要和任务编号，在核对草稿时读取共同方法。不会自动调用模型。':
+          '清空流程摘要和未采用的流程授权。已保存的技能、历史结果和分类统计保留。',()=>change('offer','',{enabled:true,processes,confirm:true}),!processes)
+      }
       if(a==='offer'){
         const enabled=!items.learning.enabled
         return confirmAction(enabled?'开启技能建议':'关闭技能建议',enabled?
           '统计本机普通对话和已通过模型复核的目标。另存任务类别、时间、渠道提示及分类摘要，不另存对话原文。不自动调用模型或启用技能。':
-          '清空分类统计和未采用的建议授权，已保存的技能及其定时计划不受影响。',()=>change('offer','',{enabled,confirm:true}),!enabled)
+          '清空分类统计、流程摘要和未采用的建议授权，已保存的技能及其定时计划不受影响。',()=>change('offer','',{enabled,confirm:true}),!enabled)
       }
       if(a==='workflow'){
         const x=await api('studio',{action:a,id})
         const s=x.spec
         if(!x.model)return open('模型不可用','<p>请先检查主模型配置和账号登录状态。</p>')
-        return open('审查技能建议','<p>'+(x.revise?'原版收到两次以上需改进评价，建议增加复核。请使用新的测试材料。':'来自 '+x.seen+' 次同类任务。')+'仅处理文本，无工具和脚本权限。示例和步骤会发到主模型 '+
+        return open('审查技能建议','<p>'+(x.revise?'原版收到两次以上需改进评价，建议增加复核。请使用新的测试材料。':x.topic==='process'?'这些方法来自同一会话的三个复核通过目标，可能仍含原任务细节。请核对并删除私人内容，换用独立样例。':'来自 '+x.seen+' 次同类任务。')+'仅处理文本，无工具和脚本权限。示例和步骤会发到主模型 '+
           esc(x.model.model)+'，试跑调用 '+s.steps.length+' 次，可能产生费用。试跑后需另行确认采用。</p>'+
           (x.channels.length?'<p>'+esc(x.channels.map(c=>c.id+' · '+(c.ready?'已连接':'未就绪')).join('，'))+'。渠道仅供参考，不会发送消息。</p>':'')+
           form('trial',id,'<input type="hidden" name="revision" value="'+esc(x.revision)+'">'+
@@ -343,7 +355,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
           s.steps.map((step,i)=>'<label>第 '+(i+1)+' 步<textarea required name="step'+i+'" rows="3" maxlength="1200">'+esc(step)+'</textarea></label>').join('')+
           '<label>独立试跑样例<textarea required name="example" rows="3" maxlength="500">'+esc(s.example)+'</textarea></label>','确认试跑'))
       }
-      if(a==='ignoreFlow')return confirmAction('忽略此建议','不再建议此类任务，已有草稿试跑不能继续采用。',()=>change(a,id,{confirm:true}))
+      if(a==='ignoreFlow')return confirmAction('忽略此建议','忽略当前建议，已有草稿试跑不能继续采用。',()=>change(a,id,{confirm:true}))
       if(a==='adoptTrial'){
         const [key,ticket]=id.split(':')
         return confirmAction('采用已试跑草稿','将本次结果评为有用，保存为停用技能。如有旧版可手动回退。',()=>change(a,key,{ticket,confirm:true}))
@@ -463,6 +475,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
         sourceTodo=a==='fromTodo'?items.inbox.find(r=>r.source==='todo'&&r.id===id):null
         const seed=sourceTodo?.title.replace(/^【待办[^】]*】/,'')||''
         files=[]
+        const engines=service()?[]:(await api('runtime',{action:'list'})).engines
         const {choices,selected,problem,destinations=[]}=await api('studio',{action:'models',session:thread()})
         if(!choices.length)return open('暂无可用模型','<p>'+esc(problem||'请在「账号与模型」配置可用模型。')+'</p>')
         const select=(key,title,empty)=>'<label>'+title+'<select name="'+key+'" required>'+
@@ -484,12 +497,13 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
             '<small>请先绑定 Telegram，或启用渠道插件并完成一次主人私聊。</small>')+'</details></div>'+
           '<label>参考已启用技能<select name="reference"><option value="">不引用技能</option>'+
             items.skills.filter(s=>s.enabled).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.active.name)+' · v'+esc(s.installed)+'</option>').join('')+'</select></label>'+
-          rolePicker(esc,choices,selected)+'<div class="single-model">'+select('main','常规步骤')+select('expert','规划、复杂步骤与复核','沿用常规模型')+
+          engineSelector(esc,engines)+rolePicker(esc,choices,selected)+'<div class="single-model">'+select('main','常规步骤')+select('expert','规划、复杂步骤与复核','沿用常规模型')+
           select('fallback','请求失败时的备用模型','不切换')+'</div>'+
           '<label>调用上限 · 3 至 10 次<input required type="number" name="limit" value="7" min="3" max="10"></label>'+
           '<small>所选模型可能收到全部已确认材料及参考技能步骤。失败和备用调用均计入次数，实际费用由平台结算。未通过复核时最多修订一次。</small>',
           '提交后台任务'))
         routingChoices=choices
+        document.querySelector('select[name=runtime]')?.addEventListener('change',updateFiles)
         const toggle=document.querySelector('[name=useRoles]')
         toggle.addEventListener('change',()=>{for(const el of document.querySelectorAll('.single-model select'))el.disabled=toggle.checked})
         for(const el of document.querySelectorAll('.goal-assist input[type=checkbox]'))el.addEventListener('change',updateFiles)
@@ -621,6 +635,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       if(document.getElementById('goal-path').value.trim())throw Error('请点击「加入材料」，或清空未加入的路径。')
       if(d.reference)d.referenceReview=JSON.stringify(items.skills.find(s=>s.id===d.reference)?.active)
       d.limit=Number(d.limit)
+      if(!d.runtime)delete d.runtime
       d.roles=roleChoices(d,routingChoices)
       if(d.roles){delete d.main;delete d.expert;delete d.fallback}
       else d.pins={}
@@ -636,7 +651,7 @@ export function extensions({api,esc,btn,heading,open,confirmAction,notify,render
       const channels=new FormData(form).getAll('channels')
       if(channels.length)d.channels=channels
       else if(d.quiet)throw Error('设置静默时段前请先勾选提醒渠道。')
-      if(d.roles||files.length||d.recall||d.tools||d.continuous||d.teamwork||channels.length)return preview(form,d)
+      if(d.runtime||d.roles||files.length||d.recall||d.tools||d.continuous||d.teamwork||channels.length)return preview(form,d)
     }
     if(action==='resume')d.extra=Number(d.extra)
     if(action==='learn'){

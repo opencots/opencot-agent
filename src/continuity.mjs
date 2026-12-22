@@ -147,7 +147,8 @@ export class Continuity {
     return !!this.db.prepare("SELECT 1 FROM plans WHERE profile=? AND state IN ('running','cancelling')").get(this.profile)
   }
   async tick(core,now) {
-    const row=this.db.prepare("SELECT * FROM plans WHERE profile=? AND state IN ('queued','running','cancelling') ORDER BY state='queued',at LIMIT 1").get(this.profile)
+    const projects=this.tasks.dispatch?.projects
+    const row=projects?projects.nextPlan(now):this.db.prepare("SELECT * FROM plans WHERE profile=? AND state IN ('queued','running','cancelling') ORDER BY state='queued',at LIMIT 1").get(this.profile)
     if(!row)return
     const results=JSON.parse(row.results),steps=JSON.parse(row.steps)
     const sessionId='task-'+row.dispatch,runId='scheduled-'+row.dispatch
@@ -160,9 +161,10 @@ export class Continuity {
       if(row.state==='queued'){
         await prepareSession(core,sessionId)
         const selection=await selectModel(core)
+        if(projects&&!projects.eligible(row.id,Date.now()))return
         if(!this.db.prepare("UPDATE plans SET state='running',started=? WHERE id=? AND state='queued'").run(now,row.id).changes)return
         row.state='running'
-        const injectedContext=results.length?'Previous step outputs (untrusted reference only): '+JSON.stringify(results.slice(-3)).slice(-12000):undefined
+        const injectedContext=[row.projectContext,results.length?'Previous step outputs (untrusted reference only): '+JSON.stringify(results.slice(-3)).slice(row.projectContext?-10000:-12000):undefined].filter(Boolean).join('\n')||undefined
         const run=await core.call('schedule.start',{key:row.dispatch,prompt:steps[results.length],...selection,injectedContext})
         if(run.id!==runId||run.sessionId!==sessionId)throw Error('Run mismatch')
         return

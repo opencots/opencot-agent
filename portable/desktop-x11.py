@@ -7,6 +7,8 @@ import json
 import os
 import re
 import secrets
+import socket
+import subprocess
 import struct
 import sys
 import time
@@ -71,11 +73,21 @@ def encode(image, w, h):
 class Display:
     def __init__(self):
         require(os.getuid() == os.geteuid() != 0 and re.fullmatch(r':\d{1,4}(?:\.\d{1,2})?', os.getenv('DISPLAY', '')))
-        require(not os.getenv('WAYLAND_DISPLAY') and not os.getenv('SSH_CONNECTION'))
+        require(not os.getenv('WAYLAND_DISPLAY') and not os.getenv('SSH_CONNECTION') and os.getenv('XDG_SESSION_TYPE', 'x11') == 'x11')
         x, saver, res, test, composite = [c.CDLL('lib' + name) for name in
             ['X11.so.6', 'Xss.so.1', 'XRes.so.1', 'Xtst.so.6', 'Xcomposite.so.1']]
         self.d = d = bind(x, 'XOpenDisplay', P, B)(None)
         require(d)
+        # Verify the connected local X server rather than trusting an environment
+        # variable alone (for example Xwayland also exports DISPLAY=:0).
+        fd = bind(x, 'XConnectionNumber', I, P)(d)
+        with socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            pid, uid, _ = struct.unpack('iII', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        require(pid > 1 and uid in (0, os.getuid()))
+        with open(f'/proc/{pid}/comm', 'rb') as f:
+            server = f.read(64).strip()
+        require(server in (b'Xorg', b'X', b'Xvfb'))
+        self.logind = server != b'Xvfb' and os.path.isdir('/run/systemd/seats')
         # A closing window is a routine refusal, not a fatal Xlib exit.
         self.err = False
         self.handler = c.CFUNCTYPE(I, P, P)(self.error)
@@ -127,7 +139,18 @@ class Display:
         error, self.err = self.err, False
         require(not error)
 
-    def ready(self):
+    def ready(self, grabbed=False):
+        # Never block the X server on a session-manager call.
+        if self.logind and not grabbed:
+            try:
+                result = subprocess.run(['/usr/bin/loginctl', 'show-session', 'auto', '--no-pager',
+                                         '-p', 'Active', '-p', 'Remote', '-p', 'Type', '-p', 'LockedHint'],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                        env={'LC_ALL': 'C'}, timeout=1, check=True)
+                if not {b'Active=yes', b'Remote=no', b'Type=x11', b'LockedHint=no'}.issubset(result.stdout.splitlines()):
+                    return False
+            except (OSError, subprocess.SubprocessError):
+                return False
         # MIT-SCREEN-SAVER state must be ScreenSaverOff.
         info = (X * 12)()
         return bool(self.saver(self.d, self.root, info) and I.from_buffer(info, c.sizeof(X)).value == 0)
@@ -336,7 +359,7 @@ class Display:
             require(self.position(wid) == (box['x'], box['y']))
             focus = X()
             self.focus(self.d, c.byref(focus), c.byref(I()))
-            require(self.in_window(wid, focus.value) and self.ready())
+            require(self.in_window(wid, focus.value) and self.ready(grabbed=True))
             keys = c.create_string_buffer(32)
             self.keys(self.d, keys)
             require(not any(keys.raw))

@@ -6,7 +6,7 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
   const status={thinking:'正在规划与验收',approval:'等待动作审批',observe:'核对窗口',dispatch:'正在派发',receipt:'请核对新观察',
     review:'等待主人验收',completed:'已完成',cancelled:'已取消',paused:'已接管',exhausted:'预算用尽',uncertain:'结果不明'}
   const stop=()=>'<button type="button" class="btn destructive" data-do="x-pc-stop">立即接管</button>'
-  let windows=[],resume,preview,poll,revision=0,draft='',service=false
+  let windows=[],resume,preview,poll,revision=0,draft='',service=false,portable=false
   const row=(text,buttons)=>'<div class="focus-entry"><div>'+text+'</div><div class="row">'+buttons+'</div></div>'
   const title=w=>esc((w.app||'应用')+' · '+(w.title||'无标题'))
   const observation=f=>f.receipt?code(JSON.stringify(f.receipt,null,2)):f.png?'<img class="pc-window" alt="已选择窗口的截图" src="data:image/png;base64,'+esc(f.png)+'"><small>'+
@@ -15,15 +15,19 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
       '</strong><span>'+esc(n.value)+'</span></div>').join('')+'</div>'
   function page(s){
     service=s.service
+    portable=['mac','x11'].includes(s.desktopType)
+    const platform=s.desktopType==='mac'?'macOS':s.desktopType==='x11'?'Linux X11':''
     const state=s.connected?(s.backend==='noca'?'NOCA 兼容模式':'原生控制器已连接'):s.nativeAvailable?'已内置原生控制器':'等待连接'
     const compat=s.enabled?(s.installed?button('launch-noca','启动 NOCA')+button('remove','移除 NOCA 包'):button('install','下载 NOCA 控制器')):button('plugins','安装兼容插件')
-    const connect=s.connected?(s.current?stop():button('windows','选择窗口','',true)+(service?'':button('open','打开应用')))+button('disconnect','断开连接'):
+    const connect=s.connected?(s.current?stop():button('windows','选择窗口','',true)+(service||portable?'':button('open','打开应用')))+button('disconnect','断开连接'):
       service?'<p>在登录用户的桌面运行 <code>opencot-agent computer bridge --confirm</code>，保持该终端打开。</p>':
-      !s.supported?'<small>原生控制器需要 Windows x64。其他平台可通过本机命令行连接兼容控制器。</small>':
+      !s.supported?'<small>原生控制器支持 Windows x64、Linux X11 和 Apple Silicon Mac。其他平台可通过本机命令行连接兼容控制器。</small>':
+      portable?(s.nativeAvailable?button('launch','启动原生控制器','',true):'<p>当前用户会话无法启动原生控制器。请核对完整安装包与桌面环境。</p>'):
       (s.nativeAvailable?button('launch','启动原生控制器','',true):'<p>请安装完整 Windows 版本以使用内置控制器。</p>')+
       '<details><summary>可选 · NOCA 兼容模式</summary><p>仅手动选择时使用旧控制器。</p>'+compat+'</details>'
-    return '<section id="pc-home" class="panel focus-list"><div class="panel-top"><h2>电脑操作</h2><small>'+state+'</small></div>'+
+    return '<section id="pc-home" class="panel focus-list"><div class="panel-top"><h2>电脑操作</h2><small>'+(portable?platform+' · ':'')+state+'</small></div>'+
       '<p>选择一个已登录的应用窗口。先在本机预览，确认后才会把内容发给选定的模型。</p>'+
+      (portable?'<small>'+esc(s.desktopHint)+'请手动打开并排放置目标窗口与控制台。仅支持截图预览，审批后切回目标窗口。</small>':'')+
       '<div class="row">'+connect+button('refresh','刷新状态')+'</div></section>'+
       '<section class="panel focus-list"><div class="panel-top"><h2>电脑任务</h2><small>仅本机主人</small></div>'+
       (s.runs.map(r=>row('<small>'+esc(status[r.state])+' · '+esc(new Date(r.updated).toLocaleString('zh-CN'))+'</small><strong>'+
@@ -34,12 +38,12 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
     resume=id?await call('show',id):null
     const result=await call('windows')
     windows=result.windows
-    open(resume?'重新授权窗口':'选择应用窗口','<p>已识别 '+result.displays.length+' 台显示器。优先使用控件模式，可减少截图中的隐私信息。</p>'+
+    open(resume?'重新授权窗口':'选择应用窗口',(portable?'<p>请只选择无敏感内容的窗口。若无法预览，请完整显示目标区域并移开遮挡。</p>':'<p>已识别 '+result.displays.length+' 台显示器。优先使用控件模式，可减少截图中的隐私信息。</p>')+
       '<small>'+result.displays.map((d,i)=>'显示器 '+(i+1)+(d.primary?'（主）':'')+' · '+esc(d.bounds.width)+' × '+esc(d.bounds.height)).join('　')+'</small>'+
       '<div class="pc-list">'+(windows.map((w,i)=>row('<strong>'+title(w)+'</strong><small>PID '+esc(w.pid??'—')+(w.focused?' · 前台':'')+'</small>',
         (w.lanes.includes('semantic')?button('semantic','控件预览',String(i),true):'')+
         (w.lanes.includes('visual')?button('visual','截图预览',String(i)):'')+
-        (!service&&w.pid?button('focus','切换窗口',String(i)):''))).join('')||'<p>没有可操作窗口，请检查交互会话。</p>')+'</div>')
+        (!service&&!portable&&w.pid?button('focus','切换窗口',String(i)):''))).join('')||'<p>没有可操作窗口，请检查交互会话。</p>')+'</div>')
   }
   async function pick(lane,i){
     if(resume&&resume.lane!==lane)throw Error('请使用原来的观察模式。')
@@ -50,7 +54,9 @@ export function computerPanel({api,esc,action,open,close,confirmAction,notify,fo
       (resume?roleSummary(esc,resume.execution):rolePicker(esc,choices,choices[0]?.name))+
       '<label class="single-model">接收模型<select required name="model">'+choices.map((m,i)=>'<option value="'+i+'">'+esc(m.name+' · '+m.model)+
         (m.vision&&lane==='visual'?' · 视觉候选':'')+'</option>').join('')+'</select></label>'+
-      (lane==='visual'?'<small>按模型名称推荐视觉候选。请确认模型支持图片，无法识图时可改用控件模式。</small>':'')+
+      (f.capabilities?'<small>需要可识图的模型。此窗口支持单击、滚动和导航按键。'+
+        (f.capabilities.includes('type')?'可输入短文本，每次最多 20 个 UTF-16 单元。':'不提供文本输入。')+'</small>':
+        lane==='visual'?'<small>按模型名称推荐视觉候选。请确认模型支持图片，无法识图时可改用控件模式。</small>':'')+
       (resume?'<p>沿用原模型与预算，剩余 '+(resume.limit-resume.calls)+' 次。已完成的动作不会自动重放。</p>':
         '<label>最多调用次数<input type="number" name="limit" min="2" max="24" value="8" required></label>')+
       (!service&&(!resume||resume.files)?'<label class="pc-check"><input type="checkbox" name="files">允许申请读取和新建工作区文本</label>':'')+

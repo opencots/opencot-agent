@@ -185,6 +185,9 @@ async function quarantine(home, draft, m) {
       "UPDATE fleet_records SET body=json_set(body,'$.state','uncertain','$.reason','已从备份恢复，请人工核对。') "+
       "WHERE kind='job' AND json_extract(body,'$.state') NOT IN ('completed','failed','cancelled','paused','uncertain')")
     if(exists('goal_routes')) db.exec("UPDATE goal_routes SET enabled=0")
+    if(exists('project_grants'))db.exec("DELETE FROM project_grants;DELETE FROM project_claims;UPDATE owner_projects SET session=NULL,wake=NULL,phase='sleep' WHERE phase!='archived'")
+    if(exists('skill_processes'))db.exec('DELETE FROM skill_processes')
+    if(exists('execution_engines'))db.exec('DELETE FROM execution_engines')
     if(exists('local_mcp'))db.exec('DELETE FROM local_mcp')
     if(exists('external_packages'))db.exec("UPDATE external_packages SET enabled=0,generation=lower(hex(randomblob(16)))")
     if(exists('skill_routines'))db.exec("UPDATE skill_routines SET state='paused' WHERE state='active'")

@@ -123,6 +123,27 @@ async function attempt(studio,core,row,job,i,part,save,check){
   const signal=job.controller.signal
   const assess=i!==0&&(i===r.plan.steps.length+1||i===r.plan.steps.length+3)
   const stage=i===0?'planner':assess?'assessor':'executor'
+  if(r.runtime&&stage==='executor'&&!part.phase){
+    check()
+    ensure(r.calls.length<r.limit,exhausted)
+    const engines=studio.plugins.engines
+    ensure(engines,'请在本机普通实例核对运行时。')
+    engines.verify(r.runtime)
+    const entry={step:i,stage,name:r.runtime.id,model:r.runtime.model,fallback:false,status:'started',engine:r.runtime.kind}
+    r.calls.push(entry)
+    save()
+    try{
+      const answer=await engines.invoke(r.runtime,part.prompt,signal)
+      check()
+      ensure(fits(answer,10000),invalid)
+      entry.status='completed'
+      return answer
+    }catch(error){
+      entry.status=signal.aborted?'cancelled':'failed'
+      save()
+      throw error
+    }
+  }
   return invokeStage({models:studio.plugins.models,core,request:r,stage,signal,check,save,
     route:part.expert?r.models.expert:r.models.main,metadata:{step:i,phase:part.phase,role:part.role},
     reserve:part.reserve||0,unavailable,
@@ -188,7 +209,7 @@ export function goalDetail(row,pending,activeRoles){
   })
   const calls=r.calls.map(c=>({...c,status:c.status==='started'&&state!=='running'?'unknown':c.status}))
   const finished=state==='completed'||state==='needs_review'
-  return {id,kind,state,title,created,updated,reason,parts,input:r.input,done:outputs.filter(v=>v!=null).length,total:parts.length,
+  return {id,kind,state,title,created,updated,reason,parts,input:r.input,runtime:r.runtime,done:outputs.filter(v=>v!=null).length,total:parts.length,
     follow:r.follow?{root:r.follow.root,from:r.follow.from,round:r.follow.round,rounds:r.follow.rounds,proof:r.proof}:undefined,
     execution:executionView(r,parts.map(({name,state},i)=>({id:i+1,title:name,state})),r.assessed),
     followModels:[...new Set((r.routing?Object.values(r.routing):[r.models.main,r.models.expert]).map(m=>m.name+' · '+m.model))],

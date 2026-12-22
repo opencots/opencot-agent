@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MIT
+import {randomUUID} from 'node:crypto'
+import {ensure} from './work-files.mjs'
+import {checkedFile,executeEngine} from './engine-runner.mjs'
+import {benchmark} from './evaluation.mjs'
+
+const bad='请核对引擎类型、模型、可执行文件和完整 SHA-256。'
+const unavailable='执行引擎未启用、已变更或尚未解锁，请在本机核对并重新预览。'
+const view=({id,kind,model,sha256,image,clientSha256,grant})=>({id,kind,model,sha256,image,clientSha256,grant})
+
+export class Engines{
+  constructor(tasks){
+    this.db=tasks.db
+    this.profile=tasks.profile
+    this.workspace=tasks.config.workspace
+    this.secrets=new Map()
+    this.tickets=new Map()
+    this.db.exec('CREATE TABLE IF NOT EXISTS execution_engines(profile TEXT,id TEXT,config TEXT,enabled INTEGER,PRIMARY KEY(profile,id));'+
+      'CREATE TABLE IF NOT EXISTS execution_scores(profile TEXT,id TEXT,at INTEGER,score TEXT)')
+  }
+  rows(){
+    return this.db.prepare('SELECT * FROM execution_engines WHERE profile=? ORDER BY id').all(this.profile)
+      .map(r=>({...JSON.parse(r.config),id:r.id,enabled:!!r.enabled}))
+  }
+  pin(id){
+    const e=this.rows().find(x=>x.id===id&&x.enabled)
+    ensure(e&&(e.kind==='docker'||this.secrets.has(e.grant)),unavailable)
+    return view(e)
+  }
+  verify(ref){
+    const e=this.rows().find(x=>x.id===ref.id)
+    ensure(e&&JSON.stringify(this.pin(e.id))===JSON.stringify(ref),unavailable)
+    return e
+  }
+  close(){
+    this.busy?.abort()
+    this.secrets.clear()
+    this.tickets.clear()
+  }
+  async withLock(signal,action){
+    ensure(!this.busy,'执行引擎正在使用中。')
+    const controller=this.busy=new AbortController()
+    try{return await action(signal?AbortSignal.any([signal,controller.signal]):controller.signal)}
+    finally{this.busy=null}
+  }
+  invoke(ref,input,signal){
+    return this.withLock(signal,async s=>{
+      const e=this.verify(ref)
+      return executeEngine(e,this.workspace,input,this.secrets.get(e.grant),s)
+    })
+  }
+  async command(action,id,o={},studio,core){
+    const rows=this.rows(),row=rows.find(r=>r.id===id)
+    if(action==='list')return {engines:rows.map(e=>({...view(e),enabled:e.enabled,ready:e.enabled&&
+      (e.kind==='docker'||this.secrets.has(e.grant))})),native:studio?.plugins.models?.primary?.model}
+    if(action==='scores')return {scores:this.db.prepare('SELECT score FROM execution_scores WHERE profile=? ORDER BY rowid DESC LIMIT 30').all(this.profile).map(r=>JSON.parse(r.score))}
+    ensure(typeof id==='string'&&/^[a-z][a-z0-9-]{1,39}$/.test(id)&&(id!=='native'||action==='evaluate'),bad)
+    if(action==='review'){
+      const engine=this.pin(id)
+      ensure(typeof o.input==='string'&&o.input.trim()&&o.input.length<=8000&&!o.input.includes('\0'),'请提供测试内容。')
+      const ticket=randomUUID(),expires=Date.now()+120000
+      while(this.tickets.size>=16)this.tickets.delete(this.tickets.keys().next().value)
+      this.tickets.set(ticket,{engine,expires,input:o.input})
+      return {ticket,engine,expires,input:o.input}
+    }
+    ensure(o.confirm===true&&!this.busy,'需要确认操作且执行器必须空闲。')
+    if(action==='evaluate'){
+      const ref=id==='native'?null:this.pin(id)
+      const models=studio?.plugins.models,primary=models?.primary
+      if(!ref)ensure(primary&&models.supported(primary),'请先配置可用的主模型。')
+      const target=ref||{kind:'native',id,model:primary.model}
+      const report=await this.withLock(null,s=>benchmark(target,async input=>{
+        if(ref){
+          const e=this.verify(ref)
+          return executeEngine(e,this.workspace,input,this.secrets.get(e.grant),s)
+        }
+        ensure(models.primary.providerId===primary.providerId&&models.primary.model===primary.model,unavailable)
+        const selected=await models.prepare(core,primary)
+        ensure(selected,unavailable)
+        return studio.ask(core,'固定样例评测',input,s,selected,false)
+      },s))
+      this.db.prepare('INSERT INTO execution_scores VALUES(?,?,?,?)').run(this.profile,id,report.at,JSON.stringify(report))
+      this.db.prepare('DELETE FROM execution_scores WHERE profile=? AND rowid NOT IN (SELECT rowid FROM execution_scores WHERE profile=? ORDER BY rowid DESC LIMIT 30)').run(this.profile,this.profile)
+      return report
+    }
+    if(action==='register'){
+      const {kind,entry,sha256,model,image,docker,clientSha256}=o
+      ensure(!row&&rows.length<8&&['docker','codex','claude'].includes(kind),bad)
+      const cfg={kind,entry,sha256,grant:randomUUID()}
+      if(kind==='docker'){
+        ensure(typeof image==='string'&&/^sha256:[0-9a-f]{64}$/.test(image),bad)
+        checkedFile({kind:'client',entry:docker,sha256:clientSha256},this.workspace)
+        Object.assign(cfg,{image,docker,clientSha256,model:'node · '+image.slice(7,19)})
+      }else{
+        ensure(typeof model==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,89}$/.test(model),bad)
+        cfg.model=model
+      }
+      checkedFile(cfg,this.workspace)
+      this.db.prepare('INSERT INTO execution_engines VALUES(?,?,?,0)').run(this.profile,id,JSON.stringify(cfg))
+      return {id,enabled:false}
+    }
+    ensure(row,unavailable)
+    if(action==='run'){
+      const t=this.tickets.get(o.ticket)
+      this.tickets.delete(o.ticket)
+      ensure(t&&t.engine.id===id&&t.expires>Date.now(),'请重新预览。')
+      return {output:await this.invoke(t.engine,t.input)}
+    }
+    this.tickets.clear()
+    if(action==='unlock'){
+      ensure(row.enabled&&row.kind!=='docker'&&typeof o.apiKey==='string'&&/^[!-~]{12,4096}$/.test(o.apiKey),'请先启用并从标准输入提供专用 API Key。')
+      checkedFile(row,this.workspace)
+      // Switching credentials invalidates outstanding reviews, even for the same model ID.
+      const grant=randomUUID()
+      this.db.prepare("UPDATE execution_engines SET config=json_set(config,'$.grant',?) WHERE profile=? AND id=?")
+        .run(grant,this.profile,id)
+      this.secrets.delete(row.grant)
+      this.secrets.set(grant,o.apiKey)
+      return {id,unlocked:true}
+    }
+    ensure(['enable','disable','remove'].includes(action),bad)
+    if(action==='enable')checkedFile(row,this.workspace)
+    this.secrets.delete(row.grant)
+    if(action==='remove')this.db.prepare('DELETE FROM execution_engines WHERE profile=? AND id=?').run(this.profile,id)
+    else{
+      this.db.prepare("UPDATE execution_engines SET enabled=?,config=json_set(config,'$.grant',?) WHERE profile=? AND id=?")
+        .run(Number(action==='enable'),randomUUID(),this.profile,id)
+    }
+    return {id,enabled:action==='enable',removed:action==='remove'}
+  }
+}

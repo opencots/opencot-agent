@@ -38,3 +38,23 @@ if(process.platform==='linux'){
       {stdio:'inherit',timeout:20000})
   })
 }
+
+// Render both families even when the test host has no interactive session.
+test('desktop panel advertises only portable actions and preserves the Windows controls',async()=>{
+  const {computerPanel}=await import(pathToFileURL(join(src,'web/computer.js')))
+  for(const type of ['mac','x11','windows']){
+    const windows=type==='windows'
+    let dialog=''
+    const panel=computerPanel({open:(_,html)=>{dialog=html},esc:String,action:(_name,label)=>label,
+      api:async()=>({displays:[],windows:[{id:'a',pid:3,app:'example',lanes:windows?['semantic','visual']:['visual']}]})})
+    const info={runs:[],supported:true,desktopType:type,desktopHint:'permissions',nativeAvailable:true}
+    const first=panel.page(info)
+    assert.ok(first.includes('启动原生控制器'))
+    assert.equal(first.includes('NOCA'),windows)
+    assert.equal(panel.page({...info,connected:true}).includes('打开应用'),windows)
+    await panel.click('windows','')
+    assert.equal(dialog.includes('切换窗口'),windows)
+    assert.equal(dialog.includes('控件预览'),windows)
+    assert.ok(dialog.includes('截图预览'))
+  }
+})

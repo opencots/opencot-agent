@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {enginesPanel} from './engines.js'
 export function marketPanel({api,service,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close}){
   let installed,catalog,pending,preview,updates,servers=[],mcpTicket
   const call=(action,id,options)=>api('plugin',{action:'external-'+action,id,options})
@@ -24,7 +25,9 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
   }
   const form=(action,fields,title,id='')=>'<form id="mk-form" data-mode="'+action+'" data-id="'+esc(id)+'">'+fields+
     '<div class="dialog-actions">'+btn('close','返回')+'<button class="btn primary" type="submit">'+esc(title)+'</button></div></form>'
+  const engines=enginesPanel({api,b,esc,row,section,open,confirmAction,finish,pre,form,btn})
   async function load(){
+    if(!service())await engines.load()
     const [a,c]=await Promise.all([call('list'),call('catalog')])
     installed=a.packages;catalog=c.packages
     servers=service()?[]:(await mcp('list')).servers
@@ -50,7 +53,7 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
     return heading('插件市场','仅本机主人可用。安装后默认停用，启用前请核对作者、权限和执行步骤。',b('source','从 GitHub 添加',null,true))+
       '<div id="mk-panel" class="stack">'+section('已安装 · '+installed.length,'<div class="row">'+b('updates','检查更新')+b('batch-review','批量审阅')+'</div>',list||'<p>从下方目录选择插件，或输入独立仓库地址。</p>')+
       section('发现插件',b('refresh','刷新目录'),entries)+
-      (service()?'':section('本地 MCP 工具',b('mcp-help','登记说明'),servers.map(x=>row(x.id+' · '+(x.enabled?'已启用':'已停用'),x.catalog.map(t=>t.tool).join(' · '),
+      (service()?'':engines.page()+section('本地 MCP 工具',b('mcp-help','登记说明'),servers.map(x=>row(x.id+' · '+(x.enabled?'已启用':'已停用'),x.catalog.map(t=>t.tool).join(' · '),
         b('mcp-info','详情',x.id)+b(x.enabled?'mcp-disable':'mcp-enable',x.enabled?'停用':'启用',x.id)+b('mcp-remove','移除',x.id))).join('')||'<p>在本机命令行登记已审核的工具，启用后可在自主目标或电脑任务中逐次审批调用。</p>'))+'</div>'
   }
   async function review(ref){
@@ -59,6 +62,7 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
       '</p><div class="dialog-actions">'+btn('close','取消')+b('install',pending.upgrade?'确认指纹并更新':'确认指纹并安装',pending.id,true)+'</div>')
   }
   async function click(action,id){
+    if(action.startsWith('rt-'))return engines.click(action,id)
     const item=installed.find(x=>x.id===id)
     if(action==='bind')return open('绑定独立渠道','<p>在本机终端通过标准输入提供 owner 和 conversation。绑定结果包含私密凭据，仅交给已审核的本地适配器。完成后在这里启用。</p>'+pre('opencot-agent plugin external-bind '+id+' --confirm')+'<small>停用、更新或回退会撤销绑定，请核对未投递的消息。</small>')
     if(action==='queue'){
@@ -130,6 +134,7 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
   async function submit(form,data){
     if(form.dataset.mode==='source')return review(data.ref.trim())
     const id=form.dataset.id
+    if(form.dataset.mode==='engine')return engines.review(id,data.input)
     if(form.dataset.mode==='mcp'){
       const [server,n]=id.split(':')
       const tool=servers.find(s=>s.id===server).catalog[n].tool

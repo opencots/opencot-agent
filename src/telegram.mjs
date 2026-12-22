@@ -193,6 +193,12 @@ export async function openTelegram(home, binding, token, current, transport, tas
         box.run("UPDATE inbox SET state='done' WHERE binding=? AND id=?",row.id)
         return
       }
+      const project=tasks?.dispatch?.projects?.inbound('telegram',binding.id,row.session,incoming.message.text)
+      if(project){
+        if(!project.dispatch)return box.finish(row,project.body)
+        box.push(binding.id,project.dispatch,project.body)
+        return box.finish(row,'')
+      }
       const catalog=tasks?.plugins?.query(incoming.message.text)
       if(catalog)return box.finish(row,catalog)
       const response=await chatModels?.handle(core,row.session,incoming.message.text,row.run)

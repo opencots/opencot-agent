@@ -103,6 +103,7 @@ export function toolDetail(studio,row){
   const details={...tool,trace:r.toolTrace,approved:r.approved,receipt:r.receipt,shared:r.shared}
   if(row.state==='approval'||row.state==='receipt'){
     details.models=[...new Set(Object.values(r.models).filter(Boolean).map(x=>x.name+' · '+x.model))]
+    if(r.runtime)details.models.push(r.runtime.kind+' · '+r.runtime.id+' · '+r.runtime.model)
     if(row.state==='approval'){
       try{details.review=prepare(studio,r.tool).review}
       catch{return {...details,problem:changed}}

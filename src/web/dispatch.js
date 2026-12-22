@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {projectPanel} from './projects.js'
 export function dispatchPanel({api,esc,btn,heading,open,confirmAction,notify,render,ready,offline,dateTime,close,labels}){
   let info,preview
   const call=(action,id,options)=>api('dispatch',{action,id,options})
@@ -8,7 +9,7 @@ export function dispatchPanel({api,esc,btn,heading,open,confirmAction,notify,ren
   const row=(title,text,actions='')=>'<div class="focus-entry"><div><strong>'+esc(title)+'</strong><small>'+esc(text)+'</small></div><div class="row">'+actions+'</div></div>'
   const pre=text=>'<pre class="ext-output">'+esc(text)+'</pre>'
   const section=(title,items,empty,extra='')=>'<section class="panel focus-list"><div class="panel-top"><h2>'+esc(title)+'</h2>'+extra+'</div>'+(items||'<p>'+esc(empty)+'</p>')+'</section>'
-  async function load(){info=await call('list')}
+  async function load(){info=await call('list');await projects.load(info.work.items)}
   async function finish(message){
     close()
     await load()
@@ -26,14 +27,16 @@ export function dispatchPanel({api,esc,btn,heading,open,confirmAction,notify,ren
       (r.source==='post'?b('result','详情',r.id):'')+(r.cancellable?b('cancel','取消',r.id):''))).join('')
     return heading('调度中心','本机专用。按会话依次处理，任务中断后先核对已完成的步骤。',b('refresh','刷新')+b('post','排队提问',null,true))+
       '<div id="dq-panel" class="stack">'+
-      section('工作交接 · '+work.attention+' 项需关注',jobs,'还没有分步计划、目标、技能或电脑任务。')+
+      projects.page()+section('工作交接 · '+work.attention+' 项需关注',jobs,'还没有分步计划、目标、技能或电脑任务。')+
       section('主人私聊交接',shares.map(s=>row(s.channel,'有效至 '+dateTime(s.expires),b('revoke','撤销',s.id))).join(''),
         destinations.length?'仅共享你填写的内容，不会转发会话或记忆文件。':'先绑定 Telegram，或在已启用的渠道完成一次主人私聊。',destinations.length?b('share','添加交接'):'')+
       section('消息与任务 · '+info.stale+' 项等待过久',messages,'暂无调度记录。')+'</div>'
   }
   const form=(kind,fields,title)=>'<form id="dq-form" data-kind="'+kind+'">'+fields+
     '<div class="dialog-actions">'+btn('close','返回')+'<button type="submit" class="btn primary">'+title+'</button></div></form>'
+  const projects=projectPanel({call,b,btn,row,section,pre,form,esc,open,dateTime,label,finish,confirmAction})
   async function click(action,id){
+    if(action.startsWith('pr-'))return projects.click(action.slice(3),id)
     if(action==='refresh')return finish()
     if(action==='post')return open('排队提问',form(action,
       '<p>以普通只读对话处理。未开始的问题会在重启后继续，可能产生模型费用。</p>'+
@@ -66,6 +69,7 @@ export function dispatchPanel({api,esc,btn,heading,open,confirmAction,notify,ren
     },true)
   }
   async function submit(form,d){
+    if(form.dataset.kind.startsWith('pr-'))return projects.submit(form.dataset.kind.slice(3),d)
     const share=form.dataset.kind==='share'
     const options=share?{...d,hours:Number(d.hours),binding:info.destinations.find(t=>t.channel===d.channel)?.binding}:{...d,priority:Number(d.priority)}
     await call(form.dataset.kind,undefined,{...options,confirm:true})
