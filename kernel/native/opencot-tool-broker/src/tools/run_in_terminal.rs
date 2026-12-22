@@ -188,6 +188,7 @@ impl ToolExecutor for RunInTerminalTool {
         // case, not an edge one. `&` rather than `&&` keeps the user's command
         // running whatever `chcp` returned, and the exit code reported is still
         // the command's own.
+        #[cfg(windows)]
         let script = format!("chcp 65001>nul & {command}");
 
         // The command goes to the shell **verbatim**, quotes and all.
@@ -203,12 +204,19 @@ impl ToolExecutor for RunInTerminalTool {
         // explicitly quoted line is how `cmd` is meant to be driven (and what
         // Node's `shell: true` does): `/s` means "strip the first and last quote
         // and run the rest as-is", so anything inside survives untouched.
+        #[cfg(windows)]
         let mut child = Command::new("cmd");
+        #[cfg(windows)]
         child
             .arg("/d")
             .arg("/s")
             .arg("/c")
-            .raw_arg(format!("\"{script}\""))
+            .raw_arg(format!("\"{script}\""));
+        #[cfg(not(windows))]
+        let mut child = Command::new("/bin/sh");
+        #[cfg(not(windows))]
+        child.arg("-c").arg(&command);
+        child
             .current_dir(&scope_root)
             // The child inherits the host's environment, minus anything that
             // looks like a credential.
@@ -232,7 +240,7 @@ impl ToolExecutor for RunInTerminalTool {
             Ok(child) => child,
             Err(error) => {
                 return Err(ToolError::ExecutorUnavailable(format!(
-                    "run_in_terminal: failed to spawn `cmd`: {error}"
+                    "run_in_terminal: failed to spawn shell: {error}"
                 )));
             }
         };
