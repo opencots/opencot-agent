@@ -76,18 +76,27 @@ namespace OpenCoT {
                 pet.Start();
                 await Wait(()=>pet.Profile!=null);
                 Require(!pet.Visible,"disabled by default");
-                await pet.Save(new{character="huazhi",x=20,y=15,notifications=false});
+                Require(pet.Profile.session=="main","new home opens main");
+                await pet.Save(new{session="pet",character="huazhi",x=20,y=15,notifications=false});
                 Require(pet.Profile.character=="huazhi"&&pet.Profile.y==15&&!pet.Profile.notifications,"character");
                 var bridge=Field<PetBridge>(pet,"bridge");
                 var check=await bridge.Call("state",new {session="pet"});
                 Require(check.state=="ready","daemon");
                 using(var chat=new PetChat(pet,bridge,delegate{},delegate{})){
                     var hwnd=chat.Handle;
+                    string packet=null;
+                    pet.ContinueChat=payload=>packet=payload;
                     var draft=Field<TextBox>(chat,"draft");
                     var history=Field<PetConversation>(chat,"history");
                     var choices=Field<PetChoice>(chat,"models");
                     Func<bool> ready=()=>!Field<bool>(chat,"busy");
                     chat.Status(check);
+                    draft.Text="草稿待确认";
+                    Call(chat,"Continue",true);
+                    var text=Encoding.UTF8.GetString(Convert.FromBase64String(packet));
+                    Require(text.Contains("草稿待确认")&&text.Contains("\"session\":\"pet\"")&&text.Contains("\"review\":true"),"private chat handoff");
+                    Require(draft.Text=="草稿待确认","handoff does not consume draft");
+                    draft.Clear();
                     Call(chat,"Reload");
                     await Wait(ready);
                     Require(choices.Count>=3,"models");

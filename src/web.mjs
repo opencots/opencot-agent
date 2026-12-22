@@ -35,6 +35,8 @@ const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js
   ['/fleet.js', ['fleet.js','text/javascript']],
   ['/computer.js', ['computer.js', 'text/javascript']],
   ['/extensions.js', ['extensions.js', 'text/javascript']],
+  ['/inbox.css', ['inbox.css', 'text/css']],
+  ['/inbox.js', ['inbox.js', 'text/javascript']],
   ['/work.js', ['work.js', 'text/javascript']],
   ['/models.js', ['models.js', 'text/javascript']],
   ['/theme.css', ['theme.css', 'text/css']]])
@@ -138,8 +140,8 @@ async function action(home, route, body, initial, remote) {
     const {action,session,id}=body
     checkSession(session)
     if(action==='run'){
-      allow(body,['action','session','prompt'])
-      return request(home,'chat',{session,prompt:text(body.prompt,12000,true),execute:true})
+      allow(body,['action','session','prompt','requestId'])
+      return request(home,'chat',{session,prompt:text(body.prompt,12000,true),execute:true,requestId:body.requestId})
     }
     allow(body,['action','session','id','channel'])
     return request(home,'work',{action,session,id,options:{channel:body.channel}})
@@ -171,12 +173,18 @@ async function action(home, route, body, initial, remote) {
     const {action,session}=body
     if (action==='list') {
       allow(body,['action'])
-      return request(home,'conversation',{action})
+      return request(home,'conversation',{action,remote})
     }
     checkSession(session)
+    if(['seen','rename','pulse'].includes(action)){
+      requireInput(!remote,'请使用本机控制台。',403)
+      allow(body,['action','session',...(action==='seen'?['rev']:action==='rename'?['title']:[])])
+      return request(home,'conversation',{action,session,options:{rev:body.rev,title:body.title}})
+    }
     if (action==='history') {
-      allow(body,['action','session'])
-      return request(home,'conversation',{action,session,remote})
+      allow(body,remote?['action','session']:['action','session','after'])
+      if(body.after!==undefined)requireInput(typeof body.after==='string'&&/^[a-f0-9]{28}-[0-9]{1,3}$/.test(body.after))
+      return request(home,'conversation',{action,session,remote,options:{after:body.after}})
     }
     if(['progress','cancel'].includes(action)){
       requireInput(!remote,'请使用本机控制台。',403)
@@ -313,6 +321,8 @@ export async function openConsole(home, port, flags = {}) {
   server.maxConnections=128
   server.maxRequestsPerSocket=200
   let login=remote ? null : token(), loginUntil=Date.now()+600000, session, expires, origin, sessions, writing=false
+  const previous=new Map()
+  let pendingChat,discardChat
   let changed=false
   const identity = {source:'local',role:'owner',actor:'local'}
   server.on('request', async (req,res)=>{
@@ -369,12 +379,19 @@ export async function openConsole(home, port, flags = {}) {
         } else {
           requireInput(Date.now()<loginUntil && valid(login,req.headers.authorization),'请从托盘或终端重新打开控制台。',401)
           login=null
+          if(pendingChat&&session&&expires>Date.now()){
+            previous.set(session,expires)
+            if(previous.size>7)previous.delete(previous.keys().next().value)
+          }else previous.clear()
           session=token()
           expires=Date.now()+8*3600000
           Object.assign(ctx,identity,{expires})
         }
         store.record(ctx,op,null,200)
-        return json(200,remote ? {authenticated:true} : {session})
+        const chat=pendingChat
+        pendingChat=undefined
+        clearTimeout(discardChat)
+        return json(200,remote ? {authenticated:true} : {session,chat})
       }
       if (remote) {
         const device=sessions.lookup(req)
@@ -382,8 +399,10 @@ export async function openConsole(home, port, flags = {}) {
         requireInput(device,'请使用有效设备凭据登录。',401)
         Object.assign(ctx,device)
       } else {
-        requireInput(Date.now()<expires && valid(session,req.headers.authorization),'请从托盘或终端重新打开控制台。',401)
-        Object.assign(ctx,identity,{expires})
+        const until=valid(session,req.headers.authorization)?expires:
+          [...previous].find(([key])=>valid(key,req.headers.authorization))?.[1]
+        requireInput(Date.now()<until,'请从托盘或终端重新打开控制台。',401)
+        Object.assign(ctx,identity,{expires:until})
       }
       const {source,role,actor}=ctx
       target=['fleet','task','verify','revoke'].includes(route) ? body.id :
@@ -395,7 +414,7 @@ export async function openConsole(home, port, flags = {}) {
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
       const read=['runtime.list','runtime.scores','runtime.review','runtime.route','runtime.dialog','mcp.list','plugin.external-client-health','plugin.external-client-review','plugin.external-queue','studio.learning','studio.workflow','plugin.external-list','plugin.external-catalog','plugin.external-updates','conversation.progress','dispatch.list','dispatch.result','dispatch.show','dispatch.flow-show','dispatch.tool-skill-list','dispatch.tool-skill-show','library.list','library.show','library.history','library.version','library.logs','library.search','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
-        'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','notes.list'].includes(op)
+        'plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','conversation.pulse','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation
       // or an unrelated task while waiting for a model response.
       const exclusive=!read && op!=='conversation.cancel' && op!=='computer.stop' && op!=='conversation.send' && op!=='work.run'
@@ -403,7 +422,7 @@ export async function openConsole(home, port, flags = {}) {
       // Polling successes would evict meaningful events within a few hours.
       // Record every denial, failure, sensitive read and mutation, including
       // a durable start marker before dispatching a state change.
-      const skipped=(!remote&&['dispatch.tool-skill-list','mcp.list','studio.inbox','conversation.list','plugin.external-list','plugin.external-catalog'].includes(op))||['conversation.progress','studio.learning','dispatch.list','fleet.list','computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
+      const skipped=(!remote&&['dispatch.tool-skill-list','mcp.list','studio.inbox','conversation.list','plugin.external-list','plugin.external-catalog'].includes(op))||['conversation.pulse','conversation.progress','studio.learning','dispatch.list','fleet.list','computer.list','computer.show','studio.attention','studio.list','work.status','overview','instance','policies','plugin.list','plan.list','fact.list','thread.status'].includes(op)
       if (!read) {
         seq=store.record(ctx,op,target)
         if (exclusive) writing=true
@@ -414,7 +433,7 @@ export async function openConsole(home, port, flags = {}) {
           if (remote) {
             sessions.lookup(req,true)
             sessions.setCookie(res,'',0)
-          } else {session=null; models.close()}
+          } else {session=login=null; previous.clear();pendingChat=undefined; models.close()}
           result={ok:true}
         } else if (route==='cloud'||route==='models') {
           requireInput(!remote && models,'仅限本机管理。',403)
@@ -446,12 +465,22 @@ export async function openConsole(home, port, flags = {}) {
   if (remote) sessions=new RemoteSessions(store,actual)
   return { url:origin.href+(remote?'':'#'+login),
     // Only the private parent pipe can request another local login link.
-    renew() {
+    renew(chat) {
       requireInput(!remote && server.listening, 'Local console required.')
+      if(chat){
+        checkSession(chat.session)
+        requireInput(typeof chat.draft==='string'&&chat.draft.length<=12000&&!chat.draft.includes('\0'))
+      }
+      clearTimeout(discardChat)
+      pendingChat=chat?{session:chat.session,draft:chat.draft,review:chat.review===true}:undefined
+      if(chat)discardChat=setTimeout(()=>{pendingChat=undefined},90000).unref()
       login=token()
-      loginUntil=Date.now()+600000
+      loginUntil=Date.now()+(chat?90000:600000)
       return origin.href+'#'+login
     }, close() {
+    clearTimeout(discardChat)
+    previous.clear()
+    pendingChat=undefined
     session=login=null
     models?.close()
     sessions?.sessions.clear()

@@ -1,3 +1,5 @@
+import {conversationSources} from './conversation-sources.mjs'
+import {ConversationIndex,messageKeys} from './conversation-index.mjs'
 import {activity} from './pet-activity.mjs'
 import {reserveAccount} from './instance-lease.mjs'
 import { LiveChat,readUpload } from './live-chat.mjs'
@@ -54,7 +56,7 @@ export async function serve(home, report, transport, host, system) {
   const busy = new Set()
   const streams=new LiveChat()
   const identity=new Identity(home,!!host)
-  let chatModels, continuity, plugins, work
+  let inbox, chatModels, continuity, plugins, work
   const snapshot = () => ({
     state, home, version, pid: process.pid, kernelPid: core?.child.pid ?? null,
     service: host?.info,
@@ -170,7 +172,8 @@ export async function serve(home, report, transport, host, system) {
       if(remote)throw Error('桌宠仅在本机可用。')
       checkSession(session)
       const model=chatModels.current('agent-'+session)
-      return {state,model:model.unavailable?'':model.source?.model||'',...activity(tasks,work,telegram)}
+      const job=!host?work.status(session):null
+      return {state,...inbox.view(session),busy:busy.has(session),canRun:!host,workState:job?.pending?'waiting':job?.state||'idle',model:model.unavailable?'':model.source?.model||'',...activity(tasks,work,telegram)}
     }
     if(method==='progress'){
       if(remote)throw Error('仅限本机对话。')
@@ -248,8 +251,27 @@ export async function serve(home, report, transport, host, system) {
       }finally{ mutations-- }
     }
     if (method === 'conversation') {
+      if(action!=='list')checkSession(session)
+      if(!remote&&action==='pulse')return {...inbox.view(session),busy:busy.has(session),model:chatModels.current('agent-'+session).source?.model}
+      if(!remote&&['rename','seen'].includes(action))return inbox.update(session,action,options)
       const result=await conversations(core, action, session, busy, continuity.thread('agent-'+session).target)
+      if(!remote&&action==='list'){
+        result.sessions=inbox.list(result.sessions)
+        result.channels=conversationSources(plugins.list(),telegram?.snapshot())
+      }
       if (!remote && action==='history') {
+        inbox.seed(session,result.messages)
+        messageKeys(session,result.messages)
+        if(options?.after){
+          const pos=result.messages.findIndex(m=>m.id===options.after)
+          if(pos>=0){
+            result.after=options.after
+            result.size=result.messages.length
+            result.messages=result.messages.slice(pos+1)
+          }
+        }
+        Object.assign(result,inbox.view(session))
+        result.notice=inbox.notices.get(session)
         await chatModels.refresh()
         result.chatModel=chatModels.view('agent-'+session)
       }
@@ -279,14 +301,16 @@ export async function serve(home, report, transport, host, system) {
       throw new Error('Provide a nonempty prompt of at most 100000 bytes.')
     }
     if (busy.has(session)) throw new Error('This session is already running. Wait or choose another --session.')
-    if((requestId||attachment)&&(remote||postId||execute||session.startsWith('probe-')))throw Error('仅限本机普通对话。')
+    if((requestId!==undefined||attachment)&&(remote||postId||session.startsWith('probe-')||(execute&&attachment)))throw Error('仅限本机普通对话。')
     const upload=attachment===undefined?null:readUpload(attachment)
-    const live=requestId===undefined?null:streams.begin(session,requestId)
+    const delivery=requestId===undefined?null:inbox.claim(core,requestId,session,prompt,execute,attachment)
+    if(delivery?.replay)return delivery.replay
+    const live=requestId===undefined||execute?null:streams.begin(session,requestId)
     busy.add(session)
     try {
       const source=postId?'post':remote?'remote':'local'
       const capture=source==='local'&&!execute&&!host&&!upload&&tasks.dispatch.projects.memory.observe(session,prompt)
-      return await tasks.dispatch.turn({source,id:postId,key:randomUUID(),lane:session,cancellable:!execute&&!remote},async ticket=>{
+      const response=await tasks.dispatch.turn({source,id:postId,key:randomUUID(),lane:session,cancellable:!execute&&!remote},async ticket=>{
         const thread='agent-'+session
         const instance=core
         if(live?.signal.aborted)ticket.controller.abort(live.signal.reason)
@@ -353,6 +377,11 @@ export async function serve(home, report, transport, host, system) {
           return result
         }finally{if(turn)work.finish(turn,executionState)}
       })
+      if(!session.startsWith('probe-')&&!remote&&!postId) {
+        delivery?.finish(response,continuity.thread('agent-'+session).target)
+        inbox.record(session,prompt,response)
+      }
+      return response
     }
     finally { live?.close();busy.delete(session) }
   }
@@ -364,6 +393,7 @@ export async function serve(home, report, transport, host, system) {
     tasks = await openTasks(home, config, current, () => telegram)
     tasks.dispatch=new Dispatch(tasks)
     continuity=tasks.continuity
+    inbox=new ConversationIndex(tasks)
     if (config.telegram) {
       // Fail before contacting Telegram if an older P0 runtime is installed.
       const check = await core.call('telegram.inspect', {})

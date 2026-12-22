@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { inboxView } from './inbox.js'
 import { marketPanel } from './market.js'
 import { dispatchPanel } from './dispatch.js'
 import { workbench } from './workbench.js'
@@ -218,7 +219,10 @@ function disconnected() {
   chatUI.reset()
   modelPanel.reset()
   clearInterval(timer)
+  inbox.reset()
+  resumeThread=false
   drafts.clear()
+  if(!remote)sessionStorage.removeItem('chat-v1')
   modelNotices.clear()
   workspaceEpoch++
   thread='main'
@@ -228,6 +232,7 @@ function disconnected() {
   data=service=policy=taskDetail=modal=undefined
   page='overview'
   devices=[]; audit=[]; auditStack=[]; live=[]; before=undefined; search=''; filter=''
+  document.body.classList.remove('conversations')
   $('#rail').classList.remove('menu')
   $('#footer').replaceChildren()
   $('#nav').replaceChildren()
@@ -261,7 +266,7 @@ function navigation() {
   $('#rail').hidden = $('#bar').hidden = false
   $('#nav').innerHTML = Object.entries(pages).filter(([key])=>visiblePage(key)).map(([key, title]) =>
     (key === 'overview' ? '<small>系统管理</small>' : key === 'tasks' ? '<small>任务与工具</small>' : '') +
-    `<button data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key,19)}${title}${key==='tasks' ? '<span id="nav-total"></span>' : ''}</button>`).join('')
+    `<button title="${title}" aria-label="${title}" data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key,19)}${title}${key==='tasks' ? '<span id="nav-total"></span>' : ''}</button>`).join('')
   $('#footer').innerHTML = `<div class="foot-info">${icon('shield')}<div>${remote?'远程 · '+roleLabels[data.access.role]:'仅本机访问'}<small>控制台 v${esc(data.version)}</small></div>${tool('logout','退出控制台','logout')}</div>`
   const label=remote?'远程实例':(data.instance.name||'本机实例')
   $('#bar').innerHTML = `<div class="row trail">${tool('menu','打开菜单','menu')}${icon('terminal',17)} <span class="instance-label" title="${esc(label)}">${esc(label)}</span> ${icon('right',14)} <strong>${pages[page]}</strong></div>
@@ -552,29 +557,59 @@ const modelNotices=new Map()
 const watchWork=workPanel({api,esc,showError})
 const board=workbench({api,esc,icon,btn,label,badge,stamp,power})
 const chatUI=chatTools({api,btn,icon,notify,confirmAction,showError,close:()=>dialogs.close(),thread:()=>thread,
-  active:()=>!remote&&!!session&&page==='conversation'&&ready(),remember:value=>drafts.set(thread,value)})
+  active:()=>!remote&&!!session&&page==='conversation'&&ready(),remember:value=>remember(thread,value)})
 
+const inbox=inboxView({api,esc,icon,stamp,notify,drafts,remote,open(name){
+  if(sending)return notify('请等待当前回复结束，或先停止生成。',true)
+  if(name!==thread&&(chatUI.payload()||chatUI.pending()))return notify('请先移除附件或停止听写。',true)
+  thread=name
+  persist()
+  render()
+}})
+let resumeThread=false
+function persist(){
+  if(remote||!session)return
+  try{sessionStorage.setItem('chat-v1',JSON.stringify({thread,open:page==='conversation',entries:[...drafts]}))}
+  catch{notify('当前标签页无法保存草稿，请勿刷新。',true)}
+}
+function remember(name,value){
+  if(value)drafts.set(name,value)
+  else drafts.delete(name)
+  persist()
+}
+function restoreChat(target,fresh){
+  if(remote)return
+  const ok=s=>typeof s==='string'&&/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.test(s)
+  if(fresh)sessionStorage.removeItem('chat-v1')
+  try{
+    const saved=JSON.parse(sessionStorage.getItem('chat-v1'))
+    if(ok(saved?.thread)){thread=saved.thread;resumeThread=saved.open===true}
+    for(const [id,text] of saved?.entries||[])if(ok(id)&&typeof text==='string'&&text.length<=12000)drafts.set(id,text)
+  }catch{}
+  if(target&&ok(target.session)){
+    resumeThread=true
+    thread=target.session
+    remember(thread,target.draft)
+  }
+}
 function workspacePageHtml() {
   const chat=page==='conversation'
   const intro=heading(pages[page],chat?(remote?'与命令行共享会话。选择已有会话或输入新名称。':'直接说“换个模型”或“查看模型”。仅影响当前会话，重启后保留。'):
     '与服务端命令行共享长期记忆。请勿保存密钥或设备凭据。')
   if (!ready()) return intro+offline()
-  return intro+`<section class="panel workspace">
-    ${chat?`<form id="pick" class="row">
-      <label for="thread">会话</label><input id="thread" name="name" list="threads" required maxlength="64" pattern="[a-zA-Z0-9_\\-]+" value="${esc(thread)}" autocomplete="off">
-      <datalist id="threads"></datalist><button class="btn">打开会话</button>
-      <strong id="current-name">${esc(thread)}</strong>
-      ${remote?'':'<label class="thread-choice" hidden>会话模型<select id="thread-model" aria-label="会话模型" disabled></select></label>'}</form>`:''}
+  const picker=remote?'':'<label class="thread-choice" hidden>当前模型<select id="thread-model" aria-label="会话模型" disabled></select></label>'
+  const work=chat&&!remote&&!data.instance.service?'<aside class="ib-work" hidden><button type="button" class="ib-status" aria-expanded="false"></button><div id="work-log" hidden aria-live="polite"></div></aside>':''
+  const content=`
     <div class="stream" role="log" aria-live="polite">正在读取…</div>
-    ${chat&&!remote&&!data.instance.service?'<section id="work-log" hidden aria-live="polite"></section>':''}
     ${chat&&!remote?chatUI.preview():''}
     <form id="compose" class="${chat&&!remote?'local-compose':''}">
       ${chat&&!remote&&!data.instance.service?'<label class="work-mode"><input id="work-once" type="checkbox">本次执行任务 <small>可自动选工具，写文件、运行命令和联网逐次审批</small></label>':''}
-      <textarea name="text" required rows="3" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?'向智能体发送消息…':'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
-      <div class="panel-top"><small>${chat?(!remote&&!data.instance.service?'Ctrl + Enter 发送 · /goal 加目标可后台处理文本，最多调用模型 7 次':'Ctrl + Enter 发送 · 点击刷新同步其他设备的消息'):'展示最近 100 条 · Telegram 私聊记忆单独存储'}</small>
+      <textarea name="text" required rows="${chat?2:3}" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?'发消息，或直接说「换个模型」…':'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
+      <div class="panel-top"><small>${chat?'Enter 发送 · Shift + Enter 换行':'展示最近 100 条 · Telegram 私聊记忆单独存储'}</small>
       <button class="btn primary">${icon(chat?'arrow':'plus',16)}${chat?'发送':'保存记忆'}</button></div>
       ${chat&&!remote?chatUI.tools():''}
-    </form></section>`
+    </form>`
+  return chat?inbox.layout(thread,data,content,picker,work):intro+'<section class="panel workspace">'+content+'</section>'
 }
 
 let nextModelRefresh=0
@@ -593,7 +628,7 @@ function fillModelPicker(picker,result) {
   nextModelRefresh=Date.now()+60000
 }
 
-async function loadWorkspace() {
+async function loadWorkspace(quiet=false) {
   const stream=$('.stream')
   if (!stream) return
   const chat=page==='conversation'
@@ -602,17 +637,26 @@ async function loadWorkspace() {
   const waiting=chat && sending
   composer.text.disabled=composer.querySelector('.primary').disabled=!!waiting
   if($('#work-once'))$('#work-once').disabled=!!waiting
-  if(chat&&!remote)chatUI.mount(waiting)
+  if(chat&&!remote&&!quiet)chatUI.mount(waiting)
   try {
     if (chat) {
       const [list,result]=await Promise.all([api('conversation',{action:'list'}),
-        api('conversation',{action:'history',session:thread})])
+        api('conversation',{action:'history',session:thread,...(quiet&&!remote?inbox.delta():{})})])
       if (!stream.isConnected||(!waiting&&sending)) return
-      $('#threads').innerHTML=list.sessions.map(s=>`<option value="${esc(s.name)}"></option>`).join('')
+      inbox.merge(result)
+      if(quiet&&!result.notice&&result.messages.length)modelNotices.delete(thread)
+      const offset=stream.scrollTop
+      const follow=!quiet||stream.scrollHeight-stream.clientHeight-offset<70
+      inbox.loaded(list,result)
       fillModelPicker($('#thread-model'),result)
-      const notice=modelNotices.get(thread)
+      if(!waiting){
+        composer.querySelector('.primary').disabled=!!result.busy
+        if($('#work-once'))$('#work-once').disabled=!!result.busy
+        composer.dataset.peer=result.busy?'true':'false'
+      }
+      const notice=result.notice??modelNotices.get(thread)
       const messages=result.messages.map(m=>m.role==='user'?
-        '<article class="mine"><small>你 · '+stamp(m.at)+'</small>'+userText(m.text)+'</article>':
+        '<article class="mine"><small>你 · '+stamp(m.at)+' · 已送达</small>'+userText(m.text)+'</article>':
         '<article class="md-reply"><small>智能体 · '+stamp(m.at)+'</small><div class="md-body">'+markdown(m.text)+'</div>'+
           (remote?'':chatUI.articleControls())+'</article>').join('')
       stream.innerHTML=(result.truncated?'<small>仅展示最近的消息</small>':'')+
@@ -620,19 +664,22 @@ async function loadWorkspace() {
         (notice?'<article class="model-notice"><small>'+esc(({computer:'电脑操作',goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'):!remote&&notice.kind==='computer'?btn('see-computer','打开电脑操作'): '')+'</article>':'')+
         (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')+(waiting&&!remote?chatUI.timeline():'')
       if(waiting&&!remote)chatUI.mount(true)
-      bottom()
+      if(follow)bottom()
+      else stream.scrollTop=offset
+      stream.onscroll=inbox.seen
+      inbox.seen()
     } else {
       const {items}=await api('notes',{action:'list'})
       stream.innerHTML=items.map(item=>`<article><p>${esc(item.content)}</p></article>`).join('') || blank('notes','还没有长期记忆')
     }
   } catch(e) {
-    if (stream.isConnected) stream.textContent=explain(e)
+    if (stream.isConnected&&!quiet) stream.textContent=explain(e)
   }
 }
 
 async function compose(value,fromPicker=false,confirmed=false) {
   const chat=page==='conversation', name=thread, epoch=workspaceEpoch
-  if (!value.trim() || (chat && sending)) return
+  if (!value.trim() || (chat && (sending||$('#compose')?.dataset.peer==='true'))) return
   if (!chat) {
     await api('notes',{action:'add',text:value})
     if (epoch!==workspaceEpoch) return
@@ -651,6 +698,7 @@ async function compose(value,fromPicker=false,confirmed=false) {
   const form=$('#compose')
   if ($('#thread-model')) $('#thread-model').disabled=true
   form.text.disabled=true
+  if(!fromPicker)form.text.value=''
   form.querySelector('.primary').disabled=true
   if(!remote)chatUI.setBusy(true)
   $('.stream .blank')?.remove()
@@ -659,8 +707,8 @@ async function compose(value,fromPicker=false,confirmed=false) {
   try {
     const execute=!fromPicker&&!remote&&Boolean($('#work-once')?.checked)
     if($('#work-once')) { $('#work-once').checked=false; $('#work-once').disabled=true }
-    const requestId=!remote&&!execute?crypto.randomUUID():undefined
-    if(requestId){
+    const requestId=!remote?crypto.randomUUID():undefined
+    if(requestId&&!execute){
       $('.stream > small:last-child')?.remove()
       $('.stream').insertAdjacentHTML('beforeend',chatUI.timeline())
       chatUI.start(name,requestId)
@@ -670,7 +718,7 @@ async function compose(value,fromPicker=false,confirmed=false) {
     if (epoch===workspaceEpoch) {
       if(result.hint&&!remote)notify(result.hint)
       if(attachment&&attachment===chatUI.payload())chatUI.discard()
-      if (!fromPicker) drafts.delete(name)
+      if (!fromPicker&&(!drafts.has(name)||drafts.get(name)===value)) remember(name,"")
       if (result.control) modelNotices.set(name,{kind:result.control,text:result.reply,draft:result.draft})
       else modelNotices.delete(name)
     }
@@ -687,15 +735,11 @@ async function compose(value,fromPicker=false,confirmed=false) {
 
 document.addEventListener('change',e=>{
   if (e.target.id!=='thread-model'||sending||remote) return
-  if ($('#thread').value!==thread) {
-    notify('请先打开要切换的会话。',true)
-    return render()
-  }
   void compose(e.target.value?'/model use '+e.target.value:'/model reset',true)
 })
 
 document.addEventListener('keydown',e=>{
-  if (e.target.matches('#compose textarea') && !e.isComposing && e.key==='Enter' && (e.ctrlKey||e.metaKey)) {
+  if (e.target.matches('#compose textarea') && !e.isComposing && e.keyCode!==229 && e.key==='Enter' && !e.shiftKey && (page==='conversation'||e.ctrlKey||e.metaKey)) {
     e.preventDefault()
     e.target.form.requestSubmit()
   }
@@ -703,6 +747,7 @@ document.addEventListener('keydown',e=>{
 
 function render() {
   chatUI.detach()
+  document.body.classList.toggle('conversations',page==='conversation'&&ready())
   if (workspacePage(page)) {
     $('#main').innerHTML=workspacePageHtml()
     watchWork($('#work-log'),thread)
@@ -722,6 +767,7 @@ function table() {
 }
 function go(key) {
   page=key
+  persist()
   $('#rail').classList.remove('menu')
   $('#scrim').hidden=true
   navigation()
@@ -765,7 +811,7 @@ async function sync(force=false) {
     live=[...new Map(points.map(x=>[x.at,x])).values()].filter(x=>Date.parse(x.at)>=lastSync-7200000)
       .sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).slice(-1800)
     $('#notice').hidden=true
-    if (!prev) return go(data.config?(remote?'overview':'workbench'):'settings')
+    if (!prev) return go(data.config?(remote?'overview':resumeThread&&visiblePage('conversation')?'conversation':'workbench'):'settings')
     bar()
     if (force || prev.instance.state!==data.instance.state || !$('#main').children.length) render()
     else if (page==='tasks') table()
@@ -819,13 +865,10 @@ document.addEventListener('submit', e=>{
     if (form.id==='lib-form'&&page==='library'&&!remote)return library.submit(form,d)
     if (form.id==='fleet-form'&&page==='fleet')return fleet.submit(form,d)
     if (form.id==='ext-form' && !remote && page==='plugins') return ext.submit(form,d)
-    if (form.id==='pick') {
-      if (!/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.test(d.name)) throw new Error('请输入有效会话名。probe- 为保留前缀。')
-      thread=d.name
-      return render()
-    }
+    if (form.id==='pick')return inbox.pick(d.name)
+    if (form.matches('.ib-edit'))return inbox.rename(form)
     if (form.id==='compose') {
-      if (page==='conversation' && $('#thread').value!==thread) throw new Error('请先点击「打开会话」，确认消息将发送到哪个会话。')
+      if(form.dataset.peer==='true')return notify('另一窗口正在处理此会话，已保留输入。',true)
       if (page==='conversation') { void compose(d.text); return }
       return compose(d.text)
     }
@@ -842,7 +885,7 @@ document.addEventListener('submit', e=>{
 })
 document.addEventListener('input',e=>{
   if (e.target.matches('#compose textarea')) {
-    if (page==='conversation') drafts.set(thread,e.target.value)
+    if (page==='conversation') remember(thread,e.target.value)
     else noteDraft=e.target.value
   }
   if (e.target.id==='query') { search=e.target.value; table() }
@@ -995,6 +1038,7 @@ async function loginRemote(form,credential) {
 }
 async function connect(signedIn=false) {
   const ticket=location.hash.slice(1)
+  let handoff
   const returned=!remote && ticket==='account-return'
   history.replaceState(null,'',location.pathname)
   if (remote) {
@@ -1003,13 +1047,16 @@ async function connect(signedIn=false) {
   } else if (ticket && !returned) {
     try {
       const logged=await api('login',{},ticket)
+      handoff=logged.chat
       session=logged.session
       sessionStorage.setItem('session',session)
     } catch { return disconnected() }
   }
   if (!session) return disconnected()
   clearInterval(timer)
+  restoreChat(handoff,!!ticket&&!returned)
   await sync()
+  if(handoff&&page!=='conversation'&&data&&session&&visiblePage('conversation'))go('conversation')
   if (returned && session && data) {
     await modelPanel.load(data.instance)
     go('models')
@@ -1017,6 +1064,10 @@ async function connect(signedIn=false) {
   }
   if (session) timer=setInterval(()=>{ if (!locked&&!pending&&!document.hidden) sync() },5000)
 }
+setInterval(()=>{
+  if(session&&page==='conversation'&&!sending&&!locked&&!dialogs.open)
+    void inbox.tick(loadWorkspace).catch(()=>{})
+},2200)
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden)chatUI.quiet()
   if (!document.hidden && remote && session && !locked && !pending) sync()

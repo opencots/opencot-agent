@@ -7,7 +7,7 @@ import {checkSession} from './workspace.mjs'
 import {request} from './ipc.mjs'
 import {themes} from './pet-themes.mjs'
 
-const defaults={enabled:false,character:'weite',topmost:true,x:null,y:null,session:'pet',notifications:true}
+const defaults={enabled:false,character:'weite',topmost:true,x:null,y:null,session:'main',notifications:true}
 const fail=msg=>{throw new Error(msg)}
 function patch(input){
   if(!input||typeof input!=='object'||Array.isArray(input))fail('请检查桌宠设置。')
@@ -58,22 +58,23 @@ export function companion(home,ask=request){
   const config=settings(home)
   const active=new Map()
   const sent=new Set()
-  return async ({op,session,prompt,requestId,name,patch:changes})=>{
+  return async ({op,session,prompt,requestId,name,execute,patch:changes})=>{
     if(op==='get')return config()
     if(op==='set')return config(changes)
     if(op==='state'){
       if(session!==undefined)checkSession(session)
-      try{return await ask(home,'pet',{session:session||'pet'})}
+      try{return await ask(home,'pet',{session:session||'main'})}
       catch(e){return {state:['ENOENT','ECONNREFUSED'].includes(e.code)?'stopped':'offline',model:'',notifications:[],approvals:[]}}
     }
     if(op==='sessions'){
       const {sessions}=await ask(home,'conversation',{action:'list'})
-      return {items:sessions.map(({name})=>({id:name,title:name}))}
+      return {items:sessions.map(({name,title,unread})=>({id:name,title:(unread?'●  ':'')+(title||name)}))}
     }
     checkSession(session)
+    if(op==='seen')return ask(home,'conversation',{action:'seen',session,options:{rev:changes?.rev}})
     if(op==='history'||op==='models'){
-      const {messages,chatModel}=await ask(home,'conversation',{action:'history',session})
-      if(op==='history')return {messages:messages.map(({role,text})=>({role,text}))}
+      const {messages,chatModel,rev,boot,busy,notice}=await ask(home,'conversation',{action:'history',session})
+      if(op==='history')return {rev,boot,busy,messages:[...messages.map(({role,text,id})=>({role,text,id})),...(notice?[{role:'assistant',text:notice.text}]:[])]}
       return {current:chatModel.unavailable?'':chatModel.name||'',items:chatModel.choices.map(({name,model})=>({name,model}))}
     }
     if(op==='model'){
@@ -94,7 +95,7 @@ export function companion(home,ask=request){
     sent.add(key)
     active.set(key,session)
     try{
-      const {reply}=await ask(home,'chat',{session,prompt,requestId:key})
+      const {reply}=await ask(home,'chat',{session,prompt,requestId:key,execute:execute===true})
       return {reply}
     }finally{active.delete(key)}
   }

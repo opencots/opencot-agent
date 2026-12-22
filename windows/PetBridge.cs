@@ -33,6 +33,11 @@ namespace OpenCoT {
         public PetItem[] themes { get; set; }
     }
     internal sealed class PetData {
+        public string boot { get; set; }
+        public int rev { get; set; }
+        public bool busy { get; set; }
+        public bool canRun { get; set; }
+        public string workState { get; set; }
         public string reply { get; set; }
         public string status { get; set; }
         public string text { get; set; }
@@ -122,7 +127,7 @@ namespace OpenCoT {
             } finally { active.Remove(id); }
         }
         internal Task<PetData> Call(string op,object args=null) {
-            return Request<PetData>(op,args,op=="send"?300000:op=="progress"?6000:25000);
+            return Request<PetData>(op,args,op=="send"?390000:op=="progress"?6000:op=="history"||op=="models"?80000:25000);
         }
         internal Task<PetConfig> Config(object patch=null) {
             return Request<PetConfig>(patch==null?"get":"set",patch==null?null:new {patch},12000);

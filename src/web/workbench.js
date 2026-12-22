@@ -87,7 +87,7 @@ export function workbench({api,esc,icon,btn,label,badge,stamp,power}){
       '<div id="wb-grid">'+box('今日工作','calendar','blue',todayList,'今天没有待办，创建或查看定时任务。',btn('seeTasks','任务管理','arrow','text after'))+
       box('待审批与提醒','bell',needs.length?'orange':'green',needs,'暂无待确认的事项。',btn('wb-dispatch','调度中心','arrow','text after'))+
       box('最近成果','layers','green',results,'任务完成后，可在这里查看结果。',local?btn('see-goals','目标与协作','arrow','text after'):btn('wb-dispatch','调度中心','arrow','text after'))+
-      box('最近会话','conversation','purple',sessions.map(s=>({id:s.name,title:s.name,detail:'最近更新 · '+time(s.updated),notice:'继续',action:'wb-chat'})),
+      box('最近会话','conversation','purple',sessions.map(s=>({id:s.name,title:s.title||s.name,detail:s.updated?(s.unread?'未读 · ':'最近更新 · ')+time(s.updated):'常用会话',notice:'继续',action:'wb-chat'})),
         '在智能对话中打开会话，继续上次的工作。',data.access.workspace?btn('wb-chat','智能对话','arrow','text after','main'):'')+'</div>'
   }
   return {load,page,clear}

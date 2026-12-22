@@ -28,7 +28,7 @@ const operations = new Set([
   'dispatch.project',...['list','scores','enable','disable','remove','review','run','evaluate','pause','route','switch','dialog','turn'].map(x=>'runtime.'+x),
   ...['health','review','install','start','stop','rollback','remove','demo'].map(x=>'plugin.external-client-'+x),
   'mcp.list','mcp.enable','mcp.disable','mcp.review','mcp.call','mcp.remove','plugin.external-queue','plugin.external-retry',
-  'conversation.progress','conversation.cancel',
+  'conversation.progress','conversation.cancel','conversation.pulse','conversation.rename','conversation.seen',
   ...['learning','workflow','offer','ignoreFlow','trial','adoptTrial','routine','stopRoutine','feedback'].map(x=>'studio.'+x),
   ...['catalog','updates','batch-review','batch-apply','list','review','install','enable','disable','rollback','uninstall','run','send'].map(x=>'plugin.external-'+x),
   ...['list','show','result','post','share','cancel','revoke','retry','resume'].map(a=>'dispatch.'+a),

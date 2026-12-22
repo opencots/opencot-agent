@@ -31,7 +31,10 @@ if (action === 'inspect') {
   const pipe = createInterface({input:process.stdin})
   pipe.on('line', cmd => {
     if (cmd === 'open') console.log(app.renew())
-    else pipe.close()
+    else if(cmd.startsWith('chat ')&&cmd.length<=150000){
+      try{console.log(app.renew(JSON.parse(Buffer.from(cmd.slice(5),'base64').toString('utf8'))))}
+      catch{console.log('invalid')}
+    }else pipe.close()
   })
   pipe.once('close', () => { app.close(); process.stdin.destroy() })
   process.stdout.once('error', () => pipe.close())

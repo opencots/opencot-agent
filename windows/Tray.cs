@@ -287,6 +287,7 @@ namespace OpenCoT {
         internal Tray(string act) {
             requests = Array.ConvertAll(actions, s => new EventWaitHandle(false, EventResetMode.AutoReset, Agent.Channel + s));
             pet = new PetController(() => Dispatch("console"), OpenManager);
+            pet.ContinueChat = packet => Dispatch("chat "+packet);
             icon = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath), Text = Agent.ShortTitle(""),
                 ContextMenuStrip = menu, Visible = true };
             status = menu.Items.Add("正在连接…");
@@ -345,7 +346,7 @@ namespace OpenCoT {
             console = null;
         }
 
-        async Task Browser() {
+        async Task Browser(string command="open") {
             if (console == null || console.HasExited) {
                 EndConsole();
                 var info = Agent.ProcessInfo("windows/shell.mjs console");
@@ -354,7 +355,7 @@ namespace OpenCoT {
                 console.BeginErrorReadLine();
             }
             try {
-                console.StandardInput.WriteLine("open");
+                console.StandardInput.WriteLine(command);
                 var reply = console.StandardOutput.ReadLineAsync();
                 if (await Task.WhenAny(reply, Task.Delay(15000)) != reply) throw new TimeoutException();
                 string url = await reply;
@@ -435,7 +436,7 @@ namespace OpenCoT {
                     }
                 }
                 if (cmd == "pet") { pet.Toggle(); return; }
-                if (cmd == "console") { await Browser(); return; }
+                if (cmd == "console" || cmd.StartsWith("chat ",StringComparison.Ordinal)) { await Browser(cmd=="console"?"open":cmd); return; }
                 if (cmd == "check") {
                     var update = await Run("check");
                     if (!update.available) Agent.Show("已是最新版本。当前安装版本 v" + Application.ProductVersion);

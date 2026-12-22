@@ -4,12 +4,21 @@ const states={uncertain:'结果待核对',running:'处理中',completed:'已结�
 const quote=x=>JSON.stringify(x,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16))
 const clock=n=>new Date(n).toLocaleTimeString('zh-CN',{hour12:false})
 export function workPanel({api,esc,showError}){
-  let timer, generation=0
+  let timer, generation=0,expandedFor
   function watch(node,session){
     clearTimeout(timer)
     const epoch=++generation
     if(!node)return
-    let previous,updating=false
+    let previous,updating=false,lastApproval
+    const shell=node.closest('.ib-work'),button=shell?.querySelector('.ib-status')
+    const toggle=expanded=>{
+      if(!shell)return
+      button.setAttribute('aria-expanded',String(expanded))
+      expandedFor=expanded?session:undefined
+      node.hidden=!expanded
+      shell.classList.toggle('expanded',expanded)
+    }
+    if(button)button.onclick=()=>toggle(node.hidden)
     const alive=()=>node.isConnected&&epoch===generation
     const refresh=async()=>{
       if(!alive()||updating)return
@@ -21,9 +30,17 @@ export function workPanel({api,esc,showError}){
         after=r.state==='running'?850:3000
         const next=JSON.stringify(r)
         if(previous===next)return
+        const initial=!previous
         previous=next
-        node.hidden=r.state==='idle'
-        if(node.hidden)return
+        if(shell)shell.hidden=r.state==='idle'
+        else node.hidden=r.state==='idle'
+        if(r.state==='idle')return
+        if(shell){
+          button.textContent='任务详情 · '+(r.pending?'待你审批':r.stopping?'正在停止':states[r.state]||r.state)
+          shell.classList.toggle('pending',!!r.pending)
+          if((r.pending&&lastApproval!==r.pending.id)||expandedFor===session||r.state==='running'&&initial)toggle(true)
+          lastApproval=r.pending?.id
+        }
         const plan=r.events.findLast(e=>e.steps)
         const p=r.pending
         const active=r.state==='running'
@@ -39,14 +56,15 @@ export function workPanel({api,esc,showError}){
           '<pre dir="ltr">'+esc(quote(p.details))+'</pre><div class="row"><button type="button" class="btn primary" data-work="approve">批准本次</button>'+
           '<button type="button" class="btn danger" data-work="deny">拒绝</button></div>'+
           (p.forwarded?'<p>已转交主人私聊 · '+esc(p.forwarded)+'</p>':p.destinations?.length?'<p>转交将把上方完整操作参数发送到对应主人私聊，请先核对隐私。</p>'+p.destinations.map(([k,v])=>'<button type="button" class="btn" data-work="forward" data-channel="'+esc(k)+'">转交'+esc(v)+'</button>').join(''):'')+'</div>':''
-        node.innerHTML='<div class="panel-top"><strong>'+(active?'本机执行':'最近一次执行')+' · '+esc(states[r.state]||r.state)+'</strong><small>'+esc(new Date(r.started).toLocaleString('zh-CN',{hour12:false}))+'</small>'+
+        node.innerHTML=(shell?'<button class="btn text ib-close" type="button">收起详情 ×</button>':'')+'<div class="panel-top"><strong>'+(active?'本机执行':'最近一次执行')+' · '+esc(states[r.state]||r.state)+'</strong><small>'+esc(new Date(r.started).toLocaleString('zh-CN',{hour12:false}))+'</small>'+
           (active?'<button type="button" class="btn text danger" data-work="cancel">停止执行</button>':'')+'</div>'+
           (planHtml||entries?'<details '+(active?'open':'')+'><summary>计划与回执 · '+r.events.length+' 条</summary>'+planHtml+'<ul>'+entries+'</ul></details>':
             active?'<small>正在等待模型选择工具…</small>':'<small>此轮未产生执行工具回执。</small>')+review
+        if(shell)node.querySelector('.ib-close').onclick=()=>toggle(false)
         for(const button of node.querySelectorAll('[data-work]'))button.onclick=async()=>{
           if(!alive()||!button.isConnected)return
           const action=button.dataset.work
-          for(const b of node.querySelectorAll('button'))b.disabled=true
+          for(const b of node.querySelectorAll('[data-work]'))b.disabled=true
           try{
             await api('work',{session,action,channel:button.dataset.channel,id:action==='cancel'?r.id:p.id})
           }catch(e){if(alive())showError(e)}
@@ -54,7 +72,8 @@ export function workPanel({api,esc,showError}){
         }
       }catch(e){
         if(alive()){
-          node.hidden=false
+          if(shell){shell.hidden=false;button.textContent='任务状态暂不可用'}
+          else node.hidden=false
           node.textContent='无法读取执行状态，请刷新控制台。'
           previous=null
         }

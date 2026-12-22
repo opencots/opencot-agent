@@ -9,6 +9,7 @@ using System.Windows.Forms;
 
 namespace OpenCoT {
     internal sealed class PetController : IDisposable {
+        internal Action<string> ContinueChat {get;set;}
         readonly Action console,manager;
         readonly PetBridge bridge=new PetBridge();
         readonly Timer poll=new Timer { Interval=8000 };
@@ -106,6 +107,7 @@ namespace OpenCoT {
         internal void Watch() {
             if(closed)return;
             bool needed=Visible||(chat!=null&&chat.Visible);
+            poll.Interval=chat!=null&&chat.Visible?2000:8000;
             poll.Enabled=needed;
             if(needed)Refresh();
             else if(!thinking)bridge.Park();
@@ -115,9 +117,11 @@ namespace OpenCoT {
             polling=true;
             try {
                 PetData result;
-                try { result=await bridge.Call("state",new {session=Profile.session}); }
+                var selected=Profile.session;
+                try { result=await bridge.Call("state",new {session=selected}); }
                 catch { result=new PetData { state="offline" }; }
                 if(closed)return;
+                if(selected!=Profile.session)return;
                 state=result;
                 if(chat!=null)chat.Status(state);
                 if(pet!=null)pet.Status(state);

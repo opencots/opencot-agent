@@ -52,7 +52,7 @@ export class Work {
   status(session){
     const row=this.db.prepare('SELECT id,started,state,events FROM work_log WHERE profile=? AND session=? ORDER BY rowid DESC LIMIT 1').get(this.tasks.profile,session)
     if(!row)return {session,state:'idle',events:[]}
-    return {...row,session,events:JSON.parse(row.events),pending:this.live.get(session)?.pending?.view}
+    return {...row,session,...(this.live.get(session)?.stop?{stopping:true}:{}),events:JSON.parse(row.events),pending:this.live.get(session)?.pending?.view}
   }
   mayForward(binding,dispatch){
     return [...this.live.values()].some(t=>!t.stop&&t.pending?.forward?.dispatch===dispatch&&
