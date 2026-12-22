@@ -28,7 +28,7 @@ if (metadata.platform === 'win32') {
   await access('windows/NativeDesktop.cs')
   await access('scripts/build-desktop.mjs')
   await access('runtime/opencot-service.exe', constants.X_OK)
-  for (const file of ['InstanceLauncher.cs','InstanceManager.cs','PetController.cs','PetChat.cs','PetConversation.cs','PetBridge.cs','PetArt.cs','pet.mjs','Host.cs','Manager.cs','Tray.cs','Artwork.cs','Installer.nsi','shell.mjs','Computer.ps1']) await access('windows/' + file)
+  for (const file of ['InstanceLauncher.cs','InstanceManager.cs','PetController.cs','PetChat.cs','PetConversation.cs','PetBridge.cs','PetArt.cs','Ants.png','pet.mjs','Host.cs','Manager.cs','Tray.cs','Artwork.cs','Installer.nsi','shell.mjs','Computer.ps1']) await access('windows/' + file)
   await access('scripts/build-installer.mjs')
 }
 for (const path of ['LICENSE', 'LICENSE-GPL-3.0', 'NOTICE', 'native/opencot-llm-rs/NOTICE',

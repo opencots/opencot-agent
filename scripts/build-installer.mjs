@@ -60,7 +60,7 @@ run(join(build,'artwork.exe'),[])
 await writeFile(join(build,'Version.cs'),'using System.Reflection;\n[assembly: AssemblyTitle("OpenCoT Agent")]\n'+
   '[assembly: AssemblyProduct("OpenCoT Agent")]\n[assembly: AssemblyCompany("OpenCoT")]\n'+
   '[assembly: AssemblyVersion("'+version+'.0")]\n[assembly: AssemblyInformationalVersion("'+version+'")]\n')
-run(csc,[...compile,'/target:winexe','/win32icon:agent.ico','/reference:System.Web.Extensions.dll',
+run(csc,[...compile,'/target:winexe','/resource:'+join(root,'windows','Ants.png')+',OpenCoT.Ants.png','/win32icon:agent.ico','/reference:System.Web.Extensions.dll',
   '/out:payload\\OpenCoT Agent.exe','Version.cs',join(root,'windows','Tray.cs'),
   ...(await readdir(join(root,'windows'))).filter(name=>/^(Instance|Pet)[A-Za-z]+\.cs$/.test(name)).sort().map(name=>join(root,'windows',name))])
 files.push('OpenCoT Agent.exe')

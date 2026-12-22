@@ -21,7 +21,7 @@ test('hidden WinForms desktop pet and quick chat: profiles, DPI, model, multiple
     const options={windowsHide:true,timeout:55000}
     const files=['test/pet-ui.cs',...['Art','Controller','Bridge','Chat','Conversation'].map(s=>'windows/Pet'+s+'.cs')]
     await execute(compiler,['/nologo','/platform:x64','/warnaserror+','/codepage:65001','/utf8output',
-      '/reference:System.Web.Extensions.dll','/out:'+exe,...files.map(f=>resolve(f))],options)
+      '/resource:'+resolve('windows/Ants.png')+',OpenCoT.Ants.png','/reference:System.Web.Extensions.dll','/out:'+exe,...files.map(f=>resolve(f))],options)
     const node=process.env.TEST_AGENT_CLI&&process.env.TEST_PET_NODE||process.execPath
     blocked.promise.then(async()=>{
       await writeFile(join(home,'pet-prompt-started'),'ready')
