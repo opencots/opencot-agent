@@ -8,9 +8,9 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
   const titles={available:'可安装',disabled:'已停用',offline:'离线重连中',ready:'运行中',starting:'连接中',blocked:'需要重新配置',
     approval:'等待工具审批',receipt:'待核对工具回执',tool_running:'工具运行中',failed:'执行失败',needs_review:'需人工复核',pending:'未完成',queued:'等待运行',running:'正在执行',completed:'已完成',cancelled:'已取消',cancelling:'取消中',interrupted:'已中断',
     superseded:'已被更新',review:'待审核',shared:'跨私聊共享',private:'仅当前来源',sent:'已送达',uncertain:'待复核',reply:'等待发送',sending:'发送中'}
-  const fieldNames={appId:'App ID',appSecret:'App Secret',clientId:'Client ID',clientSecret:'Client Secret',secret:'Secret',botId:'Bot ID',token:'iLink Bot Token'}
-  const users={loopback:'demo-user',feishu:'Open ID',wecom:'User ID',wechat:'iLink User ID',dingtalk:'Staff ID 或 senderId'}
-  const info={computer:'可选的 NOCA 兼容插件。使用内置原生控制器时无需安装。',loopback:'无需平台账号，发送模拟消息，验证完整的队列和回复流程。',feishu:'在飞书开放平台启用机器人和长连接，订阅 im.message.receive_v1。',wecom:'使用企业微信智能机器人的长连接凭据。',dingtalk:'开启企业内部应用机器人的 Stream 模式。',wechat:'使用已绑定微信账号的 iLink 凭据。',tools:'输入 count、json 或 sha256 和空格，再输入待处理的文本。',browser:'读取公开 HTTPS 网页。执行模式支持同站点交互、表单、文件和截图。',search:'输入关键词，查询 Wikipedia 和 GitHub。'}
+  const fieldNames={botToken:'Bot Token',appId:'App ID',appSecret:'App Secret',clientId:'Client ID',clientSecret:'Client Secret',secret:'Secret',botId:'Bot ID',token:'iLink Bot Token'}
+  const users={'adapter-telegram':'数字 ID',loopback:'demo-user',feishu:'Open ID',wecom:'User ID',wechat:'iLink User ID',dingtalk:'Staff ID 或 senderId'}
+  const info={'adapter-telegram':'使用未配置 Webhook 的独立机器人。仅限主人私聊，不启用远程审批。',computer:'可选的 NOCA 兼容插件。使用内置原生控制器时无需安装。',loopback:'无需平台账号，发送模拟消息，验证完整的队列和回复流程。',feishu:'在飞书开放平台启用机器人和长连接，订阅 im.message.receive_v1。',wecom:'使用企业微信智能机器人的长连接凭据。',dingtalk:'开启企业内部应用机器人的 Stream 模式。',wechat:'使用已绑定微信账号的 iLink 凭据。',tools:'输入 count、json 或 sha256 和空格，再输入待处理的文本。',browser:'读取公开 HTTPS 网页。执行模式支持同站点交互、表单、文件和截图。',search:'输入关键词，查询 Wikipedia 和 GitHub。'}
   let tab='plugin',items=[],inspected,expanded=false,allNotices=false,sourceTodo
   const action=(a,label,id='',primary=false)=>btn('x-'+a,label,null,primary?'primary':'',id)
   const label=s=>esc(titles[s]||s)
@@ -632,7 +632,7 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
     if(a==='configure'){
       const fields=p.fields.map(k=>input(k,fieldNames[k],'',/secret|token/i.test(k))).join('')+
         input('owner','主人平台 ID · '+users[id],id==='loopback'?'demo-user':'')+
-        (id==='wechat'?'':input('groups','允许的群 ID，用英文逗号分隔，留空只接私聊','',false,true))
+        (['wechat','adapter-telegram'].includes(id)?'':input('groups','允许的群 ID，用英文逗号分隔，留空只接私聊','',false,true))
       return open('配置'+p.name,'<p>'+esc(info[id])+' 保存后请启用。重新绑定会隔离旧队列与旧会话。</p>'+form('configure',id,fields,'保存绑定'))
     }
     if(a==='tool')return open(p.name,form(id==='loopback'?'inject':'tool',id,textarea(info[id]),'执行'))

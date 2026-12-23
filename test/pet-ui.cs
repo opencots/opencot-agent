@@ -187,6 +187,26 @@ namespace OpenCoT {
                     await job;
                     Require((await bridge.Call("reviews")).items.Length==0,"owner request cleared");
                     await Attachments(chat,draft,bridge);
+                    await bridge.Call("send",new {session="pet",prompt="帮我连一下微信。",requestId=Guid.NewGuid().ToString("N")});
+                    await (Task)Call(chat,"RefreshSetup");
+                    var plan=Field<SetupCard>(chat,"setup");
+                    Require(plan.state=="review"&&plan.title.Contains("个人微信"),"native proposal");
+                    Call(chat,"SubmitSetup","cancel",plan.proof);
+                    await Wait(()=>Field<SetupCard>(chat,"setup")!=null&&Field<SetupCard>(chat,"setup").state=="cancelled");
+                    await bridge.Call("send",new {session="pet",prompt="安装回环插件",requestId=Guid.NewGuid().ToString("N")});
+                    await (Task)Call(chat,"RefreshSetup");
+                    plan=Field<SetupCard>(chat,"setup");
+                    Call(chat,"SubmitSetup","review",plan.proof);
+                    await Wait(()=>Field<SetupCard>(chat,"setup")!=null&&Field<SetupCard>(chat,"setup").state=="done");
+                    var codes=new SetupCard{proof="render",title="微信",state="qr",expires=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+60000,
+                        qr=Enumerable.Repeat(new string('1',41),41).ToArray(),buttons=plan.buttons,fields=plan.fields,text="仅本人扫码"};
+                    Call(chat,"DrawCard",codes);
+                    var imageCode=Field<PictureBox>(chat,"code");
+                    Require(imageCode.Width>=160&&imageCode.Left>0&&imageCode.Image!=null,"native QR");
+                    Call(chat,"DrawCard",new SetupCard{proof="form",state="fields",title="飞书",text="配置",buttons=plan.buttons,
+                        fields=new[]{new SetupField{label="应用密钥",key="appSecret",secret=true}}});
+                    Require(imageCode.IsDisposed&&Field<Panel>(chat,"setupPane").Controls.OfType<TextBox>().Single().UseSystemPasswordChar,"clear QR and mask secret");
+                    Call(chat,"ClearCard");
                     Require(!chat.Visible&&!pet.Visible,"unexpected interactive window");
                     Require((await bridge.Config()).session=="pet","session persisted");
                 }

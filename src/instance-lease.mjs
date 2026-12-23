@@ -34,6 +34,7 @@ export function reserve(key,message){
 export const reserveDesktop=()=>reserve(['physical-desktop'],desktopBusy)
 
 export function reserveAccount(home,id,config){
+  if(id==='adapter-telegram'&&config.botToken)return reserveAccount(home,'telegram',{botId:config.botToken.split(':')[0]})
   const key=({telegram:'botId',feishu:'appId',dingtalk:'clientId',wecom:'botId',wechat:'token'})[id]
   if(!key||!Object.hasOwn(config,key))return
   let root=instanceRoot(home)

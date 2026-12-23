@@ -69,9 +69,9 @@ export class ConversationIndex {
   }
   record(name,prompt,result) {
     this.notices.delete(name)
-    if(result.control==='model'||result.control==='owner'){
+    if(result.control==='model'||result.control==='owner'||result.control==='plugin'){
       if(this.notices.size>=32)this.notices.delete(this.notices.keys().next().value)
-      this.notices.set(name,{kind:result.control,text:result.reply.slice(0,12000)})
+      this.notices.set(name,{kind:result.control,text:result.reply.slice(0,12000),...(result.setupCommand?{command:prompt}:{})})
     }
     const snippet=result.control?'已处理会话指令':clean(result.reply||'',54)
     this.db.prepare('INSERT INTO chat_index(scope,name,title,snippet,changed,rev) VALUES(?,?,?,?,?,1) '+
@@ -113,6 +113,7 @@ export class ConversationIndex {
     if(inflight)return {...await inflight,replayed:true}
     await this.settle(row,core)
     if(row.state==='failed')throw Error('该次发送已失败，请核对后重新发送。')
+    if(row.state==='done'&&!row.run&&row.target==='control:plugin')return {session:name,reply:'此插件请求已处理，请核对当前配置卡片或查询插件状态。',control:'plugin',replayed:true}
     if(row.state!=='done'||!row.run)throw Error('该请求已接收，请核对会话记录。')
     return {session:name,runId:row.run,reply:await answer(core,row.target,row.run),replayed:true}
   }
@@ -155,7 +156,7 @@ export class ConversationIndex {
       },
       finish:(result,target)=>{
         this.db.prepare("UPDATE chat_delivery SET state='done',target=?,run=? WHERE scope=? AND id=?")
-          .run(target,result.runId||null,this.scope,id)
+          .run(result.control==='plugin'?'control:plugin':target,result.runId||null,this.scope,id)
         this.pending.delete(id)
         resolve(result)
       },

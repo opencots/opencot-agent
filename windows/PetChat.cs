@@ -110,6 +110,8 @@ namespace OpenCoT {
             head.Controls.AddRange(new Control[]{face,caption,subtitle,manager,open,sessions,add});
             body.BackColor=surface;
             body.Controls.Add(history);
+            body.Controls.Add(setupPane);
+            setupPane.BringToFront();
             history.ReachedEnd+=MarkSeen;
             history.Quote=Cite;
             history.Open=(id,task)=>Transfer(id,task,null);
@@ -138,7 +140,7 @@ namespace OpenCoT {
                 if(e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();owner.Watch();}
             };
             KeyDown+=(s,e)=>{
-                if(!draft.Focused&&e.Control&&e.KeyCode==Keys.V&&!e.Alt&&PasteFiles()){
+                if(!setupPane.ContainsFocus&&!draft.Focused&&e.Control&&e.KeyCode==Keys.V&&!e.Alt&&PasteFiles()){
                     e.SuppressKeyPress=true;return;
                 }
                 if(e.KeyCode==Keys.Escape){
@@ -206,6 +208,7 @@ namespace OpenCoT {
             int top=(HasReview?review.Bottom:head.Bottom)+gap;
             body.SetBounds(0,top-gap,w,Math.Max(0,composer.Top-top+gap));
             history.SetBounds(0,HasReview?gap:0,body.Width,Math.Max(0,body.Height-(HasReview?gap:0)));
+            FitCard();
         }
         void Continue(bool reviewTask) {
             Transfer(null,reviewTask?taskId:null,reviewTask?approvalId:null,reviewTask);
@@ -253,6 +256,7 @@ namespace OpenCoT {
         }
         internal void Status(PetData d) {
             if(disposed)return;
+            if(Visible&&!busy&&(d.hasSetup||setup!=null))PollSetup();
             ownerPending=d.ownerPending;
             waiting=d.approvals??new PetItem[0];
             bool online=d.state=="ready";
@@ -406,6 +410,7 @@ namespace OpenCoT {
             var d=await bridge.Call("history",new {session=current});
             if(disposed)return;
             Render(d);
+            if(d.hasSetup||setup!=null)await RefreshSetup();
             revision=d.boot+":"+d.rev;
             peerBusy=d.busy;
             readRev=d.rev;
@@ -434,6 +439,7 @@ namespace OpenCoT {
                 if(quoteId!=null)quotes[current]=quoteId;else quotes.Remove(current);
                 if(HasFiles)fileDrafts[current]=files;else fileDrafts.Remove(current);
                 if(receipt!=null)checks[current]=receipt;else checks.Remove(current);
+                ClearCard();
                 current=id;catalog=null;
                 checks.TryGetValue(current,out receipt);
                 copyId=taskId=approvalId=null;
@@ -584,6 +590,7 @@ namespace OpenCoT {
         protected override void Dispose(bool disposing) {
             if(disposing&&!disposed){
                 disposed=true;
+                ClearCard();
                 progress.Dispose();
                 if(face.Image!=null)face.Image.Dispose();
                 regular.Dispose();small.Dispose();bold.Dispose();title.Dispose();

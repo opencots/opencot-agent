@@ -29,7 +29,7 @@ export class Pairing{
       const data=await send(base+'/ilink/bot/get_bot_qrcode?bot_type=3',{method:'POST',body,headers:{...headers,
         AuthorizationType:'ilink_bot_token','Content-Type':'application/json',
         'X-WECHAT-UIN':Buffer.from(String(randomBytes(4).readUInt32BE())).toString('base64')}})
-      ensure(typeof data.qrcode==='string'&&data.qrcode&&/^[\x21-\x7e]{1,1800}$/.test(data.qrcode_img_content),'微信未提供可用的本人绑定二维码。')
+      ensure(typeof data.qrcode==='string'&&data.qrcode&&typeof data.qrcode_img_content==='string'&&/^[\x21-\x7e]{1,1800}$/.test(data.qrcode_img_content),'微信未提供可用的本人绑定二维码。')
       const ticket=randomUUID(),matrix=qr(data.qrcode_img_content)
       const session=this.session={ticket,code:data.qrcode,host:base,expires:Date.now()+240000,binding:row.binding}
       setTimeout(()=>{if(session===this.session)this.session=null},240000).unref()
@@ -57,7 +57,8 @@ export class Pairing{
       }
       if(data.status==='scaned_but_redirect'&&data.redirect_host)p.host=server('https://'+data.redirect_host)
       if(data.status?.includes('need_verifycode'))return {status:'pin'}
-      if(['wait','scaned','scaned_but_redirect'].includes(data.status))return {status:'wait'}
+      if(['scaned','scaned_but_redirect'].includes(data.status))return {status:'wait',scanned:true}
+      if(data.status==='wait')return {status:'wait'}
       this.session=null
       return {status:'expired'}
     }finally{p.busy=false}

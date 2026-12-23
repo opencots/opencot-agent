@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {containsFiles,transferredFiles,defaultPrompt} from '../attachments.mjs'
+import {setupCard} from './setup.js'
 import {ownerPanel} from './owner.js'
 import { inboxView } from './inbox.js'
 import { marketPanel } from './market.js'
@@ -616,10 +617,11 @@ function workspacePageHtml() {
   const work=chat&&!remote&&!data.instance.service?'<aside class="ib-work" hidden><button type="button" class="ib-status" aria-expanded="false"></button><div id="work-log" hidden aria-live="polite"></div></aside>':''
   const content=`
     <div class="stream" role="log" aria-live="polite">正在读取…</div>
+    ${chat&&!remote?'<section id="channel-setup" aria-label="插件与渠道配置" hidden></section>':''}
     ${chat&&!remote?'<button type="button" class="ib-jump" hidden></button><div class="ib-receipt" hidden></div><div class="ib-quote" hidden></div>'+chatUI().preview():''}
     <form id="compose" class="${chat&&!remote?'local-compose':''}">
       ${chat&&!remote&&!data.instance.service?'<label class="work-mode"><input id="work-once" type="checkbox">本次执行任务 <small>可自动选工具，写文件、运行命令和联网逐次审批</small></label>':''}
-      <textarea name="text" required rows="${chat?2:3}" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?(remote?'发消息…':'发消息，或拖入、粘贴文件…'):'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
+      <textarea name="text" required rows="${chat?2:3}" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?(remote?'发消息…':'发消息、拖入文件，或说“帮我连接微信”…'):'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
       <div class="panel-top"><small>${chat?'Enter 发送 · Shift + Enter 换行':'展示最近 100 条 · Telegram 私聊记忆单独存储'}</small>
       <button class="btn primary">${icon(chat?'arrow':'plus',16)}${chat?'发送':'保存记忆'}</button></div>
       ${chat&&!remote?chatUI().tools():''}
@@ -661,6 +663,7 @@ async function loadWorkspace(quiet=false,range={}) {
       const [list,result]=await Promise.all([api('conversation',{action:'list'}),
         api('conversation',{action:'history',session:thread,...(range.before||range.anchor?range:book.anchor()&&!remote?{anchor:book.anchor()}:quiet&&!remote?inbox.delta():{})})])
       if (!stream.isConnected||stream.loadId!==loadId||(!waiting&&sending())) return
+      if(!remote&&result.hasSetup)setupCard($('#channel-setup'),thread,api,showError)
       const previous=inbox.current()
       if(range.before){
         if(previous?.messages[0]?.id!==range.before)return
@@ -680,10 +683,12 @@ async function loadWorkspace(quiet=false,range={}) {
         composer.dataset.peer=result.busy?'true':'false'
         if(!remote)chatUI().setBusy(result.busy)
       }
-      const notice=result.notice??modelNotices.get(thread)
+      const cardNotice=result.notice??modelNotices.get(thread)
+      const notice=result.hasSetup&&cardNotice?.kind==='plugin'&&cardNotice.text.includes('卡片')?null:cardNotice
       const messages=book.draw(thread,result,chatUI())
       stream.innerHTML=(remote&&result.truncated?'<small>仅展示最近的消息</small>':'')+
-        (messages||(notice?'':blank('conversation','在这里开始对话')))+
+        (messages||(notice||result.hasSetup?'':blank('conversation','在这里开始对话')))+
+        (cardNotice?.command?'<article class="mine"><small>你 · 插件与渠道</small><p>'+esc(cardNotice.command)+'</p></article>':'')+
         (notice?'<article class="model-notice"><small>'+esc(({owner:'主人身份',computer:'电脑操作',goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'):!remote&&notice.kind==='computer'?btn('see-computer','打开电脑操作'): '')+'</article>':'')+
         (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')+(waiting&&!remote?chatUI().timeline():'')
       if(waiting&&!remote)chatUI().mount(true)

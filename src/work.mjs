@@ -182,6 +182,10 @@ export class Work {
         event.extension==='browser_flow'&&action.review.parameters?.allowPost?['site:'+action.review.origin]:[]
       const execute=()=>action.run(name==='work_extension'?AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,118000-(Date.now()-event.at)))]):signal)
       const data=this.tasks.resources?await this.tasks.resources.run(locks,execute):await execute()
+      if(event.extension==='plugin_install'&&data.installed&&this.plugins.catalog.has(data.installed)){
+        const next=this.plugins.setup.plan(t.session,'安装'+data.installed+'插件')
+        data.nextStep=next||'请在本机会话核对配置。'
+      }
       if(event.extension==='browser_flow'){
         if(data.status==='uncertain'){
           event.status=t.stop='uncertain'

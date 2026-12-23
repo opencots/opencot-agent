@@ -57,7 +57,7 @@ function requestKey(id){
 export function companion(home,ask=request){
   const config=settings(home)
   const active=new Map()
-  return async ({op,session,prompt,requestId,reviewId,decision,challenge,name,execute,patch:changes,quote,attachment,attachmentModel,draftId})=>{
+  return async ({op,session,prompt,requestId,reviewId,decision,challenge,values,name,execute,patch:changes,quote,attachment,attachmentModel,draftId})=>{
     if(op==='get')return config()
     if(op==='set')return config(changes)
     if(op==='state'){
@@ -88,13 +88,16 @@ export function companion(home,ask=request){
         detail:[updated?new Date(updated).toLocaleString('zh-CN',{hour12:false}):'',snippet?.slice(0,25)].filter(Boolean).join(' · ')}))}
     }
     checkSession(session)
+    if(op==='setup-state'||op==='setup-act'){
+      return ask(home,'plugin',{session,action:op,options:{op:decision,proof:challenge,values}})
+    }
     if(op==='seen')return ask(home,'conversation',{action:'seen',session,options:{rev:changes?.rev}})
     if(op==='history'||op==='models'){
-      const {messages,chatModel,rev,boot,busy,notice}=await ask(home,'conversation',{action:'history',session})
-      if(op==='history')return {rev,boot,busy,messages:[...messages.map(({role,text,id,choices,task,unanswered})=>({
+      const {messages,chatModel,rev,boot,busy,notice,hasSetup}=await ask(home,'conversation',{action:'history',session})
+      if(op==='history')return {rev,boot,busy,hasSetup,messages:[...messages.map(({role,text,id,choices,task,unanswered})=>({
         role,id,choices,taskId:task?.id,retry:unanswered?text:undefined,
         text:unanswered?text+'\n['+({cancelled:'已停止',interrupted:'已中断'}[unanswered]||'发送失败')+' · 未收到完整回复]':text
-      })),...(notice?[{role:'assistant',text:notice.text}]:[])]}
+      })),...(notice?.command?[{role:'user',text:notice.command}]:[]),...(notice&&!(hasSetup&&notice.kind==='plugin'&&notice.text.includes('卡片'))?[{role:'assistant',text:notice.text}]:[])]}
       return {current:chatModel.unavailable?'':chatModel.name||'',model:chatModel.model,inputs:chatModel.inputs,items:chatModel.choices.map(({name,model,inputs,kind})=>({name,model,inputs,kind}))}
     }
     if(op==='model'){

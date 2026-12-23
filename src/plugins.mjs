@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { Setup } from './setup.mjs'
 import { Pairing,server } from './wechat.mjs'
 import { prepareExtension } from './connections.mjs'
 import { fork } from 'node:child_process'
@@ -16,7 +17,7 @@ import { PluginMarket } from './plugin-market.mjs'
 
 import {reserveAccount,accountBusy} from './instance-lease.mjs'
 const nonce=()=>randomBytes(16).toString('hex')
-const credentials={feishu:['appId','appSecret'],wecom:['botId','secret'],wechat:['token'],dingtalk:['clientId','clientSecret']}
+const credentials={'adapter-telegram':['botToken'],feishu:['appId','appSecret'],wecom:['botId','secret'],wechat:['token'],dingtalk:['clientId','clientSecret']}
 const valid=value=>typeof value==='string'&&value.length<=512&&value.trim()&&!/[\0-\x1f]/.test(value)
 const required=(ok,msg='插件参数无效。')=>{if(!ok)throw Error(msg)}
 const error='渠道进程不可用，请检查配置和网络。'
@@ -97,6 +98,7 @@ export class Plugins {
       "CREATE INDEX IF NOT EXISTS mail_state ON mail(binding,state,seq);"+
       "UPDATE mail SET state='uncertain' WHERE state='sending'")
     upgradeMail(db)
+    this.setup=new Setup(this)
     this.market=new PluginMarket(this)
     this.market.adapters.resume()
     for(const row of db.prepare('SELECT id FROM installed WHERE enabled=1').all())this.launch(row.id)
@@ -124,7 +126,7 @@ export class Plugins {
     this.tasks.dispatch.mark(id,'cancelled')
     this.settled(row.seq,'cancelled')
   }
-  get active(){return this.jobs.size>0||this.locks.size>0||!!this.db.prepare("SELECT 1 FROM mail WHERE state IN ('running','sending')").get()}
+  get active(){return this.setup.busy||this.jobs.size>0||this.locks.size>0||!!this.db.prepare("SELECT 1 FROM mail WHERE state IN ('running','sending')").get()}
   summary(){
     return this.db.prepare('SELECT id,enabled,binding,profile FROM installed WHERE meta IS NOT NULL').all().map(r=>{
       const stats=this.db.prepare("SELECT count(*) AS pending,coalesce(sum(state='uncertain'),0) AS review FROM mail WHERE binding=? AND state IN ('queued','running','reply','sending','uncertain')").get(r.binding)
@@ -283,6 +285,10 @@ export class Plugins {
             required(valid(options[name]),'缺少 '+name)
             config[name]=options[name].trim()
           }
+          if(id==='adapter-telegram'){
+            required(!groups.length&&/^[1-9]\d{0,15}$/.test(owner)&&/^[1-9]\d{0,15}:[A-Za-z0-9_-]{20,200}$/.test(config.botToken),'请使用数字本人 ID 和独立的机器人令牌。')
+            config.since=Math.floor(Date.now()/1000)
+          }
           const next=nonce(),sealed=this.vault.seal(config,next)
           await this.stop(id)
           this.db.exec('BEGIN IMMEDIATE')
@@ -328,6 +334,7 @@ export class Plugins {
       release=reserveAccount(this.home,id,config)
       this.conflicts.delete(id)
       const binding={id:row.binding,channel:id,owner,groups}
+      if(id==='adapter-telegram')binding.conversation=owner
       if(this.tasks.dispatch&&row.binding){
         for(const mail of this.db.prepare("SELECT seq FROM mail WHERE binding=? AND (tracker IS NOT NULL OR state IN ('queued','running','reply','uncertain')) ORDER BY seq").all(row.binding))
           this.note(mail.seq,id)
@@ -500,6 +507,7 @@ export class Plugins {
     }
   }
   async close(){
+    this.setup.close()
     this.closed=true
     clearInterval(this.timer)
     for(const timer of this.retries.values())clearTimeout(timer)

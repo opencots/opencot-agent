@@ -128,6 +128,9 @@ test('work mode proposes the exact package; local owner installs but does not en
   await run(['work','approve',p.id])
   assert.equal((await job).execution?.state,'completed')
   assert.equal((await run(['plugin','list'])).plugins.find(x=>x.id==='tools').state,'disabled')
+  const next=await request(home,'plugin',{action:'setup-state',session:'main'})
+  assert.equal(next.card.id,'tools')
+  assert.equal(next.card.state,'review')
 })
 
 test('file egress rechecks the reviewed file and forces the current bound owner',async t=>{

@@ -23,7 +23,7 @@ test('hidden WinForms desktop pet and quick chat: profiles, DPI, model, multiple
     const exe=join(dirname(home),'PetFixture.exe')
     const root=process.env.TEST_AGENT_CLI?dirname(dirname(process.env.TEST_AGENT_CLI)):resolve('.')
     const options={windowsHide:true,timeout:55000}
-    const files=['test/pet-ui.cs',...['Art','Controller','Bridge','Chat','Conversation','Attachments'].map(s=>'windows/Pet'+s+'.cs')]
+    const files=['test/pet-ui.cs',...['Art','Controller','Bridge','Chat','Conversation','Attachments','Setup'].map(s=>'windows/Pet'+s+'.cs')]
     await execute(compiler,['/nologo','/platform:x64','/warnaserror+','/codepage:65001','/utf8output',
       '/resource:'+resolve('windows/Ants.png')+',OpenCoT.Ants.png','/reference:System.Web.Extensions.dll','/reference:System.Xaml.dll',
       ...['WindowsBase','WindowsFormsIntegration','PresentationCore','PresentationFramework'].map(assembly=>'/reference:'+join(process.env.SystemRoot,'Microsoft.NET/Framework64/v4.0.30319/WPF',assembly+'.dll')),'/out:'+exe,...files.map(f=>resolve(f))],options)
