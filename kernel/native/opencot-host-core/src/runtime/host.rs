@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-22 by OpenCoT Agent contributors for per-turn media inputs.
 
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
@@ -567,6 +568,27 @@ impl HostRuntime {
             attachments.push(item);
             if let Some(meta) = input.metadata.as_mut().and_then(|v| v.as_object_mut()) {
                 meta.insert("agentImage".into(), serde_json::Value::Bool(true));
+            }
+        }
+        if let Some(value) = input.metadata.as_mut().and_then(|v| v.as_object_mut())
+            .and_then(|meta| meta.remove("agentInlineFiles"))
+        {
+            use base64::Engine;
+            let files: Vec<opencot_protocol::commands::Attachment> = serde_json::from_value(value)?;
+            if files.is_empty() || files.len() + attachments.len() > 6 {
+                return Err(anyhow!("Invalid file count"));
+            }
+            let mut total = attachments.iter().map(|a| a.size_bytes).sum::<u64>();
+            for file in files {
+                let data = file.data.as_deref().ok_or_else(|| anyhow!("Expected file bytes"))?;
+                total = total.saturating_add(file.size_bytes);
+                if !file.is_agent_media() || file.path.is_some() || file.size_bytes == 0
+                    || total > 10 * 1024 * 1024 || data.len() > 13981016
+                    || file.name.as_deref().is_none_or(|s| s.is_empty() || s.contains(['/', '\\', ':']))
+                    || base64::engine::general_purpose::STANDARD.decode(data)?.len() as u64 != file.size_bytes {
+                    return Err(anyhow!("Invalid inline file"));
+                }
+                attachments.push(file);
             }
         }
         input

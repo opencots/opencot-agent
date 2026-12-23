@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-22 by OpenCoT Agent contributors for per-turn media inputs.
 //
 // Part of the host-side OpenCoT adapter. The upstream provider implementation
 // remains attributed in native/opencot-llm-rs/NOTICE.
@@ -738,11 +739,34 @@ impl LlmRsPort {
     }
 }
 
+// Only the current user turn may supply bytes. Never send documents to a
+// different provider or replay them as history on a later turn.
+fn take_agent_files(messages: &mut [AgentMessage], endpoint: &str) -> AgentResult<Option<BTreeMap<String, Value>>> {
+    let Some(AgentMessage::User { attachments, .. }) = messages.last_mut() else {
+        return Ok(None);
+    };
+    let mut files = Vec::new();
+    attachments.retain(|file| {
+        if file.path.is_some() || !file.is_agent_media() || file.data.is_none() {
+            return true;
+        }
+        files.push(serde_json::json!({"name": file.name, "type": file.mime_type, "data": file.data}));
+        false
+    });
+    if files.is_empty() {
+        return Ok(None);
+    }
+    if endpoint.trim_end_matches('/') != "https://dev.opencot.ai/v1" {
+        return Err(AgentError::Message("附件需要支持该格式的 OpenCoT 账户模型。".into()));
+    }
+    Ok(Some(BTreeMap::from([("opencot_files".to_string(), Value::Array(files))])))
+}
+
 #[async_trait]
 impl LlmPort for LlmRsPort {
     async fn stream(
         &self,
-        request: LlmRequest,
+        mut request: LlmRequest,
         cancel: CancellationToken,
     ) -> AgentResult<LlmStream> {
         if self.requires_credential && self.api_key.is_none() {
@@ -787,6 +811,7 @@ impl LlmPort for LlmRsPort {
                 }
             }
         }
+        let media = take_agent_files(&mut request.messages, &model.base_url)?;
         let provider_request = ProviderRequest {
             model: model.clone(),
             messages: to_provider_messages_with_vision(
@@ -813,6 +838,7 @@ impl LlmPort for LlmRsPort {
                 // `thinkingLevel` key shipped as a field no provider knows and
                 // the chosen level did nothing. See `opencot-llm-rs::api::thinking`.
                 options.thinking_level = to_provider_thinking_level(&request.settings.thinking_level);
+                options.metadata = media;
                 options.max_tokens = request.settings.max_output_tokens;
                 options
             },
@@ -1227,6 +1253,33 @@ mod tests {
     /// underscore-spelled `ApiStyle`, because that is the only spelling the
     /// desktop store ever wrote. A regression here is invisible until the first
     /// send, so it is pinned directly.
+    #[test]
+    fn agent_media_is_bound_to_platform_and_current_turn() {
+        let endpoint = "https://dev.opencot.ai/v1";
+        let mut messages = vec![AgentMessage::user_with_attachments("Please read", vec![
+            opencot_protocol::Attachment {
+                name: Some("clip.mp4".into()), mime_type:"video/mp4".into(), size_bytes:3,
+                data:Some("YWJj".into()), path:None,
+            }
+        ])];
+        assert!(take_agent_files(&mut messages.clone(), "https://other.invalid/v1").is_err());
+        let mut later = messages.clone();
+        later.push(AgentMessage::assistant("previous"));
+        assert!(take_agent_files(&mut later,endpoint).unwrap().is_none());
+        let extra=take_agent_files(&mut messages,endpoint).unwrap().unwrap();
+        assert_eq!(extra["opencot_files"][0],json!({"name":"clip.mp4","type":"video/mp4","data":"YWJj"}));
+        assert!(take_agent_files(&mut messages,endpoint).unwrap().is_none());
+        let provider_request = ProviderRequest {
+            model:Model::test("opencot-account","gpt-6.3-astra","openai-completions"),
+            messages:to_provider_messages(&messages,None).unwrap(),
+            tools:None,
+            options:StreamOptions{metadata:Some(extra),..Default::default()},
+        };
+        let body=opencot_llm_rs::api::openai_compatible::build_chat_completion_request(&provider_request).unwrap();
+        assert_eq!(body["opencot_files"][0]["data"],"YWJj");
+        assert!(!body["messages"].to_string().contains("YWJj"));
+    }
+
     #[test]
     fn account_routes_are_explicit_and_scoped() {
         let m = "opencot-account-a/gpt-6-luna";

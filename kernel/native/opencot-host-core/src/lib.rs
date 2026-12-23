@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified by OpenCoT Agent contributors, 2026-12-23: expose unanswered turn status.
 
 #[cfg(test)]
 mod tests {
@@ -3276,6 +3277,8 @@ fn get_session(state: &mut HostState, params: &Value) -> Result<Value, Value> {
     ).map_err(|e| json!({"code": if matches!(e, rusqlite::Error::QueryReturnedNoRows) {-32004} else {-32001}, "message": e.to_string()}))?;
     let transcript = session::store::list_branch_transcript(&state.runtime, &id)
         .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
+    let unanswered = session::history::unanswered(&state.runtime, &id)
+        .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
     let messages: Vec<Value> = transcript
         .iter()
         .enumerate()
@@ -3298,7 +3301,7 @@ fn get_session(state: &mut HostState, params: &Value) -> Result<Value, Value> {
                 .get("thinking")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            json!({
+            let mut row = json!({
                 "id": m.id,
                 "turnId": m.turn_id,
                 "role": m.role,
@@ -3313,7 +3316,11 @@ fn get_session(state: &mut HostState, params: &Value) -> Result<Value, Value> {
                     json!({ "id": format!("{}-{}-{}", m.id, part.idx, part.kind),
                             "kind": part.kind, "data": data })
                 }).collect::<Vec<_>>(),
-            })
+            });
+            if let Some(status) = unanswered.get(&m.turn_id) {
+                row["unanswered"] = json!(status);
+            }
+            row
         })
         .collect();
     let branch = session::store::current_branch(&state.runtime, &id)

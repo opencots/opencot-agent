@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-22 by OpenCoT Agent contributors for per-turn media inputs.
 
 use std::collections::BTreeMap;
 
@@ -395,6 +396,24 @@ pub struct Attachment {
 
 impl Attachment {
     pub const MAX_SIZE_BYTES: u64 = 20 * 1024 * 1024;
+
+    pub fn is_agent_media(&self) -> bool {
+        matches!(
+            self.mime_type.as_str(),
+            "application/pdf"
+                | "application/msword"
+                | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                | "application/vnd.ms-excel"
+                | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                | "application/vnd.ms-powerpoint"
+                | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                | "video/mp4"
+                | "audio/wav"
+                | "audio/mpeg"
+                | "audio/mp4"
+                | "audio/ogg"
+        )
+    }
 
     pub fn validate(&self) -> ProtocolResult<()> {
         let mime = self.mime_type.trim().to_ascii_lowercase();

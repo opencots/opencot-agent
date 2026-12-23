@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified by OpenCoT Agent contributors, 2026-12-23: isolate unanswered attempts.
 
 //! The window of a session that a run actually sends to the model.
 //!
@@ -167,6 +168,25 @@ pub fn clear_mark(conn: &Connection, session_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Only a terminal, user-only attempt may be excluded from future prompts.
+/// Preserve incomplete tool exchanges, work receipts, imports and running turns.
+pub(crate) fn unanswered(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<std::collections::HashMap<String, String>> {
+    let mut query = conn.prepare(
+        "SELECT m.turn_id, r.status FROM session_messages m
+         JOIN runs r ON m.run_id = r.id AND m.session_id = r.session_id
+         WHERE m.session_id = ?1 AND m.role = 'user' AND r.id GLOB 'run-*'
+           AND m.turn_id = 'turn:' || r.id
+           AND r.status IN ('failed', 'cancelled', 'interrupted')
+           AND NOT EXISTS (SELECT 1 FROM session_messages other
+                           WHERE other.turn_id = m.turn_id AND other.id <> m.id)",
+    )?;
+    let rows = query.query_map([session_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Build the window for a run: the summary (if any) plus everything after the cut.
 ///
 /// `budget` is a token estimate, not a provider count — see
@@ -207,7 +227,11 @@ pub fn assemble(conn: &Connection, session_id: &str, budget: usize) -> Result<Se
         });
     }
     let mut through = None;
+    let skipped = unanswered(conn, session_id)?;
     for message in &transcript[start.min(transcript.len())..] {
+        if skipped.contains_key(&message.turn_id) {
+            continue;
+        }
         let Some(converted) = to_agent_message(message) else {
             continue;
         };
@@ -286,6 +310,31 @@ mod tests {
             params![id, turn, role, serde_json::json!({ "text": text }).to_string(), created],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn unanswered_attempts_stay_in_audit_but_not_in_the_next_prompt() {
+        let (_directory, state) = open();
+        let conn = &state.runtime;
+        for (i, status) in ["failed", "cancelled", "interrupted", "completed", "completed", "failed"]
+            .iter()
+            .enumerate()
+        {
+            let run = format!("run-{i}");
+            let turn = format!("turn:{run}");
+            let id = format!("m{i}");
+            conn.execute(
+                "INSERT INTO runs(id,session_id,lane_id,status,prompt,created_at,updated_at)
+                 VALUES (?1,'s1','l',?2,'hi',1,1)",
+                params![run, status],
+            ).unwrap();
+            say(conn, &id, &turn, "user", "hi", i as i64 + 1);
+            conn.execute("UPDATE session_messages SET run_id=?1 WHERE id=?2", params![run,id]).unwrap();
+        }
+        say(conn, "reply", "turn:run-5", "assistant", "partial", 10);
+        assert_eq!(unanswered(conn, "s1").unwrap().len(), 3);
+        assert_eq!(assemble(conn, "s1", DEFAULT_CONTEXT_BUDGET).unwrap().messages.len(), 4);
+        assert_eq!(crate::session::store::list_messages(conn, "s1").unwrap().len(), 7);
     }
 
     #[test]

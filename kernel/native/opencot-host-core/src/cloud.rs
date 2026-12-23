@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-22 by OpenCoT Agent contributors for per-turn media inputs.
 // Modified 2026-12-22 by OpenCoT Agent contributors for the auth.opencot.ai issuer migration.
 // Modified 2026-12-21 by OpenCoT Agent contributors for portal login, isolated identities and wallet queries.
 
@@ -507,6 +508,21 @@ fn wallet_get(client: &Client, access: &str, path: &str) -> Option<Value> {
     }
     serde_json::from_reader(r.take(128 * 1024)).ok()
 }
+fn model_inputs(list: &Value) -> Value {
+    let mut map = serde_json::Map::new();
+    if let Some(rows) = list["data"].as_array() {
+        for row in rows.iter().take(256) {
+            if let (Some(id), Some(kinds)) = (row["id"].as_str(), row["input_modalities"].as_array()) {
+                let safe = kinds.iter().filter_map(Value::as_str).filter(|s|
+                    matches!(*s, "text" | "image" | "document" | "video" | "audio")
+                ).take(5).collect::<Vec<_>>();
+                if id.len() <= 128 { map.insert(id.into(), json!(safe)); }
+            }
+        }
+    }
+    Value::Object(map)
+}
+
 fn model_ids(v: &Value) -> Option<Vec<String>> {
     let mut ids = Vec::new();
     for item in v["data"].as_array()?.iter().take(256) {
@@ -596,17 +612,19 @@ fn agent_wallet(args: &[String]) -> Result<Value> {
     let client = http_client()?;
     std::thread::scope(|scope| {
         let models =
-            scope.spawn(|| wallet_get(&client, &secret, "models").and_then(|v| model_ids(&v)));
+            scope.spawn(|| wallet_get(&client, &secret, "models"));
         let usage =
             scope.spawn(|| wallet_get(&client, &secret, &path).and_then(|v| usage_summary(&v)));
         let balance = wallet_get(&client, &secret, "balance").and_then(|v| balance_summary(&v));
-        let models = models.join().ok().flatten();
+        let catalog = models.join().ok().flatten();
+        let models = catalog.as_ref().and_then(model_ids);
+        let inputs = catalog.as_ref().map(model_inputs);
         let usage = usage.join().ok().flatten();
         ensure!(
             balance.is_some() || models.is_some() || usage.is_some(),
             "wallet unavailable"
         );
-        Ok(json!({"models":models,"balance":balance,"usage":usage}))
+        Ok(json!({"models":models,"inputs":inputs,"balance":balance,"usage":usage}))
     })
 }
 
@@ -799,16 +817,18 @@ fn run(args: &[String]) -> Result<Value> {
         )
         .collect();
     drop(db);
-    let (models, balance) = if dev() {
+    let (catalog, balance) = if dev() {
         std::thread::scope(|scope| {
             let models =
-                scope.spawn(|| wallet_get(&client, &access, "models").and_then(|v| model_ids(&v)));
+                scope.spawn(|| wallet_get(&client, &access, "models"));
             let balance = wallet_get(&client, &access, "balance").and_then(|v| balance_summary(&v));
             (models.join().ok().flatten(), balance)
         })
     } else {
         (None, None)
     };
+    let models = catalog.as_ref().and_then(model_ids);
+    let inputs = catalog.as_ref().map(model_inputs);
     // Drive failures must not prevent local sign-out or device management.
     let drive = if !agent() && dev() && matches!(action, "login" | "status") {
         client
@@ -824,7 +844,7 @@ fn run(args: &[String]) -> Result<Value> {
         None
     };
     Ok(
-        json!({"signedIn":true,"accountId":id,"displayName":me["displayName"],"current":session["deviceId"],"canBind":allowed,"devices":devices,"drive":drive,"accountModels":models,"accountBalance":balance}),
+        json!({"signedIn":true,"accountId":id,"displayName":me["displayName"],"current":session["deviceId"],"canBind":allowed,"devices":devices,"drive":drive,"accountModels":models,"accountInputs":inputs,"accountBalance":balance}),
     )
 }
 
@@ -939,6 +959,7 @@ mod tests {
 
     #[test]
     fn wallet_is_projected_to_non_secret_fields() {
+        assert_eq!(model_inputs(&json!({"data":[{"id":"future","input_modalities":["audio","video","secret",1]}]})),json!({"future":["audio","video"]}));
         assert_eq!(model_ids(&json!({"data":[{"id":"gpt-6-luna","token":"x"},{"id":"gpt-6-luna"},{"id":"bad model"}]})).unwrap(),vec!["gpt-6-luna"]);
         assert_eq!(
             balance_summary(&json!({"balance":"0.00100000","currency":"USD","access":"x"})),
