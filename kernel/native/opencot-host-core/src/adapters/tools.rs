@@ -221,7 +221,12 @@ impl opencot_tool_broker::ExternalToolExecutor for ExternalToolStdioExecutor {
         let invocation = request.invocation;
         // Work tools can spend only a local execution turn. Even a guessed
         // name or a leaked session override cannot grant another run access.
-        let local_work = invocation.tool_name.starts_with("work_");
+        let local_work = invocation.tool_name.starts_with("work_")
+            || matches!(
+                invocation.tool_name.as_str(),
+                "memory_read" | "memory_search" | "memory_history"
+                    | "memory_write" | "memory_update" | "memory_forget"
+            );
         if local_work
             && !invocation.run_id.as_ref().is_some_and(|id| id.as_str().starts_with("work-"))
         {
