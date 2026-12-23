@@ -108,7 +108,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  flow approve|authorize|revise ID REVISION --confirm (JSON stdin) | flow pause|resume|cancel ID REVISION --confirm',
   '  dispatch post|share --confirm (JSON stdin)',
   '  library list|show|history|logs [ID] | library search WORDS | library version ID REV',
-  '  library edit|rollback|policy [ID] --confirm (JSON stdin) | library sync --confirm',
+  '  library edit|fragment|rollback|policy [ID] --confirm (JSON stdin) | library sync|backfill|night --confirm',
   '  memory add|search|forget|restore TEXT_OR_ID [--telegram]',
   '  memory list|preview|maintain|history|archives [--telegram]',
   '  memory schedule HH:mm [--tz ZONE] [--telegram]',
@@ -274,7 +274,7 @@ async function main() {
   }
   if(cmd==='library'){
     const [action='list',id,rev]=args
-    const inputRequired=['edit','rollback','policy'].includes(action)
+    const inputRequired=['edit','fragment','rollback','policy'].includes(action)
     const options=inputRequired?JSON.parse(await input(64000)):action==='search'?{query:args.slice(1).join(' ')}:
       action==='version'?{version:Number(rev)}:{}
     options.confirm=flags.confirm===true

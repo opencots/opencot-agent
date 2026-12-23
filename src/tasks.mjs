@@ -368,6 +368,7 @@ export class Tasks {
     this.tickDispatch?.()
     await this.memory.tick(core, now)
     if(this.library?.next<=now)this.library.safeSync(now)
+    if(this.personal?.night.next<=now)void this.personal.night.run(now)
     this.dispatch?.projects?.tick(now)
     await this.continuity.tick(core,now)
     this.tickStudio?.()

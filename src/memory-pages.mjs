@@ -4,8 +4,8 @@ import {projectTitle,topicId,subjectOf,queryInfo,relevance} from './memory-topic
 const folder={project:'projects',decision:'decisions'}
 export const patternPath='users/owner/thinking-patterns.md'
 export const correctionPath='reference/corrections.jsonl'
-export const pagePath=p=>p===patternPath||p===correctionPath||
-  /^(?:reference\/(?:projects|decisions)\/(?:INDEX|[a-f0-9]{24})|archive\/projects\/[a-f0-9]{24}|diaries\/\d{4}-\d\d-\d\d)\.md$/.test(p)
+export const pagePath=p=>/^handoffs\/[a-f0-9]{24}\/handoff\.md$/.test(p)||p===patternPath||p===correctionPath||
+  /^(?:reference\/(?:projects|decisions)\/(?:INDEX|[a-f0-9]{24})|archive\/projects\/[a-f0-9]{24}|diaries\/(?:undated|\d{4}-\d\d-\d\d))\.md$/.test(p)
 const size=s=>Buffer.byteLength(s)
 const pageCap=24576
 function page(header,lines){
@@ -36,6 +36,14 @@ export function publishPages(lib,records,now){
   for(const row of lib.db.prepare('SELECT day,turns,checkpoints FROM library_daily WHERE scope=?').all(lib.scope)){
     diary.set(row.day,['本机对话 '+row.turns+' 轮 · 交接检查点 '+row.checkpoints+' 次'])
   }
+  for(const r of lib.tasks.personal?.all('SELECT lane,body FROM memory_handoffs WHERE scope=?')||[]){
+    publish('handoffs/'+r.lane+'/handoff.md',page('# 会话交接',[r.body]))
+  }
+  const revisions=new Map((lib.tasks.personal?.all("SELECT fact,prior FROM memory_changes WHERE scope=? AND prior IS NOT NULL AND action='更新' ORDER BY seq")||[]).map(r=>[r.fact,r.prior]))
+  for(const [day,tags] of lib.tasks.personal?.daily()||[]){
+    if(!diary.has(day))diary.set(day,[])
+    diary.get(day).push('','## 对话主题',...tags,'','## 记忆变化')
+  }
   for(const r of records){
     if(r.cold){
       publish('archive/projects/'+r.token+'.md',page('# 已结束项目',['- '+md(r.text),'  '+md(evidence(r))]))
@@ -45,7 +53,7 @@ export function publishPages(lib,records,now){
       if(!diary.has(r.date))diary.set(r.date,[])
       diary.get(r.date).push('- '+md(r.text)+' · '+md(r.source))
     }
-    if(r.kind==='correction')corrections.push(JSON.stringify({date:r.date,source:r.source,note:r.text,quote:r.quote,id:r.id}))
+    if(r.kind==='correction'||revisions.has(r.id))corrections.push(JSON.stringify({previous:revisions.get(r.id),date:r.date,source:r.source,note:r.text,quote:r.quote,id:r.id}))
     if(r.kind==='pattern')patterns.push('- '+md(r.text)+'\n  '+md(evidence(r)))
     if(!Object.hasOwn(folder,r.kind))continue
     const path='reference/'+folder[r.kind]+'/'+r.token+'.md'
@@ -61,7 +69,7 @@ export function publishPages(lib,records,now){
   for(const kind of ['project','decision']){
     publish('reference/'+folder[kind]+'/INDEX.md',page(kind==='project'?'# 项目索引':'# 决策索引',index[kind]))
   }
-  for(const [date,entries] of diary)publish('diaries/'+date+'.md',page('# '+date+' · 对话与已确认的变化',entries))
+  for(const [date,entries] of diary)publish('diaries/'+date+'.md',page('# '+(date==='undated'?'日期未知':date)+' · 对话与已确认的变化',entries))
   publish(patternPath,page('# 思考方式',patterns))
   let n=0
   publish(correctionPath,corrections.filter(s=>(n+=size(s)+1)<=524288).map(s=>s+'\n').join(''))

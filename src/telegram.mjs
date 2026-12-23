@@ -221,7 +221,8 @@ export async function openTelegram(home, binding, token, current, transport, tas
       }
       const folder=tasks?.folders?.prompt('telegram',row.session,incoming.message.text)
       if(folder)return box.finish(row,folder)
-      const intro=tasks?.ownerWork?.desk.who(incoming.message.text)
+      if(!incoming.message.quoted&&!incoming.message.reply_to_message)tasks?.personal?.channelEvent(row.run,'telegram',incoming.message.text)
+      const intro=tasks?.ownerWork?.desk.who(incoming.message.text)||(!incoming.message.quoted&&!incoming.message.reply_to_message&&tasks?.personal?.handle(incoming.message.text,row.session,'telegram'))
       if(intro)return box.finish(row,intro)
       const project=tasks?.dispatch?.projects?.inbound('telegram',binding.id,row.session,incoming.message.text,row.run)
       if(project){

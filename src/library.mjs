@@ -24,7 +24,7 @@ const keys=Object.keys(types)
 const daily='sessions/current.md'
 const dated=/^(?:sessions|archive)\/\d{4}-\d{2}-\d{2}(?:-\d+)?\.md$/
 const validPath=p=>typeof p==='string'&&(p===daily||dated.test(p)||pagePath(p)||keys.some(k=>types[k][1]===p))
-const sections={sessions:'sessions/',archive:'archive/',projects:'reference/projects/',decisions:'reference/decisions/',diaries:'diaries/'}
+const sections={handoffs:'handoffs/',sessions:'sessions/',archive:'archive/',projects:'reference/projects/',decisions:'reference/decisions/',diaries:'diaries/'}
 const denied='文件已更新，请重新打开后核对。'
 const dir=(parent,leaf)=>{
   const path=join(parent,leaf)
@@ -260,6 +260,7 @@ export class MemoryLibrary{
     const facts=Object.fromEntries(keys.map(k=>[k,[]]))
     for(const row of records)if(!row.cold)facts[category(row.kind,row.text)].push(row.text)
     facts.state.unshift(...this.active())
+    const presets=this.tasks.personal?.presets()
     const m=this.meta
     m.overflow={}
     for(const k of keys){
@@ -272,6 +273,7 @@ export class MemoryLibrary{
         }
       }
       let body=base.trimEnd()+'\n'
+      if(presets&&size(body+'\n'+presets[k]+'\n')<=this.limits[k]-160)body+='\n'+presets[k]+'\n'
       const seen=new Set(body.split('\n').map(l=>l.replace(/^- /,'').trim()))
       const auto=[]
       for(const note of facts[k]){
@@ -333,11 +335,15 @@ export class MemoryLibrary{
     // Reread only approved, active material. Cold storage is never prompted.
     if(!this.dirty)return
     const core=[]
+    const personal=this.tasks.personal
     const query=queryInfo(prompt)
     for(const k of ['identity','state','reference','profile']){
       const row=this.row(types[k][1])
-      if(row&&row.body.trim()!=='# '+types[k][0])core.push(row.body.trim())
+      // Directory mappings and channel metadata are display only.
+      const text=personal?personal.modelPage(k):row?.body.trim()
+      if(text&&text!=='# '+types[k][0])core.push(text)
     }
+    if(query.follow&&personal?.resume(session))core.push('本会话交接 · '+personal.resume(session))
     if(query.follow&&this.meta.detail){
       const logs=this.db.prepare("SELECT body FROM library_docs WHERE scope=? AND path LIKE 'sessions/%' ORDER BY path DESC LIMIT 2").all(this.scope)
       const recent=logs.reverse().flatMap(r=>r.body.split('\n')).filter(l=>l.startsWith('- ')&&l.includes(' → ')&&
@@ -352,7 +358,7 @@ export class MemoryLibrary{
   summary(){
     const counts=this.db.prepare("SELECT sum(path LIKE 'sessions/%') logs,sum(path LIKE 'archive/%') archive,sum(path LIKE 'diaries/%') diaries,sum(path LIKE 'reference/projects/%' AND path NOT LIKE '%/INDEX.md') projects,sum(path LIKE 'reference/decisions/%' AND path NOT LIKE '%/INDEX.md') decisions FROM library_docs WHERE scope=?").get(this.scope)
     const {seq,day,weekly,last,detail,overflow}=this.meta
-    return {seq,day,weekly,last,detail,overflow,counts,reflection:this.tasks.reflectionStatus?.(),problem:this.problem,root:join(this.home,'memory',this.scope,this.meta.tree),
+    return {seq,day,weekly,last,detail,overflow,counts,personal:this.tasks.personal?.report(),reflection:this.tasks.reflectionStatus?.(),problem:this.problem,root:join(this.home,'memory',this.scope,this.meta.tree),
       docs:keys.map(k=>{
         const [label,path]=types[k],r=this.row(path)
         return {id:k,label,path,rev:r.rev,bytes:size(r.body),budget:this.limits[k],at:r.at}
@@ -388,6 +394,12 @@ export class MemoryLibrary{
       const v=past(o.version)
       ensure(v,denied)
       return v
+    }
+    if(action==='fragment'){
+      const {expected,replacement}=o
+      ensure(typeof expected==='string'&&expected.length>0&&typeof replacement==='string'&&r.base.includes(expected)&&r.base.indexOf(expected)===r.base.lastIndexOf(expected),'请核对手写区，原文须恰好匹配一次。')
+      o={...o,text:r.base.replace(expected,()=>replacement)}
+      action='edit'
     }
     ensure(o.confirm===true&&r.rev===o.rev&&['edit','rollback'].includes(action),denied)
     const base=action==='edit'?o.text:past(o.version)?.base

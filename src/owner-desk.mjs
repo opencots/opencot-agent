@@ -96,7 +96,8 @@ export class OwnerDesk {
   identity(){
     const p=this.profile()
     const account=this.tasks.accountName
-    return {instance:this.label,owner:p.nickname||account||'本机主人',nickname:p.nickname,mode:p.mode,channel:p.channel,
+    const names=this.tasks.personal?.names()
+    return {instance:this.label,agent:names?.agent||this.label,owner:names?.owner||p.nickname||account||'本机主人',nickname:this.tasks.personal?.alias('主人称呼')||p.nickname,mode:p.mode,channel:p.channel,
       login:this.tasks.loginNeeded===true,offline:this.tasks.accountOffline===true,targets:this.destinations(),
       linked:p.mode==='local'||this.matches(p)}
   }
@@ -106,9 +107,9 @@ export class OwnerDesk {
       const {pending}=this.list()
       return pending.length?'「'+this.label+'」有 '+pending.length+' 项待确认。请在主会话或桌宠里核对详情，或通过已转交的主人私聊逐项回复。':'「'+this.label+'」目前没有待确认的操作。'
     }
-    if(!/^(?:你(?:有|知道|明白|懂)(?:没有)?[「“"]?主人[」”"]?(?:的|这个)?概念吗|你有没有主人|你有主人吗|我的身份是什么|你知道我是谁吗|你叫什么名字|你叫什么|我是不是你的主人|你的主人(?:是谁|叫什么|叫什么名字|是哪个)|谁是你(?:的)?主人|我是谁|我是你的主人吗|你认识你的主人吗|你知道(?:谁是你的主人|你的主人是谁)吗|你是谁|查看主人|主人是谁|whoisyour(?:owner|master))$/iu.test(s))return
-    const {instance,owner,mode,channel,linked}=this.identity()
-    return (s.includes('概念')?'有，主人就是负责这个实例、可以确认操作的人。':'')+'我是 OpenCoT 智能体「'+instance+'」。你是这个实例的主人'+(owner==='本机主人'?'。':'，我称呼你为「'+owner+'」。')+
+    if(!/^(?:你(?:有|知道|明白|懂)(?:没有)?[「“"]?主人[」”"]?(?:的|这个)?概念吗|你有没有主人|你有主人吗|我的身份是什么|你知道我是谁吗|你叫什么名字|你叫什么|你记得我叫什么吗|你还记得我是谁吗|我叫什么名字|我叫什么|怎么称呼我|我是不是你的主人|你的主人(?:是谁|叫什么|叫什么名字|是哪个)|谁是你(?:的)?主人|我是谁|我是你的主人吗|你认识你的主人吗|你知道(?:谁是你的主人|你的主人是谁)吗|你是谁|查看主人|主人是谁|whoisyour(?:owner|master))$/iu.test(s))return
+    const {instance,agent,owner,mode,channel,linked}=this.identity()
+    return (s.includes('概念')?'有，主人就是负责这个实例、可以确认操作的人。':'')+'我是 OpenCoT 智能体「'+agent+'」'+(agent===instance?'':'（实例「'+instance+'」）')+'。你是这个实例的主人'+(owner==='本机主人'?'。你可以告诉我希望怎么称呼你。':'，我称呼你为「'+owner+'」。')+
       '需要确认的操作会出现在主会话和桌宠里。'+(mode==='local'?'':linked?'首选主人私聊为 '+channel+'。':'原来的主人渠道不可用，请在本机重新选择。')
   }
   matches(p){
@@ -120,8 +121,10 @@ export class OwnerDesk {
     const remote=mode!=='local'
     const d=remote&&this.dest(channel)
     ensure(!remote||d&&this.destinations().some(([id])=>id===channel),'请先绑定并通过主人私聊发送一条消息。')
-    this.db.prepare('INSERT OR REPLACE INTO owner_profile VALUES(?,?,?,?,?,?)').run('instance',nickname.trim(),mode,remote?channel:'',d?.binding||'',d?.dm||'')
+    const unchangedAlias=nickname.trim()&&this.tasks.personal?.alias('主人称呼')===nickname.trim()
+    this.db.prepare('INSERT OR REPLACE INTO owner_profile VALUES(?,?,?,?,?,?)').run('instance',unchangedAlias?this.profile().nickname:nickname.trim(),mode,remote?channel:'',d?.binding||'',d?.dm||'')
     this.audit('profile',mode,remote?channel:'local')
+    this.tasks.personal?.profileChanged(nickname.trim())
     this.db.exec('DELETE FROM owner_notice')
     // Reconfiguration revokes outstanding forwards and queued notices.
     for(const r of this.all("SELECT * FROM owner_review WHERE scope=? AND state='pending' AND route IS NOT NULL")){
@@ -131,6 +134,11 @@ export class OwnerDesk {
       this.audit(r.id,'revoked','settings')
     }
     return this.identity()
+  }
+  memoryPending(){
+    const body='记忆中心有新的待确认内容，请在本机查看来源后决定是否记住。'
+    if(!this.get('SELECT 1 FROM owner_feed WHERE scope=? AND body=? AND seen=0',body))
+      this.db.prepare('INSERT INTO owner_feed(scope,id,at,body) VALUES(?,?,?,?)').run(this.scope,randomUUID(),Date.now(),body)
   }
   system(text){
     const id=randomUUID()
