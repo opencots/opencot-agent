@@ -23,16 +23,24 @@ jobs:
           set -eu
           rustup target add aarch64-apple-darwin
           export HOMEBREW_NO_AUTO_UPDATE=1
-          brew fetch --force-bottle --bottle-tag=arm64_tahoe openssl@3
+          brew fetch --bottle-tag=arm64_tahoe openssl@3
           mkdir -p "$RUNNER_TEMP/ssl"
           tar -xf "$(brew --cache --bottle-tag=arm64_tahoe openssl@3)" -C "$RUNNER_TEMP/ssl"
           ssl=$(find "$RUNNER_TEMP/ssl" -name libssl.a -type f -print -quit)
           if [ -z "$ssl" ]; then
-            echo 'Missing static ARM64 library'
-            exit 1
+            # Homebrew falls back to a verified source tarball when a bottle is missing.
+            src=$(find "$RUNNER_TEMP/ssl" -name Configure -type f -print -quit)
+            test -n "$src"
+            (
+              cd "$(dirname "$src")"
+              ./Configure darwin64-arm64-cc no-shared no-tests no-docs --prefix="$RUNNER_TEMP/static"
+              make -j4 build_libs
+              make install_dev
+              cp LICENSE.txt "$RUNNER_TEMP/static/"
+            )
+            ssl="$RUNNER_TEMP/static/lib/libssl.a"
           fi
-          lipo -archs "$ssl"
-          ls "$(dirname "$(dirname "$ssl")")"
+          lipo -verify_arch arm64 "$ssl"
           export AARCH64_APPLE_DARWIN_OPENSSL_DIR="$(dirname "$(dirname "$ssl")")"
           export AARCH64_APPLE_DARWIN_OPENSSL_STATIC=1
           cargo build --manifest-path kernel/native/Cargo.toml --locked --release --bin opencot-host-core --target-dir target --target aarch64-apple-darwin
