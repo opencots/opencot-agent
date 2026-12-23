@@ -70,6 +70,14 @@ def assemble(base, native, out, target):
                 folder = native.parent.parent / "desktop-darwin-arm64"
                 src_hash = hashlib.sha256((ROOT / "portable/desktop-mac.m").read_bytes()).hexdigest()
                 require((folder / "desktop-mac-sha").read_text().strip() == src_hash, "Mac helper source differs")
+                notice = folder / "LICENSE-OpenSSL.txt"
+                if notice.is_file():
+                    license_data = notice.read_bytes()
+                    require(b"Apache License" in license_data, "Invalid OpenSSL notice")
+                    info = tarfile.TarInfo("package/runtime/LICENSE-OpenSSL.txt")
+                    info.size, info.mode = len(license_data), 0o644
+                    dest.addfile(info, io.BytesIO(license_data))
+                    expected.add(info.name)
                 helper = (folder / "opencot-desktop-mac").read_bytes()
                 require(helper[:8] == bytes.fromhex("cffaedfe0c000001"), "Not a native Mac ARM64 helper")
                 item = tarfile.TarInfo("package/runtime/opencot-desktop-mac")
