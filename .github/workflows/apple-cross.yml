@@ -1,0 +1,49 @@
+name: Apple Silicon cross-build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  darwin:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '32'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - name: Cross-compile and verify Mach-O binaries
+        run: |
+          set -eu
+          rustup target add aarch64-apple-darwin
+          cargo build --manifest-path kernel/native/Cargo.toml --locked --release --bin opencot-host-core --target-dir target --target aarch64-apple-darwin
+          mkdir -p runtime
+          cp target/aarch64-apple-darwin/release/opencot-host-core runtime/
+          node scripts/build-desktop-mac.mjs --target-arm64
+          for path in runtime/opencot-host-core runtime/opencot-desktop-mac; do
+            test "$(lipo -archs "$path")" = arm64
+            codesign --verify "$path"
+          done
+          git rev-parse HEAD:kernel > runtime/kernel-tree
+          printf '%s\n' '{"platform":"darwin","arch":"arm64"}' > runtime/platform.json
+          tar -czf darwin-arm64.tar.gz -C runtime opencot-host-core platform.json kernel-tree
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kernel-darwin-arm64
+          path: darwin-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-darwin-arm64
+          path: |
+            runtime/opencot-desktop-mac
+            runtime/desktop-mac-sha
+          if-no-files-found: error
+          retention-days: 7
