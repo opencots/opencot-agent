@@ -566,7 +566,8 @@ test('Chrome: explicit one-turn work mode, exact owner review and verified recei
     await page.locator('.stream').getByText('收到文件回执',{exact:true}).waitFor()
     await page.waitForSelector('#work-log summary')
     await page.click('#work-log summary')
-    await page.getByText('已验证',{exact:true}).waitFor()
+    await page.locator('#work-log').getByText('已验证',{exact:true}).waitFor()
+    await page.locator('.rd-tools summary').first().waitFor()
     assert.equal(await page.isChecked('#work-once'),false)
     assert.deepEqual(errors,[])
   }finally{

@@ -81,14 +81,14 @@ namespace OpenCoT {
         protected override void Dispose(bool disposing){if(disposing)popup.Dispose();base.Dispose(disposing);}
     }
 
-    // Plain text only. A message cannot supply markup, links, controls or a
-    // clipboard command. Copying requires a local right click on that message.
-    internal sealed class PetConversation : Control {
+    // Retain a native text fallback when WebView2 is unavailable.
+    internal sealed partial class PetConversation : Control {
         sealed class Blurb {
             internal string Text;
             internal bool Mine,Expanded;
             internal string Retry;
-            internal string Id,TaskId;
+            internal string Id,TaskId,Kind;
+            internal object Task;
             internal string[] Choices;
             internal bool Long {get{return Text.Length>760||Text.Split('\n').Length>18||Text.Contains("|---");}}
             internal string Display {get{
@@ -112,7 +112,7 @@ namespace OpenCoT {
         int unseen;
         readonly PetButton jump=new PetButton{Visible=false,AccessibleName="回到最新消息"};
         internal Action<string,string> Quote,Open,Answer;
-        internal bool AtEnd {get{return !layout&&bar.Value>=Math.Max(0,bar.Maximum-bar.LargeChange-9);}}
+        internal bool AtEnd {get{return ReaderReady?readerTail:!layout&&bar.Value>=Math.Max(0,bar.Maximum-bar.LargeChange-9);}}
         internal event Action ReachedEnd;
         internal void Sync(PetItem[] rows){
             bool follow=end||messages.Count==0||AtEnd;
@@ -127,10 +127,10 @@ namespace OpenCoT {
                 Blurb item;
                 if(m.id==null||!old.TryGetValue(m.id,out item))item=new Blurb{Id=m.id};
                 item.Retry=m.retry;
-                item.Mine=m.role=="user";item.Text=m.text??"";item.Choices=m.choices;item.TaskId=m.taskId;
+                item.Mine=m.role=="user";item.Text=m.text??"";item.Choices=m.choices;item.TaskId=m.taskId;item.Kind=m.kind;item.Task=m.task;
                 messages.Add(item);
             }
-            end=follow;layout=true;Invalidate();
+            end=follow;layout=true;Invalidate();RefreshReader(false);
         }
         void UpdateJump(){
             if(AtEnd){unseen=0;if(ReachedEnd!=null)ReachedEnd();}
@@ -154,8 +154,8 @@ namespace OpenCoT {
             Controls.Add(jump);
             Controls.Add(bar);
         }
-        internal void Portrait(Image image) {avatar=image;Invalidate();}
-        internal void ClearMessages(){jump.Hide();anchor=null;unseen=0;messages.Clear();layout=end=true;Invalidate();}
+        internal void Portrait(Image image) {avatar=image;SetPortrait(image);Invalidate();}
+        internal void ClearMessages(){jump.Hide();anchor=null;unseen=0;messages.Clear();layout=end=true;Invalidate();RefreshReader(true);}
         internal void BeginPrompt(string text,bool plain) {
             var last=messages.LastOrDefault();
             if(plain&&last!=null&&last.Mine&&last.Retry==text){
@@ -165,13 +165,13 @@ namespace OpenCoT {
         }
         internal void Add(string text,bool mine) {
             messages.Add(new Blurb{Text=text??"",Mine=mine});
-            layout=end=true;Invalidate();
+            layout=end=true;Invalidate();RefreshReader(true);
         }
         internal void ReplaceLast(string text) {
             if(messages.Count==0)return;
             messages[messages.Count-1].Text=text??"";
             end=bar.Value>=Math.Max(0,bar.Maximum-bar.LargeChange-10);
-            layout=true;Invalidate();
+            layout=true;Invalidate();RefreshReader(false);
         }
         void Arrange(Graphics g) {
             z=g.DpiX/96;
@@ -235,6 +235,7 @@ namespace OpenCoT {
             popup.Show(this,e.Location);
         }
         protected override void OnPaint(PaintEventArgs e) {
+            if(ReaderReady)return;
             var g=e.Graphics;
             g.SmoothingMode=SmoothingMode.AntiAlias;
             g.TextRenderingHint=TextRenderingHint.ClearTypeGridFit;

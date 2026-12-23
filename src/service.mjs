@@ -319,6 +319,7 @@ export async function serve(home, report, transport, host, system) {
     }
     if (method === 'conversation') {
       if(action!=='list')checkSession(session)
+      if(!remote&&!host&&action==='source')return work.source(session,options?.taskId,options?.location)
       if(!remote&&action==='pulse')return {...inbox.view(session),busy:busy.has(session),model:chatModels.current('agent-'+session).source?.model}
       if(!remote&&action==='receipt')return inbox.receipt(session,options?.requestId,core)
       if(!remote&&action==='search'){
@@ -338,7 +339,7 @@ export async function serve(home, report, transport, host, system) {
       }
       if (!remote && action==='history') {
         inbox.seed(session,result.messages)
-        if(!host)for(const m of result.messages)if(m.workId)m.task=work.summary(session,m.workId)
+        if(!host)for(const m of result.messages)if(m.workId)m.task=work.receipt(session,m.workId)
         if(options?.after){
           const pos=result.messages.findIndex(m=>m.id===options.after)
           if(pos>=0&&!result.messages[pos].unanswered){

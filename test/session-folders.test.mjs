@@ -41,6 +41,15 @@ test('two concurrent pet and web conversations read distinct roots, retain their
   const another=(await folders('add',{path:red,confirm:true})).folders[2]
   const [a,b]=await Promise.all([chat('pet','查看标记文件'),chat('other','分析一下 RED 项目。')])
   assert.equal(a.reply,'blue');assert.equal(b.reply,'red')
+  const task=(await history('pet')).messages.find(m=>m.task)?.task
+  assert.ok(task.project&&task.steps.some(e=>e.path==='marker.txt'))
+  const preview=(location,session='pet',remote=false)=>request(home,'conversation',{action:'source',session,remote,options:{taskId:task.id,location}})
+  assert.deepEqual((await preview('marker.txt#L1')).lines,['blue-only'])
+  assert.equal((await pet({op:'source',session:'pet',taskId:task.id,location:'marker.txt:1'})).line,1)
+  await assert.rejects(preview('marker.txt','other'))
+  await assert.rejects(preview('marker.txt','pet',true))
+  await assert.rejects(preview('marker.txt#L2'))
+  await assert.rejects(preview('../Red/marker.txt'))
   for(const color of ['red','blue'])assert.ok(f.calls.some(c=>JSON.stringify(c.messages).includes(color+'-only')))
   assert.ok(f.calls.every(c=>!c.tools.includes('work_create')&&!c.tools.includes('work_command')))
   const list=(await request(home,'conversation',{action:'list'})).sessions
@@ -58,6 +67,7 @@ test('two concurrent pet and web conversations read distinct roots, retain their
   await chat('pet','切换到 Red 项目')
   assert.ok((await chat('pet',approve,id)).replayed)
   assert.equal((await history('pet')).folder,'Red')
+  await assert.rejects(preview('marker.txt'))
   await chat('pet','切回基础目录')
   assert.equal((await history('pet')).folder,'')
   await chat('pet','解除工作目录绑定')

@@ -85,7 +85,7 @@ test('companion → authenticated Web → original thread, draft copy, file appr
   await page.click('[data-key="'+session+'"]')
   assert.equal(await page.inputValue('#compose textarea'),draft)
   await page.reload()
-  await page.locator('.ib-pane').waitFor()
+  await page.locator('.ib-pane #current-name[title]').waitFor()
   assert.equal(await page.inputValue('#compose textarea'),draft)
   assert.equal(await page.innerText('#current-name'),'本周周报')
   await page.locator('#thread-model:enabled').waitFor()

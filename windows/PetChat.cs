@@ -130,6 +130,12 @@ namespace OpenCoT {
             };
             Activated+=(s,e)=>MarkSeen();
             AttachHandlers();
+            history.EnableReader(bridge,()=>current,paths=>{
+                if(!CanAttach||paths.Length==0)return;
+                var data=new DataObject();
+                data.SetData(DataFormats.FileDrop,paths);
+                AcceptData(data);
+            });
             context.Visible=false;
             context.Click+=(s,e)=>{quoteId=null;ContextBar();Note("已移除引用。");};
             composer.BackColor=Color.White;

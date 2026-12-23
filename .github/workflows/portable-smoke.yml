@@ -6,7 +6,7 @@ on:
         description: Apple Silicon runner
         type: choice
         default: macos-26
-        options: [macos-26, macos-15]
+        options: [macos-26, macos-15, linux-only]
       kernel_run:
         description: Portable kernel run for this kernel tree on main
         required: true
@@ -19,14 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            target: linux-x64
-          - os: ubuntu-24.04-arm
-            target: linux-arm64
-          - os: ${{ inputs.apple_runner || 'macos-26' }}
-            target: darwin-arm64
-    runs-on: ${{ matrix.os }}
+        target: ${{ fromJSON(inputs.apple_runner == 'linux-only' && '["linux-x64","linux-arm64"]' || '["linux-x64","linux-arm64","darwin-arm64"]') }}
+    runs-on: ${{ matrix.target == 'linux-x64' && 'ubuntu-24.04' || matrix.target == 'linux-arm64' && 'ubuntu-24.04-arm' || inputs.apple_runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -38,12 +32,19 @@ jobs:
       - name: Check provenance and load matching kernel
         env:
           GH_TOKEN: ${{ github.token }}
+          LINUX_ONLY: ${{ inputs.apple_runner == 'linux-only' }}
+          TARGET: ${{ matrix.target }}
           BUILD: ${{ inputs.kernel_run }}
         run: |
           set -eu
           [[ "$BUILD" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" > "$RUNNER_TEMP/kernel.json"
-          node -e 'const r=require(process.argv[1]);if(r.path!==".github/workflows/portable-kernel.yml"||r.head_repository.full_name!==process.env.GITHUB_REPOSITORY||r.head_branch!=="main"||r.conclusion!=="success"||!["push","workflow_dispatch"].includes(r.event)) process.exit(1)' "$RUNNER_TEMP/kernel.json"
+          node -e 'const r=require(process.argv[1]);if(r.path!==".github/workflows/portable-kernel.yml"||r.head_repository.full_name!==process.env.GITHUB_REPOSITORY||r.head_branch!=="main"||(process.env.LINUX_ONLY!=="true"&&r.conclusion!=="success")||!["push","workflow_dispatch"].includes(r.event)) process.exit(1)' "$RUNNER_TEMP/kernel.json"
+          if [ "$LINUX_ONLY" = true ]; then
+            # A macOS queue timeout must not prevent testing successful Linux builds.
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD/jobs?filter=all" > "$RUNNER_TEMP/jobs.json"
+            node -e 'const {jobs}=require(process.argv[1]);if(!jobs.some(j=>j.name.endsWith(", "+process.env.TARGET+")")&&j.conclusion==="success"))process.exit(1)' "$RUNNER_TEMP/jobs.json"
+          fi
           gh run download "$BUILD" -n "kernel-${{ matrix.target }}" -D "$RUNNER_TEMP"
           mkdir -p runtime
           tar -xzf "$RUNNER_TEMP/${{ matrix.target }}.tar.gz" -C runtime opencot-host-core platform.json kernel-tree

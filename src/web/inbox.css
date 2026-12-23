@@ -201,10 +201,10 @@
 .ch-in {align-self:start}
 .ch-out {align-self:end}
 .ch-out small {text-align:right}
-.ch-out span {color:var(--brand)}
-.ch-in div,.ch-out div {white-space:pre-wrap;border-radius:4px 15px 15px 15px;padding:11px 15px;line-height:1.75;background:#8293ae18;color:var(--ink)}
-.ch-out div {border-radius:15px 4px 15px 15px;background:#14ad8e18}
-.ch-manual div {background:#087864;color:white}
+.ch-out>small span {color:var(--brand)}
+.ch-in>div,.ch-out>div {white-space:pre-wrap;border-radius:4px 15px 15px 15px;padding:11px 15px;line-height:1.75;background:#8293ae18;color:var(--ink)}
+.ch-out>div {border-radius:15px 4px 15px 15px;background:#14ad8e18}
+.ch-manual>div {background:#087864;color:white}
 .ch-warning,.inbox .ch-bad {color:#b34825}
 .ch-warning {padding:9px 0}
 .ch-stream details {font-size:13px;color:var(--muted);line-height:1.9;border-left:2px solid var(--line);padding-left:12px}

@@ -88,6 +88,23 @@ namespace OpenCoT {
                     pet.ContinueChat=payload=>packet=payload;
                     var draft=Field<TextBox>(chat,"draft");
                     var history=Field<PetConversation>(chat,"history");
+                    using(var host=new Form{ShowInTaskbar=false,Opacity=0}){
+                        var reader=new PetConversation("test"){Dock=DockStyle.Fill};
+                        reader.EnableReader(bridge,()=>"readertest",files=>{});
+                        host.Controls.Add(reader);
+                        host.Show();
+                        await Wait(()=>reader.ReaderReady);
+                        reader.Sync(new[]{new PetItem{id="md",role="assistant",text="## 验证\n\n**中文**\n\n```js\nconst sample=1;\n```"}});
+                        await Task.Delay(400);
+                        Require(await reader.Reader.ExecuteScriptAsync("Boolean(document.querySelector('h2')&&document.querySelector('strong')&&document.querySelector('.hljs-keyword'))")=="true","WebView2 Markdown");
+                        var samples=await bridge.Call("history",new{session="readertest"});
+                        reader.Sync(samples.messages);
+                        await Task.Delay(300);
+                        Require(await reader.Reader.ExecuteScriptAsync("Boolean(document.querySelector('.rd-tools') && document.querySelector('.md-body [data-source]'))")=="true","project evidence");
+                        await reader.Reader.ExecuteScriptAsync("document.querySelector('.md-body [data-source]').click()");
+                        for(int i=0;i<60&&await reader.Reader.ExecuteScriptAsync("!!document.querySelector('.rd-target')")!="true";i++)await Task.Delay(100);
+                        Require(await reader.Reader.ExecuteScriptAsync("document.querySelector('.rd-target')?.textContent==='const sample=1;'")=="true","project line");
+                    }
                     var choices=Field<PetChoice>(chat,"models");
                     Func<bool> ready=()=>!Field<bool>(chat,"busy");
                     using(var reading=new PetConversation("test")){

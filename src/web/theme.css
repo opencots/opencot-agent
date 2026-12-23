@@ -470,19 +470,6 @@ footer {padding-top:18px}
 .workspace .stream .mine summary {font-size:13px;color:var(--brand);overflow-wrap:anywhere}
 .workspace .stream .mine pre {margin-top:10px;font-size:13px;max-height:210px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .md-body {margin-top:6px;padding:13px 16px;background:#f4f7fa;color:var(--ink);overflow-wrap:anywhere;border-radius:3px 12px 12px}
-.md-body p,.md-body h3 {padding:0;margin:0;line-height:1.75;font-size:14px}
-.md-body h3 {font-size:16px}
-.md-body>*+* {margin-top:10px!important}
-.md-body pre,.md-scroll {max-width:100%;overflow:auto;border-radius:8px}
-.md-body pre {padding:13px 16px;background:#11283b;white-space:pre}
-.md-body pre code {padding:0;background:transparent;color:#e0f7f2}
-.md-body code {background:#e2ecee;color:#155d57;overflow-wrap:anywhere}
-.md-body ul,.md-body ol {margin:0;padding-left:24px}
-.md-body li+li {margin-top:4px}
-.md-body blockquote {margin:0;padding:3px 14px;border-left:3px solid #80bfaf;color:#49636d}
-.md-body table {background:white}
-.md-body th,.md-body td {height:auto;padding:7px 12px}
-.md-body th {background:#e1eeee;color:#24464c}
 .reply-speech,.chat-tools button,.attach-control {display:inline-flex;align-items:center;gap:6px;color:#536d77;font-size:13px;cursor:pointer;border-radius:6px}
 .reply-speech {margin-top:5px;font-size:12px;padding:3px 5px}
 .reply-speech:hover,.chat-tools button:hover,.attach-control:hover {background:#edf7f4;color:var(--brand)}

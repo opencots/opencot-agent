@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {replyHTML,interact} from './reader.js'
 const states={ready:'已连接',offline:'离线',disabled:'已停用',starting:'连接中',blocked:'不可用',failed:'失败',
   queued:'排队中',running:'处理中',reply:'待发送',sending:'发送中',sent:'已发送',uncertain:'投递待核对',revoked:'已撤销',
   expired:'已过期',cancelled:'已取消',waiting:'等待审批',deciding:'确认中',done:'已处理',requested:'发起调用',started:'开始执行',
@@ -49,7 +50,7 @@ export function channelView({api,esc,stamp,icon,notify}){
         '</small><div dir="auto">'+text(r.incoming)+'</div></div>':'')+
       (notes?'<details><summary>工具调用与审批记录 · '+r.events.length+'</summary><ol>'+notes+'</ol></details>':'')+
       (r.outgoing!=null?'<div class="ch-out '+(r.author==='owner'?'ch-manual':'')+'"><small>'+authors[r.author]+' · '+badge+
-        '</small><div dir="auto">'+text(r.outgoing)+'</div></div>':'')+'</article>'
+        '</small><div dir="auto">'+(r.author==='agent'&&!query?replyHTML(r.outgoing):text(r.outgoing))+'</div></div>':'')+'</article>'
   }
   function warn(message=''){
     const box=find('.ch-warning')
@@ -76,8 +77,11 @@ export function channelView({api,esc,stamp,icon,notify}){
     const pinned=stream.scrollHeight-stream.scrollTop-stream.clientHeight<68
     const anchor=[...stream.querySelectorAll('article')].find(x=>x.getBoundingClientRect().bottom>stream.getBoundingClientRect().top)
     const offset=anchor?.getBoundingClientRect().top
+    stream.onclick=e=>void interact(e)
+    const open=[...stream.querySelectorAll('.rd-open')].map(x=>x.closest('article').dataset.seq)
     const expanded=[...stream.querySelectorAll('details[open]')].map(x=>x.parentElement.dataset.seq)
     stream.innerHTML=html;stream.rendered=html
+    if(mode!=='reset')for(const key of open)stream.querySelector('[data-seq="'+key+'"] [data-rd-fold]')?.click()
     if(mode!=='reset')for(const key of expanded){
       const d=stream.querySelector('[data-seq="'+key+'"] details')
       if(d)d.open=true

@@ -1,62 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {accept,supported,fileType,modality,verifyMedia,recommend} from '../attachments.mjs'
-// Only emit our own fixed elements. Never parse HTML supplied by a model,
-// create resource URLs from Markdown or turn a response into a UI action.
-const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c])
-function inline(line){
-  if(line.length>4096)return escape(line)
-  const tokens=/`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|~~([^~\n]+)~~/gu
-  let html='',offset=0
-  for(const match of line.matchAll(tokens)){
-    html+=escape(line.slice(offset,match.index))
-    const tag=match[1]?'code':match[2]?'strong':match[3]?'em':'s'
-    html+='<'+tag+'>'+escape(match[1]||match[2]||match[3]||match[4])+'</'+tag+'>'
-    offset=match.index+match[0].length
-  }
-  return html+escape(line.slice(offset))
-}
-const fence='```'
-const cells=line=>line.replace(/^\||\|$/g,'').split('|').slice(0,24)
-export function markdown(value){
-  const lines=value.replace(/\r\n?/g,'\n').split('\n')
-  if(value.length>50000||lines.length>1000)return '<p>'+escape(value)+'</p>'
-  const blocks=[]
-  for(let i=0;i<lines.length;i++){
-    let text=lines[i].trim()
-    if(!text)continue
-    if(text.startsWith(fence)){
-      const code=[]
-      while(++i<lines.length&&!lines[i].trim().startsWith(fence))code.push(lines[i])
-      blocks.push('<pre><code>'+escape(code.join('\n'))+'</code></pre>')
-      continue
-    }
-    if(text.includes('|')&&/^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$/.test(lines[i+1]?.trim())){
-      const row=(line,tag)=>'<tr>'+cells(line).map(cell=>'<'+tag+'>'+inline(cell.trim())+'</'+tag+'>').join('')+'</tr>'
-      let table='<div class="md-scroll"><table><thead>'+row(text,'th')+'</thead><tbody>'
-      i++
-      while(lines[i+1]?.includes('|'))table+=row(lines[++i].trim(),'td')
-      blocks.push(table+'</tbody></table></div>')
-      continue
-    }
-    if(/^#{1,6}\s/.test(text)){blocks.push('<h3>'+inline(text.replace(/^#+\s+/,''))+'</h3>');continue}
-    if(/^>\s?/.test(text)){blocks.push('<blockquote>'+inline(text.slice(1).trimStart())+'</blockquote>');continue}
-    const ordered=/^\d+[.)]\s+/,unordered=/^[-+*]\s+/
-    if(ordered.test(text)||unordered.test(text)){
-      const tag=ordered.test(text)?'ol':'ul',pattern=tag==='ol'?ordered:unordered
-      let entries=''
-      while(true){
-        entries+='<li>'+inline(lines[i].trim().replace(pattern,''))+'</li>'
-        if(!pattern.test(lines[i+1]?.trim()))break
-        i++
-      }
-      blocks.push('<'+tag+'>'+entries+'</'+tag+'>')
-      continue
-    }
-    blocks.push('<p>'+inline(text)+'</p>')
-  }
-  return blocks.join('')
-}
-
+import {escape,replyHTML} from './reader.js'
+export {markdown} from './reader.js'
 const $=s=>document.querySelector(s)
 // Text attachments are serialized in history. Keep the original disclosure
 // and content accessible without filling the thread with raw JSON.
@@ -326,7 +271,11 @@ export function chatTools({api,btn,icon,notify,confirmAction,close,showError,thr
     el.hidden=false
     el.querySelector('ol').innerHTML=events.map(e=>'<li>'+escape(e.label)+'</li>').join('')
     el.querySelector('strong').textContent=(live.stopping?'正在停止':labels[live.status]||'正在处理')+' · '+Math.floor((Date.now()-live.started)/1000)+' 秒'
-    el.querySelector('.ct-partial').textContent=live.text||''
+    const partial=el.querySelector('.ct-partial')
+    if(partial.lastText!==live.text){
+      partial.lastText=live.text
+      partial.innerHTML=live.text?replyHTML(live.text,{streaming:true}):''
+    }
     el.querySelector('button').disabled=!!live.stopping
     if(tail)stream.scrollTop=stream.scrollHeight
   }

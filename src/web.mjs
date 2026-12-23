@@ -31,6 +31,8 @@ const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js
   ['/workbench.js',['workbench.js','text/javascript']],
   ['/attachments.mjs',['../attachments.mjs','text/javascript']],
   ['/setup.js',['setup.js','text/javascript']],
+  ...['reader.js','vendor-marked.js','vendor-highlight.js'].map(name=>['/'+name,[name,'text/javascript']]),
+  ['/reader.css',['reader.css','text/css']],
   ['/chat-tools.js',['chat-tools.js','text/javascript']],
   ['/market.js',['market.js','text/javascript']],
   ['/dispatch.js', ['dispatch.js','text/javascript']],
@@ -190,6 +192,11 @@ async function action(home, route, body, initial, remote) {
       return request(home,'conversation',{action,remote})
     }
     checkSession(session)
+    if(action==='source'){
+      requireInput(!remote,'仅限本机查看项目文件。',403)
+      allow(body,['action','session','taskId','location'])
+      return request(home,'conversation',{action,session,options:{taskId:body.taskId,location:body.location}})
+    }
     if(['search','receipt','flags'].includes(action)){
       requireInput(!remote,'请使用本机控制台。',403)
       allow(body,['action','session',...(action==='search'?['query']:action==='receipt'?['requestId']:['pinned','archived'])])
@@ -436,7 +443,7 @@ export async function openConsole(home, port, flags = {}) {
       if(route==='fleet')requireInput(fleet,'未开放电脑调度。',403)
       const workspace=role==='owner' && (!remote || flags['allow-workspace']===true)
       if (['conversation','notes'].includes(route)) requireInput(workspace,'此实例未开放工作区。',403)
-      const read=['folders.list','folders.pick','runtime.list','runtime.scores','runtime.review','runtime.route','runtime.dialog','mcp.list','plugin.external-client-health','plugin.external-client-review','plugin.external-queue','studio.learning','studio.workflow','plugin.external-list','plugin.external-catalog','plugin.external-updates','conversation.search','conversation.receipt','conversation.progress','dispatch.list','dispatch.result','dispatch.show','dispatch.flow-show','dispatch.tool-skill-list','dispatch.tool-skill-show','library.list','library.show','library.history','library.version','library.logs','library.search','library.recall','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.inbox','work.inspect','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
+      const read=['conversation.source','folders.list','folders.pick','runtime.list','runtime.scores','runtime.review','runtime.route','runtime.dialog','mcp.list','plugin.external-client-health','plugin.external-client-review','plugin.external-queue','studio.learning','studio.workflow','plugin.external-list','plugin.external-catalog','plugin.external-updates','conversation.search','conversation.receipt','conversation.progress','dispatch.list','dispatch.result','dispatch.show','dispatch.flow-show','dispatch.tool-skill-list','dispatch.tool-skill-show','library.list','library.show','library.history','library.version','library.logs','library.search','library.recall','fleet.list','fleet.show','fleet.result','fleet.models','fleet.learn','fleet.history','fleet.export','fleet.material','fleet.frame','fleet.attachment','fleet.group','computer.list','computer.show','computer.view','computer.windows','computer.preview','studio.diagnose','studio.tracks','studio.improve','studio.attention','studio.inbox','studio.files','studio.preview','studio.list','studio.show','studio.models','studio.draft','work.inbox','work.inspect','work.status','overview','instance','policies','verify','devices','audit','task.show','task.history',
         'cloud.status','cloud.poll','cloud.wallet','models.list','models.wallet','models.discover',
         'plugin.inbox','plugin.history','plugin.setup-state','plugin.list','plan.list','fact.list','thread.status','conversation.list','conversation.history','conversation.pulse','notes.list'].includes(op)
       // The worker serializes turns per session. Don't block logout, revocation

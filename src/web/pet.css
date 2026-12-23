@@ -1,0 +1,19 @@
+/* SPDX-License-Identifier: MIT */
+*{box-sizing:border-box}body{margin:0;background:#f4f8f8;color:#183344;font:14px/1.65 "Microsoft YaHei UI","Segoe UI",sans-serif}
+main{padding:12px 14px 16px}button{font:inherit;color:#006d62;background:#e7f4f1;border:none;cursor:pointer;border-radius:7px;padding:4px 9px}
+article{position:relative;margin:0 0 14px;padding-left:42px;min-width:0}
+article.mine{padding-left:24px;text-align:right}
+article>img{position:absolute;left:0;top:2px;width:34px;height:34px;object-fit:contain}
+.bubble{background:#fff;text-align:left;max-width:100%;display:inline-block;vertical-align:top;border-radius:4px 15px 15px;padding:11px 14px;border:1px solid #dfe9ea;overflow-wrap:anywhere;min-width:0}
+.bubble:has(table,pre){display:block}
+.mine .bubble{background:#007062;border-color:#007062;color:white;border-radius:15px 4px 15px 15px;white-space:pre-wrap}
+.bubble .plain{white-space:pre-wrap}
+.choices,footer{display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap}
+footer{font-size:12px}footer button{background:transparent;color:#567582;padding:3px 5px}footer button:hover{background:#ddeeea;color:#006d62}
+.mine footer{justify-content:flex-end}
+#more{position:fixed;border:1px solid #cfe5e2;box-shadow:0 8px 24px #11344024;padding:6px;background:white;border-radius:12px;z-index:4}
+#more button{display:block;width:100%;text-align:left;background:transparent}#more button:hover{background:#ecf7f5}
+#latest{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);background:#126c63;color:white;box-shadow:0 2px 12px #06162624}
+#empty{display:grid;place-content:center;text-align:center;min-height:60vh;color:#657789}#empty b{color:#163047;font-size:18px;margin:8px}#empty img{width:74px;margin:auto}
+::-webkit-scrollbar{width:7px;height:7px}::-webkit-scrollbar-thumb{background:#acbfbe;border-radius:4px}
+@media(max-width:390px){main{padding:10px 8px}article{padding-left:30px}article>img{width:26px;height:26px}.bubble{padding:9px 10px}}

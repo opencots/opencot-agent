@@ -24,7 +24,7 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
       '<div class="ib-list"></div><div class="ib-channels" hidden>'+
       (remote?'':channels.side)+'</div></aside>'+(remote?'':channels.panel())+
       '<section class="workspace ib-pane"><div class="ib-heading"><button type="button" class="btn text ib-menu" data-ib="list" aria-label="会话列表">'+icon('layers',17)+'</button>'+
-      '<div class="ib-name"><strong id="current-name">'+esc(loose(name))+'</strong><small id="ib-space">'+esc(instance)+' · 个人会话</small></div>'+
+      '<div class="ib-name"><strong id="current-name">'+esc(rows.find(row=>row.name===name)?.title||(/^(chat|pet)-[a-f0-9]{32}$/.test(name)?'正在打开会话…':loose(name)))+'</strong><small id="ib-space">'+esc(instance)+' · 个人会话</small></div>'+
       (remote?'':'<button type="button" class="btn text" data-ib="edit">改名</button>')+
       '<button class="btn text ib-new-mobile" type="button" data-ib="new" aria-label="新会话">'+icon('plus',17)+'</button></div>'+
       '<form class="ib-edit" hidden><input aria-label="修改会话标题" maxlength="48" required><button class="btn primary">保存</button><button type="button" class="btn" data-ib="edit">取消</button></form>'+

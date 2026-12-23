@@ -57,7 +57,7 @@ function requestKey(id){
 export function companion(home,ask=request){
   const config=settings(home)
   const active=new Map()
-  return async ({op,session,prompt,requestId,reviewId,decision,challenge,values,name,execute,patch:changes,quote,attachment,attachmentModel,draftId})=>{
+  return async ({op,session,taskId,location,prompt,requestId,reviewId,decision,challenge,values,name,execute,patch:changes,quote,attachment,attachmentModel,draftId})=>{
     if(op==='get')return config()
     if(op==='set')return config(changes)
     if(op==='state'){
@@ -88,6 +88,7 @@ export function companion(home,ask=request){
         detail:[boundFolder,updated?new Date(updated).toLocaleString('zh-CN',{hour12:false}):'',snippet?.slice(0,25)].filter(Boolean).join(' · ')}))}
     }
     checkSession(session)
+    if(op==='source')return ask(home,'conversation',{action:'source',session,options:{taskId,location}})
     if(op==='setup-state'||op==='setup-act'){
       return ask(home,'plugin',{session,action:op,options:{op:decision,proof:challenge,values}})
     }
@@ -95,7 +96,7 @@ export function companion(home,ask=request){
     if(op==='history'||op==='models'){
       const {messages,chatModel,rev,boot,busy,hasSetup,folder,folderBound}=await ask(home,'conversation',{action:'history',session})
       if(op==='history')return {rev,boot,busy,hasSetup,folder,folderBound,messages:messages.map(({role,text,id,choices,task,unanswered,control})=>({
-        role,id,kind:control,choices,taskId:task?.id,retry:unanswered?text:undefined,
+        role,id,kind:control,choices,taskId:task?.id,task,retry:unanswered?text:undefined,
         text:unanswered?text+'\n['+({cancelled:'已停止',interrupted:'已中断'}[unanswered]||'发送失败')+' · 未收到完整回复]':text
       }))}
       return {current:chatModel.unavailable?'':chatModel.name||'',model:chatModel.model,inputs:chatModel.inputs,items:chatModel.choices.map(({name,model,inputs,kind})=>({name,model,inputs,kind}))}

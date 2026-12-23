@@ -22,9 +22,18 @@ jobs:
         run: |
           set -eu
           rustup target add aarch64-apple-darwin
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew fetch --bottle-tag=arm64_sequoia openssl@3
+          mkdir -p "$RUNNER_TEMP/ssl"
+          tar -xf "$(brew --cache --bottle-tag=arm64_sequoia openssl@3)" -C "$RUNNER_TEMP/ssl"
+          ssl=$(find "$RUNNER_TEMP/ssl" -name libssl.a -type f -print -quit)
+          test -n "$ssl"
+          export AARCH64_APPLE_DARWIN_OPENSSL_DIR="$(dirname "$(dirname "$ssl")")"
+          export AARCH64_APPLE_DARWIN_OPENSSL_STATIC=1
           cargo build --manifest-path kernel/native/Cargo.toml --locked --release --bin opencot-host-core --target-dir target --target aarch64-apple-darwin
           mkdir -p runtime
           cp target/aarch64-apple-darwin/release/opencot-host-core runtime/
+          cp "$AARCH64_APPLE_DARWIN_OPENSSL_DIR/LICENSE.txt" runtime/LICENSE-OpenSSL.txt
           node scripts/build-desktop-mac.mjs --target-arm64
           for path in runtime/opencot-host-core runtime/opencot-desktop-mac; do
             test "$(lipo -archs "$path")" = arm64
@@ -45,5 +54,6 @@ jobs:
           path: |
             runtime/opencot-desktop-mac
             runtime/desktop-mac-sha
+            runtime/LICENSE-OpenSSL.txt
           if-no-files-found: error
           retention-days: 7

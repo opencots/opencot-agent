@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
+import {toolEvidence} from './reader-contract.mjs'
 import {memoryTools} from './personal-memory.mjs'
 import {folderRead} from './folders.mjs'
 import {stoppedReview} from './owner-reply.mjs'
 import {OwnerDesk} from './owner-desk.mjs'
 import { randomUUID } from 'node:crypto'
-import { ensure, prepareFile } from './work-files.mjs'
+import {isAbsolute,relative} from 'node:path'
+import { ensure, prepareFile, snapshot } from './work-files.mjs'
 import {pathKey} from './workflows.mjs'
 import { commands, prepareCommand } from './work-commands.mjs'
 
@@ -23,6 +25,7 @@ export class Work {
     this.live=new Map()
     this.db=tasks.db
     this.db.exec('CREATE TABLE IF NOT EXISTS work_log(id TEXT PRIMARY KEY, profile TEXT, session TEXT, started INTEGER, state TEXT, events TEXT);'+
+      'CREATE TABLE IF NOT EXISTS work_project(id TEXT PRIMARY KEY,folder TEXT NOT NULL,root TEXT NOT NULL);'+
       'CREATE INDEX IF NOT EXISTS work_history ON work_log(profile,session);'+
       "UPDATE work_log SET state='interrupted' WHERE state='running'")
     this.desk=new OwnerDesk(this,label)
@@ -55,6 +58,7 @@ export class Work {
     const turn={key,id,core,session,sessionId,goal,override,workspace,project,allowed,context:instructions,policy,events:[],started:Date.now(),state:'running',
       seen:new Set(),controller:new AbortController()}
     this.db.prepare("INSERT INTO work_log VALUES(?,?,?,?,'running','[]')").run(id,this.tasks.profile,session,turn.started)
+    if(project)this.db.prepare('INSERT INTO work_project VALUES(?,?,?)').run(id,this.tasks.folders.selected(session),workspace)
     this.live.set(session,turn)
     return turn
   }
@@ -71,6 +75,32 @@ export class Work {
   }
   summary(session,id){
     return this.db.prepare('SELECT id,started,state FROM work_log WHERE profile=? AND session=? AND id=?').get(this.tasks.profile,session,id)
+  }
+  // Display receipts contain labels and verified relative read paths only.
+  // Never expose invocation arguments, file contents or approval tokens.
+  receipt(session,id){
+    const row=this.db.prepare('SELECT w.id,w.started,w.state,w.events,p.folder FROM work_log w LEFT JOIN work_project p ON p.id=w.id WHERE w.profile=? AND w.session=? AND w.id=?').get(this.tasks.profile,session,id)
+    if(!row)return
+    const steps=toolEvidence(JSON.parse(row.events),!!row.folder)
+    return {id,started:row.started,state:row.state,project:!!row.folder,steps}
+  }
+  source(session,id,location){
+    const denied='此文件位置不属于当前项目或无法读取。'
+    try{
+      ensure(typeof location==='string'&&location.length<=1024&&typeof id==='string',denied)
+      const row=this.db.prepare('SELECT p.root,p.folder FROM work_project p JOIN work_log w ON w.id=p.id WHERE w.profile=? AND w.session=? AND w.id=?').get(this.tasks.profile,session,id)
+      const folders=this.tasks.folders
+      ensure(row&&row.folder===folders.selected(session)&&row.root===folders.current(session),denied)
+      const [,raw,num]=location.match(/^(.+?)(?:(?:#L|:)([1-9]\d{0,6})(?:-L?\d+)?)?$/)
+      ensure(!/^[\\/]{2}/.test(raw)&&!raw.split(/[\\/]/).includes('..'),denied)
+      const name=isAbsolute(raw)?relative(row.root,raw):raw.replace(/^\.[\\/]/,'')
+      ensure(!isAbsolute(name)&&/\.(mdx?|txt|rs|go|tsx?|jsx?|[mc]js|vue|css|html?|json|toml|ya?ml|py|java|c|cpp|cs|h|sql|sh|xml|kt|swift)$/i.test(name),denied)
+      const text=snapshot(row.root,name,false).text
+      const lines=text.split(/\r\n?|\n/),line=Number(num||1)
+      ensure(line<=lines.length,denied)
+      const start=Math.max(1,line-28)
+      return {line,start,total:lines.length,lines:lines.slice(start-1,start+99)}
+    }catch{throw Error(denied)}
   }
   status(session,id){
     if(id!==undefined){
@@ -153,6 +183,7 @@ export class Work {
         ensure(t.workspace===this.tasks.folders.current(t.session))
         if(name==='work_text'){
           const result=folderRead(t.workspace,args.input)
+          if(args.input.startsWith('read '))event.source=args.input.slice(5)
           event.status='completed'
           return result
         }
