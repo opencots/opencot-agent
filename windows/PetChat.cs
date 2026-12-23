@@ -478,11 +478,11 @@ namespace OpenCoT {
             if(busy||disposed||name==null)return;
             Lock(true);
             try {
-                var result=await bridge.Call("model",new {session=current,name});
+                var result=await bridge.Call("model",new {session=current,name,requestId=Guid.NewGuid().ToString("N")});
                 if(disposed)return;
-                if(!String.IsNullOrWhiteSpace(result.reply)){
-                    history.Add(result.reply,false);
-                }
+                // Model picker and typed commands share one persisted transcript.
+                await LoadConversation();
+                if(disposed)return;
                 Note(result.current==name?"已更新当前会话的模型。":"请查看模型设置回复。");
             }catch(Exception e){
                 if(!disposed)models.Clear();

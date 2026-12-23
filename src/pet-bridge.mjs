@@ -93,18 +93,19 @@ export function companion(home,ask=request){
     }
     if(op==='seen')return ask(home,'conversation',{action:'seen',session,options:{rev:changes?.rev}})
     if(op==='history'||op==='models'){
-      const {messages,chatModel,rev,boot,busy,notice,hasSetup}=await ask(home,'conversation',{action:'history',session})
-      if(op==='history')return {rev,boot,busy,hasSetup,messages:[...messages.map(({role,text,id,choices,task,unanswered})=>({
-        role,id,choices,taskId:task?.id,retry:unanswered?text:undefined,
+      const {messages,chatModel,rev,boot,busy,hasSetup}=await ask(home,'conversation',{action:'history',session})
+      if(op==='history')return {rev,boot,busy,hasSetup,messages:messages.map(({role,text,id,choices,task,unanswered,control})=>({
+        role,id,kind:control,choices,taskId:task?.id,retry:unanswered?text:undefined,
         text:unanswered?text+'\n['+({cancelled:'已停止',interrupted:'已中断'}[unanswered]||'发送失败')+' · 未收到完整回复]':text
-      })),...(notice?.command?[{role:'user',text:notice.command}]:[]),...(notice&&!(hasSetup&&notice.kind==='plugin'&&notice.text.includes('卡片'))?[{role:'assistant',text:notice.text}]:[])]}
+      }))}
       return {current:chatModel.unavailable?'':chatModel.name||'',model:chatModel.model,inputs:chatModel.inputs,items:chatModel.choices.map(({name,model,inputs,kind})=>({name,model,inputs,kind}))}
     }
     if(op==='model'){
       if(typeof name!=='string'||name&&!/^[a-z0-9_-]{1,40}$/i.test(name))fail('请重新选择模型。')
-      const data=await ask(home,'chat',{session,prompt:name?'/model use '+name:'/model reset'})
-      if(data.control!=='model'||!data.chatModel)fail('模型未切换，请在控制台检查可用模型和授权。')
-      return {current:data.chatModel.name||'',reply:data.reply}
+      const data=await ask(home,'chat',{session,prompt:name?'/model use '+name:'/model reset',requestId:requestId?requestKey(requestId):undefined})
+      if(data.control!=='model')fail('模型未切换，请在控制台检查可用模型和授权。')
+      const view=data.chatModel||(await ask(home,'conversation',{action:'history',session})).chatModel
+      return {current:view?.name||'',reply:data.reply}
     }
     const key=requestKey(requestId)
     if(op==='receipt')return ask(home,'conversation',{action:'receipt',session,options:{requestId:key}})

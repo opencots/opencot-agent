@@ -146,6 +146,10 @@ namespace OpenCoT {
                             bmp.Save(Path.Combine(Home,"pet-sample.png"),System.Drawing.Imaging.ImageFormat.Png);
                         }
                     }
+                    draft.Text="昨天我们聊了什么？";
+                    Call(chat,"SendOrCancel");await Wait(ready);
+                    Require(history.MessageText.Contains("昨天我们聊了什么？"),"recall prompt after reload");
+                    Require(history.MessageText.Contains("没有找到匹配的可用记忆"),"recall response after reload");
                     Call(chat,"SelectSession","pet-two");
                     await Wait(ready);
                     Require(!history.MessageText.Contains("做完了安装包"),"session isolation");
@@ -155,6 +159,8 @@ namespace OpenCoT {
                     Call(chat,"SelectSession","pet");
                     await Wait(ready);
                     Require(history.MessageText.Contains("做完了安装包")&&!history.MessageText.Contains("slow-one"),"history");
+                    Require(history.MessageText.Split(new[]{"昨天我们聊了什么？"},StringSplitOptions.None).Length==2,"one recall prompt after returning");
+                    Require(history.MessageText.Contains("没有找到匹配的可用记忆"),"recall reply after returning");
                     Call(chat,"SelectSession","pet-retry");
                     await Wait(ready);
                     draft.Text="failed-hello";

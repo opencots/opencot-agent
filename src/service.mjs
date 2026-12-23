@@ -324,11 +324,11 @@ export async function serve(home, report, transport, host, system) {
       if(!remote&&action==='search'){
         const list=await conversations(core,'list',session,busy)
         const names=inbox.list(list.sessions).map(s=>s.name)
-        return findText(core,names,name=>continuity.thread('agent-'+name).target,options?.query)
+        return findText(core,names,name=>continuity.thread('agent-'+name).target,options?.query,inbox)
       }
       if(!remote&&['rename','seen','flags'].includes(action))return inbox.update(session,action,options)
       const result=!remote&&action==='history'?
-        {...await history(core,session,continuity.thread('agent-'+session).target,options),busy:busy.has(session)}:
+        {...await history(core,session,continuity.thread('agent-'+session).target,options,inbox),busy:busy.has(session)}:
         await conversations(core, action, session, busy, continuity.thread('agent-'+session).target)
       if(!remote&&action==='list'){
         const origin=!host&&work.desk.list()
@@ -347,11 +347,8 @@ export async function serve(home, report, transport, host, system) {
           }
         }
         Object.assign(result,inbox.view(session))
-        result.notice=inbox.notices.get(session)
         if(tasks.folders&&tasks.folders.selected()!=='base')result.folder=tasks.folders.list().folders.find(f=>f.active)?.name
         result.hasSetup=plugins.setup.cards.has(session)
-        if(result.notice?.command&&result.notice.text.includes('卡片')&&!result.hasSetup)
-          result.notice={...result.notice,text:'配置卡片已关闭。可发送“检查插件状态”查看最新结果。'}
         await chatModels.refreshInputs(core)
         result.chatModel=chatModels.view('agent-'+session)
       }
@@ -391,7 +388,7 @@ export async function serve(home, report, transport, host, system) {
     busy.add(session)
     try {
       live=requestId===undefined||execute?null:streams.begin(session,requestId)
-      const excerpt=quote?await citation(core,session,continuity.thread('agent-'+session).target,quote):''
+      const excerpt=quote?await citation(core,session,continuity.thread('agent-'+session).target,quote,inbox):''
       const source=postId?'post':remote?'remote':'local'
       const capture=source==='local'&&!execute&&!host&&!upload&&tasks.dispatch.projects.memory.observe(session,prompt)
       const response=await tasks.dispatch.turn({source,id:postId,key:randomUUID(),lane:session,cancellable:!execute&&!remote},async ticket=>{
@@ -481,8 +478,7 @@ export async function serve(home, report, transport, host, system) {
         }finally{if(turn)work.finish(turn,executionState)}
       })
       if(!session.startsWith('probe-')&&!remote&&!postId) {
-        delivery?.finish(response,continuity.thread('agent-'+session).target)
-        inbox.record(session,prompt,response)
+        inbox.record(session,prompt,response,continuity.thread('agent-'+session).target,delivery)
       }
       return response
     } catch(error) {

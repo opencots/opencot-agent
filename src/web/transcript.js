@@ -21,11 +21,17 @@ export function transcript({esc,stamp,api,notify,openWork,remember,remote}){
     const work=el('#work-once')
     if(row&&work){work.checked=false;work.disabled=true}
   }
-  function article(m,i,rows,tools){
+  function commandLink(control){
+    if(control==='folder')return '<button class="btn text" data-page="settings">管理工作目录</button>'
+    if(control==='goal')return '<button class="btn text" data-do="see-goals">查看后台目标</button>'
+    if(control==='computer')return '<button class="btn text" data-do="see-computer">打开电脑操作</button>'
+    return ''
+  }
+  function article(m,i,rows,tools,latest){
     const mine=m.role==='user',key=m.id?' data-mid="'+esc(m.id)+'"':''
     const statusText=m.unanswered?({cancelled:'已停止',interrupted:'已中断'}[m.unanswered]||'发送失败'):'已送达'
     let text=m.text,cite=''
-    if(mine&&!remote&&text.includes(marker)){
+    if(mine&&!m.control&&!remote&&text.includes(marker)){
       const at=text.lastIndexOf(marker)
       try{
         const ref=JSON.parse(text.slice(at+marker.length).split('\n')[0])
@@ -35,24 +41,29 @@ export function transcript({esc,stamp,api,notify,openWork,remember,remote}){
         }
       }catch{}
     }
-    let content=mine?userText(text):'<div class="md-body">'+markdown(text)+'</div>'
+    // Local output is plain data, including retrieved old messages. Do
+    // not interpret it as Markdown, a question card or a runnable command.
+    let content=m.control?'<p>'+esc(text)+'</p>':mine?userText(text):'<div class="md-body">'+markdown(text)+'</div>'
     if(!remote&&(text.length>3500||text.split('\n').length>65))
       content='<details class="ib-fold"><summary>'+esc(text.slice(0,85))+'… 展开全文 · '+text.length+' 字</summary>'+content+'</details>'
     const prompt=rows.slice(0,i).findLast(x=>x.role==='user')
-    const canRepeat=!mine&&prompt&&!prompt.workId&&!prompt.text.includes('附件')&&!prompt.text.includes('用户提供的文件内容')&&!prompt.text.includes(marker)&&prompt.text.length<=12000
+    const canRepeat=!mine&&!m.control&&prompt&&!prompt.control&&!prompt.workId&&!prompt.text.includes('附件')&&!prompt.text.includes('用户提供的文件内容')&&!prompt.text.includes(marker)&&prompt.text.length<=12000
     const buttons=remote?'':'<div class="msg-actions">'+action('copy','复制')+action('reply','引用')+
-      (canRepeat?action('repeat','重新回答'):'')+(mine?'':tools.articleControls())+'</div>'
+      (canRepeat?action('repeat','重新回答'):'')+(mine||m.control?'':tools.articleControls())+'</div>'
     const question=!remote&&m.choices?'<div class="ib-question"><small>补充信息 · 选择后可编辑，需手动发送</small>'+
       m.choices.map((s,i)=>action('answer',esc(s),'data-index="'+i+'"')).join('')+action('answer','自己填写')+'</div>':''
     const card=m.task?action('work','任务 · '+esc(status[m.task.state]||m.task.state)+'　查看计划与回执 →'):''
-    return '<article class="'+(mine?'mine':'md-reply')+'"'+key+'><small>'+(mine?'你':'智能体')+' · '+stamp(m.at)+(mine?' · '+statusText:'')+(m.archive?' · 轮换记录 '+esc(m.archive):'')+'</small>'+cite+content+card+question+buttons+'</article>'
+    const local=!mine&&m.control
+    const kind=local?'local-reply'+(latest?' model-notice':''):'md-reply'
+    const link=local&&latest&&!remote?commandLink(m.control):''
+    return '<article class="'+(mine?'mine':kind)+'"'+key+'><small>'+(mine?'你':local?'智能体 · '+esc(m.label):'智能体')+' · '+stamp(m.at)+(mine?' · '+statusText:'')+(m.archive?' · 轮换记录 '+esc(m.archive):'')+'</small>'+cite+content+card+question+link+buttons+'</article>'
   }
   function draw(name,result,tools){
     const list=result.messages
     let unseen=result.unseen||0,first=-1
     for(let i=list.length-1;i>=0&&unseen;i--)if(list[i].role==='assistant'){first=i;unseen--}
     return (result.truncated&&!remote?action('older','↑ 加载更早的消息'):'')+list.map((m,i)=>
-      (!result.newer&&first===i?'<small class="ib-divider">以下为未读消息</small>':'')+article(m,i,list,tools)).join('')+
+      (!result.newer&&first===i?'<small class="ib-divider">以下为未读消息</small>':'')+article(m,i,list,tools,!result.newer&&i===list.length-1)).join('')+
       (result.newer?action('latest','返回最新消息 ↓'):'')
   }
   function locate(stream,id,q){

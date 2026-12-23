@@ -229,7 +229,7 @@ function disconnected() {
   resumeThread=false
   drafts.clear()
   if(!remote)sessionStorage.removeItem('chat-v1')
-  modelNotices.clear()
+  computerDrafts.clear()
   workspaceEpoch++
   thread='main'
   noteDraft=''
@@ -562,7 +562,7 @@ let thread='main', noteDraft='', workspaceEpoch=0
 const clients=new Map(),inflight=new Map()
 const sending=()=>inflight.has(thread)
 const drafts=new Map()
-const modelNotices=new Map()
+const computerDrafts=new Map()
 const watchOwner=ownerPanel({api,esc,notify,showError,go})
 const watchWork=workPanel({api,esc,showError})
 const board=workbench({api,esc,icon,btn,label,badge,stamp,power})
@@ -673,7 +673,6 @@ async function loadWorkspace(quiet=false,range={}) {
         result.messages.push(...previous.messages)
         result.newer=previous.newer
       }else inbox.merge(result)
-      if(quiet&&!result.notice&&result.messages.length)modelNotices.delete(thread)
       const offset=stream.scrollTop
       const follow=!range.before&&(!quiet||stream.scrollHeight-stream.clientHeight-offset<70)
       const top=!follow&&Array.from(stream.querySelectorAll('[data-mid]')).find(x=>x.getBoundingClientRect().bottom>stream.getBoundingClientRect().top)
@@ -686,13 +685,9 @@ async function loadWorkspace(quiet=false,range={}) {
         composer.dataset.peer=result.busy?'true':'false'
         if(!remote)chatUI().setBusy(result.busy)
       }
-      const cardNotice=result.notice??modelNotices.get(thread)
-      const notice=result.hasSetup&&cardNotice?.kind==='plugin'&&cardNotice.text.includes('卡片')?null:cardNotice
       const messages=book.draw(thread,result,chatUI())
       stream.innerHTML=(remote&&result.truncated?'<small>仅展示最近的消息</small>':'')+
-        (messages||(notice||result.hasSetup?'':blank('conversation','在这里开始对话')))+
-        (cardNotice?.command?'<article class="mine"><small>你 · 插件与渠道</small><p>'+esc(cardNotice.command)+'</p></article>':'')+
-        (notice?'<article class="model-notice"><small>'+esc(({folder:'工作目录',owner:'主人身份',computer:'电脑操作',goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='folder'?'<button class="btn text" data-page="settings">管理工作目录</button>':!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'):!remote&&notice.kind==='computer'?btn('see-computer','打开电脑操作'): '')+'</article>':'')+
+        (messages||(result.hasSetup?'':blank('conversation','在这里开始对话')))+
         (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')+(waiting&&!remote?chatUI().timeline():'')
       if(waiting&&!remote)chatUI().mount(true)
       if(follow)bottom()
@@ -811,8 +806,8 @@ async function compose(value,fromPicker=false,confirmed=false) {
       if(name===thread&&result.hint&&!remote)notify(result.hint)
       if(attachment&&attachment===ui.payload())ui.discard()
       if (!fromPicker&&(!drafts.has(name)||drafts.get(name)===value)) remember(name,"")
-      if (result.control) modelNotices.set(name,{kind:result.control,text:result.reply,draft:result.draft})
-      else modelNotices.delete(name)
+      if(result.control==='computer'&&result.draft)computerDrafts.set(name,result.draft)
+      else computerDrafts.delete(name)
     }
   } catch(e) {
     if (epoch===workspaceEpoch&&thread===name) showError(e)
@@ -1071,7 +1066,7 @@ async function click(action,id,target) {
     return
   }
   if(action==='see-computer'&&!remote&&visiblePage('plugins')){
-    await ext.openComputer(modelNotices.get(thread)?.draft)
+    await ext.openComputer(computerDrafts.get(thread))
     return go('plugins')
   }
   if(action==='see-goals'&&!remote&&visiblePage('plugins')){

@@ -268,7 +268,7 @@ body[aria-busy]::after { content:""; position:fixed; inset:0 0 auto; height:3px;
 .workspace #pick { flex-wrap:wrap }
 .thread-choice:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:8px; max-width:100%; min-width:0; font-size:13px; color:var(--muted) }
 #thread-model { max-width:min(340px,100%); min-width:0; width:auto; font-weight:600; color:var(--brand); background-color:var(--pale) }
-.stream .model-notice { align-self:center; max-width:100%; text-align:center }
+.stream .local-reply > p { border-left:3px solid var(--accent, #148374); }
 #thread { max-width:230px; flex:1 }
 #current-name { overflow-wrap:anywhere; margin-left:auto; color:var(--brand) }
 .workspace .stream { display:flex; flex-direction:column; gap:15px; overflow:auto; min-width:0; height:clamp(225px,calc(100dvh - 470px),780px); padding:18px 6px; border-block:1px solid var(--line) }

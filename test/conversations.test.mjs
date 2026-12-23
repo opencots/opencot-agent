@@ -39,7 +39,7 @@ test('local chat handoff is short-lived, one-use and bound to the console, previ
   await post('overview',first.session,401)
 })
 
-test('deduplication across clients and restart, stable message ids, scoped titles, unread cursor, and model notices',{timeout:90000},async t=>{
+test('deduplication across clients and restart, stable message ids, scoped titles, unread cursor, and model turns',{timeout:90000},async t=>{
   const {home,run,init,calls}=await sandbox(t)
   await run(init)
   await run(['start'])
@@ -87,6 +87,8 @@ test('deduplication across clients and restart, stable message ids, scoped title
   assert.deepEqual(b.messages,a.messages)
   assert.notEqual(a.boot,b.boot)
   await request(home,'chat',{session,prompt:'你有什么模型？'})
-  assert.equal((await inspect('history')).notice.kind,'model')
+  const model=(await inspect('history')).messages.slice(-2)
+  assert.deepEqual(model.map(x=>[x.role,x.control]),[['user','model'],['assistant','model']])
+  assert.equal(model[0].text,'你有什么模型？')
   assert.equal((await inspect('pulse')).rev,a.rev+1)
 })

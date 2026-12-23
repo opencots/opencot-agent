@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Named local conversations only. Never index a channel, probe or child task.
 // The task database is locked and backed up with this profile. The kernel
-// remains the only store of complete messages, attachments and tool output.
+// owns model turns. Local commands have their own private transcript here.
 import { createHash, randomUUID } from 'node:crypto'
+import {commandTurn} from './command-turn.mjs'
 import { answer } from './core.mjs'
 import { checkSession } from './workspace.mjs'
 
@@ -16,9 +17,10 @@ export class ConversationIndex {
     this.db=tasks.db
     this.scope=tasks.profile
     this.boot=randomUUID()
-    this.notices=new Map()
     this.pending=new Map()
     this.db.exec(
+      'CREATE TABLE IF NOT EXISTS chat_commands(scope TEXT NOT NULL,name TEXT NOT NULL,id TEXT NOT NULL,target TEXT NOT NULL,at INTEGER NOT NULL,kind TEXT NOT NULL,prompt TEXT NOT NULL,reply TEXT NOT NULL,PRIMARY KEY(scope,id));'+
+      'CREATE INDEX IF NOT EXISTS chat_commands_target ON chat_commands(scope,name,target,at);'+
       'CREATE TABLE IF NOT EXISTS chat_flags(scope TEXT, name TEXT, pinned INTEGER, archived INTEGER, PRIMARY KEY(scope,name));'+
       'CREATE TABLE IF NOT EXISTS chat_receipt(scope TEXT, id TEXT, name TEXT, draft TEXT, PRIMARY KEY(scope,id));'+
       'CREATE INDEX IF NOT EXISTS receipt_draft ON chat_receipt(scope,name,draft);'+
@@ -67,16 +69,35 @@ export class ConversationIndex {
     }else throw Error('请检查会话标题或版本。')
     return this.view(name)
   }
-  record(name,prompt,result) {
-    this.notices.delete(name)
-    if(result.control==='folder'||result.control==='model'||result.control==='owner'||result.control==='plugin'){
-      if(this.notices.size>=32)this.notices.delete(this.notices.keys().next().value)
-      this.notices.set(name,{kind:result.control,text:result.reply.slice(0,12000),...(result.setupCommand?{command:prompt}:{})})
+  commands(name,target) {
+    return this.db.prepare('SELECT id,at,kind,prompt,reply FROM chat_commands WHERE scope=? AND name=? AND target=? ORDER BY at DESC,rowid DESC')
+      .iterate(this.scope,name,target)
+  }
+  // Commit the complete local pair, inbox revision and delivery together.
+  // A crash before commit leaves an uncertain receipt, never a retry grant.
+  record(name,prompt,result,target='agent-'+name,delivery) {
+    const at=Date.now()
+    const command=result.control?commandTurn(prompt,result):null
+    const id=delivery?.id||randomUUID()
+    this.db.exec('SAVEPOINT chat_record')
+    try{
+      if(command)this.db.prepare('INSERT INTO chat_commands(scope,name,id,target,at,kind,prompt,reply) VALUES(?,?,?,?,?,?,?,?)')
+        .run(this.scope,name,id,target,at,command.kind,command.prompt,command.reply)
+      const snippet=command?'本机指令 · '+clean(prompt,48):clean(result.reply||'',54)
+      this.db.prepare('INSERT INTO chat_index(scope,name,title,snippet,changed,rev) VALUES(?,?,?,?,?,1) '+
+        'ON CONFLICT(scope,name) DO UPDATE SET snippet=excluded.snippet,changed=excluded.changed,rev=chat_index.rev+1')
+        .run(this.scope,name,titleOf(name,prompt),snippet,at)
+      if(delivery){
+        const changed=this.db.prepare("UPDATE chat_delivery SET state='done',target=?,run=? WHERE scope=? AND id=? AND state='accepted'")
+          .run(target,result.runId||null,this.scope,id).changes
+        if(changed!==1)throw Error('会话回执状态已变化。')
+      }
+      this.db.exec('RELEASE chat_record')
+    }catch(error){
+      this.db.exec('ROLLBACK TO chat_record; RELEASE chat_record')
+      throw error
     }
-    const snippet=result.control?'已处理会话指令':clean(result.reply||'',54)
-    this.db.prepare('INSERT INTO chat_index(scope,name,title,snippet,changed,rev) VALUES(?,?,?,?,?,1) '+
-      'ON CONFLICT(scope,name) DO UPDATE SET snippet=excluded.snippet,changed=excluded.changed,rev=chat_index.rev+1')
-      .run(this.scope,name,titleOf(name,result.control?'':prompt),snippet,Date.now())
+    delivery?.finish(result)
   }
   delivery(id) {
     return this.db.prepare("SELECT * FROM chat_delivery WHERE scope=? AND id=COALESCE((SELECT original FROM chat_alias WHERE scope=? AND id=?),?)")
@@ -113,6 +134,11 @@ export class ConversationIndex {
     if(inflight)return {...await inflight,replayed:true}
     await this.settle(row,core)
     if(row.state==='failed')throw Error('该次发送已失败，请核对后重新发送。')
+    if(row.state==='done'&&!row.run){
+      const saved=this.db.prepare('SELECT kind,reply FROM chat_commands WHERE scope=? AND name=? AND id=?').get(this.scope,name,row.id)
+      if(saved)return {session:name,reply:saved.reply,control:saved.kind,replayed:true}
+    }
+    // Legacy receipts have no prompt/answer pair. Do not re-run their action.
     if(row.state==='done'&&!row.run&&row.target==='control:folder')return {session:name,reply:'目录请求已处理，请在实例配置查看列表。',control:'folder',replayed:true}
     if(row.state==='done'&&!row.run&&row.target==='control:plugin')return {session:name,reply:'此插件请求已处理，请核对当前配置卡片或查询插件状态。',control:'plugin',replayed:true}
     if(row.state!=='done'||!row.run)throw Error('该请求已接收，请核对会话记录。')
@@ -152,12 +178,11 @@ export class ConversationIndex {
     promise.catch(()=>{})
     this.pending.set(id,promise)
     return {
+      id,
       started:(run,target)=>{
         this.db.prepare('UPDATE chat_delivery SET run=?,target=? WHERE scope=? AND id=?').run(run,target,this.scope,id)
       },
-      finish:(result,target)=>{
-        this.db.prepare("UPDATE chat_delivery SET state='done',target=?,run=? WHERE scope=? AND id=?")
-          .run(result.control==='folder'?'control:folder':result.control==='plugin'?'control:plugin':target,result.runId||null,this.scope,id)
+      finish:result=>{
         this.pending.delete(id)
         resolve(result)
       },

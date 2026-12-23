@@ -85,3 +85,42 @@ test('local memory center shows the owner, sources, history import, digest and r
   await p.locator('pre').filter({hasText:'项目与工作区'}).first().waitFor()
   assert.deepEqual(errors,[])
 })
+
+test('pet and web show one copy of both local bubbles before and after another model turn',{skip:!driver,timeout:60000},async t=>{
+  const f=await sandbox(t)
+  await f.run([...f.init,'--auth','none']);await f.run(['start'])
+  const pet=companion(f.home),session='main'
+  const prompt='昨天我们聊了什么？'
+  const first=await pet({op:'send',session,prompt,requestId:randomUUID()})
+  const app=await openConsole(f.home,0)
+  const {chromium}=createRequire(import.meta.url)(driver)
+  const browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+  t.after(async()=>{await browser.close();await app.close()})
+  const p=await browser.newPage({viewport:{width:1320,height:860}})
+  const errors=[]
+  p.on('pageerror',err=>errors.push(err.message))
+  p.setDefaultTimeout(9000)
+  const go=page=>p.locator('[data-page='+page+']').first().click()
+  const send=async text=>{await p.fill('#compose textarea',text);await p.press('#compose textarea','Control+Enter')}
+  const pair=async()=>{
+    await p.locator('.stream article.mine[data-mid]').getByText(prompt,{exact:true}).waitFor()
+    await p.locator('.stream article.local-reply[data-mid]').getByText(first.reply,{exact:true}).waitFor()
+    assert.equal(await p.locator('.stream').getByText(prompt,{exact:true}).count(),1)
+    assert.equal(await p.locator('.stream').getByText(first.reply,{exact:true}).count(),1)
+  }
+  await p.goto(app.url);await go('conversation');await pair()
+  await p.setViewportSize({width:390,height:790})
+  await pair()
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await p.setViewportSize({width:1320,height:860})
+  await send('谁是你的主人')
+  await p.locator('.stream .local-reply').filter({hasText:'这个实例的主人'}).waitFor()
+  await send('普通消息用于检查会话顺序')
+  await p.locator('.stream').getByText('本地回答 ✓',{exact:true}).waitFor()
+  await go('library');await go('conversation');await pair()
+  const fromPet=await pet({op:'history',session})
+  assert.equal(fromPet.messages.length,6)
+  assert.deepEqual(await p.locator('.stream article[data-mid]').evaluateAll(els=>els.map(e=>e.dataset.mid)),fromPet.messages.map(m=>m.id))
+  assert.equal(f.calls.length,1)
+  assert.deepEqual(errors,[])
+})
