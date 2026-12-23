@@ -1,3 +1,4 @@
+import {manualReply} from './channel-history.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { realpath, open } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -345,6 +346,7 @@ export class Tasks {
   }
 
   pushPolicy(dispatch, now = Date.now()) {
+    if(manualReply(dispatch))return 'send'
     if(dispatch?.startsWith('approval-')||dispatch?.startsWith('owner-alert-'))
       return this.ownerWork?.mayForward(this.binding,dispatch)?'send':'cancel'
     if(dispatch.startsWith('flow-'))return this.workflows?.policy(dispatch,now)??'cancel'

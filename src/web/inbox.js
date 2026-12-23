@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 // A view of a single authenticated instance. Only the local owner receives
 // snippets, work actions or the companion handoff.
+import {channelView} from './channel-center.js'
 export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight}){
+  const channels=channelView({api,esc,stamp,icon,notify})
   let rows=[],active,last,tracking=false,query='',listTimer=0
   let hits=[],seq=0,debounce,archived=false,candidates=[]
   const find=s=>document.querySelector(s)
   const valid=s=>/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.test(s)
   const loose=s=>s==='main'?'主会话':s==='pet'?'桌宠会话':/^(chat|pet)-[a-f0-9]{32}$/.test(s)?'新会话':s
   function layout(name,data,center,picker,work){
+    channels.close()
     active=name
     last=null
     query='';hits=[];archived=false;seq++
@@ -19,10 +22,9 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
       '<div class="ib-tabs"><button type="button" data-ib="mine" aria-pressed="true">我的会话</button>'+
       (remote?'':'<button type="button" data-ib="archive" aria-pressed="false">归档</button><button type="button" data-ib="channels" aria-pressed="false">外部渠道</button>')+'</div>'+
       '<div class="ib-list"></div><div class="ib-channels" hidden>'+
-      '<div class="ib-sources">正在读取…</div>'+
-      '<small>渠道消息各自保留，只在对应渠道回复。</small><button type="button" class="btn text" data-page="plugins">管理渠道</button></div></aside>'+
+      (remote?'':channels.side)+'</div></aside>'+(remote?'':channels.panel())+
       '<section class="workspace ib-pane"><div class="ib-heading"><button type="button" class="btn text ib-menu" data-ib="list" aria-label="会话列表">'+icon('layers',17)+'</button>'+
-      '<div class="ib-name"><strong id="current-name">'+esc(loose(name))+'</strong><small>'+esc(instance)+' · 个人会话</small></div>'+
+      '<div class="ib-name"><strong id="current-name">'+esc(loose(name))+'</strong><small id="ib-space">'+esc(instance)+' · 个人会话</small></div>'+
       (remote?'':'<button type="button" class="btn text" data-ib="edit">改名</button>')+
       '<button class="btn text ib-new-mobile" type="button" data-ib="new" aria-label="新会话">'+icon('plus',17)+'</button></div>'+
       '<form class="ib-edit" hidden><input aria-label="修改会话标题" maxlength="48" required><button class="btn primary">保存</button><button type="button" class="btn" data-ib="edit">取消</button></form>'+
@@ -56,13 +58,7 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     }).join('')||'<small>没有匹配的会话</small>'
     if(list.rendered!==html){list.innerHTML=html;list.rendered=html}
   }
-  function fill(sessions,channels=[]){
-    const sources=find('.ib-sources')
-    if(sources&&!remote){
-      const labels={ready:'已连接',offline:'离线',disabled:'已停用',starting:'连接中',blocked:'不可用',failed:'连接失败'}
-      sources.innerHTML=channels.map(c=>'<p><b>'+esc(c.label)+'</b> · '+esc(labels[c.state]||'离线')+
-        (c.pending?'<br>待处理 '+esc(c.pending)+' 项':'')+(c.review?' · 需核对 '+esc(c.review)+' 项':'')+'</p>').join('')||'<p>暂无已安装渠道</p>'
-    }
+  function fill(sessions){
     rows=[...sessions]
     if(!rows.some(s=>s.name==='main'))rows.unshift({name:'main'})
     if(!rows.some(s=>s.name===active))rows.splice(1,0,{name:active})
@@ -74,6 +70,8 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     const name=find('#current-name')
     name.textContent=result.title||loose(active)
     name.title=active
+    const space=find('#ib-space')
+    space.textContent=find('.ib-identity b').textContent+' · '+(result.folder||'个人会话')
     fill(list.sessions,list.channels)
     const item=rows.find(s=>s.name===active)
     if(item&&result.title){item.title=result.title;draw()}
@@ -89,7 +87,7 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     result.truncated=last.truncated
   }
   function seen(){
-    if(!last||last.newer||remote||document.hidden||!last.rev||!find('.ib-pane')||last.ack)return
+    if(channels.visible()||!last||last.newer||remote||document.hidden||!last.rev||!find('.ib-pane')||last.ack)return
     const entry=last
     const stream=find('.ib-pane .stream')
     if(stream.scrollHeight-stream.clientHeight-stream.scrollTop>64)return
@@ -107,6 +105,7 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     if(pane.isConnected)fill(list.sessions,list.channels)
   }
   async function tick(refresh){
+    if(channels.visible())return channels.refresh()
     const pane=find('.ib-pane'),snapshot=last
     if(!pane||snapshot?.newer||remote||document.hidden||tracking||!snapshot)return
     tracking=true
@@ -174,6 +173,7 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     if(a==='list')root.classList.toggle('ib-browse')
     if(a==='mine'||a==='channels'||a==='archive'){
       archived=a==='archive';draw()
+      channels.toggle(a==='channels')
       find('.ib-list').hidden=a==='channels'
       find('.ib-channels').hidden=a!=='channels'
       for(const tab of root.querySelectorAll('.ib-tabs button'))tab.setAttribute('aria-pressed',tab===b?'true':'false')
@@ -191,5 +191,5 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     if(last)last.title=result.title
     draw()
   }
-  return {draw,syncList,current:()=>last,layout,loaded,delta,merge,pick,tick,rename,seen,reset(){seq++;clearTimeout(debounce);hits=[];last=null;rows=[];query=''}}
+  return {draw,syncList,current:()=>last,layout,loaded,delta,merge,pick,tick,rename,seen,reset(){channels.reset();seq++;clearTimeout(debounce);hits=[];last=null;rows=[];query=''}}
 }

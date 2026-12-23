@@ -180,9 +180,19 @@ export async function prepareSession(core, sessionId, remote = false, noTools = 
         if(!tool.allowed)await core.call('tool.enablement.set',{sessionId,item:tool.name,enabled:true})
         continue
       }
+      if(!noTools&&group.kind==='native'&&tool.capability==='read'&&workspaceTools.has(tool.name)){
+        const folders=core.work?.tasks?.folders
+        if(!work?.project){
+          if(!remote&&folders?.paused(sessionId,tool.name)){
+            if(!tool.allowed)await core.call('tool.enablement.set',{sessionId,item:tool.name,enabled:true})
+            folders.pause(sessionId,tool.name,false)
+          }
+          continue
+        }
+        if(tool.allowed)folders?.pause(sessionId,tool.name,true)
+      }
       if (!tool.allowed) continue
       if (!noTools && remote && group.kind === 'native' && tool.name === 'create_file') continue
-      if (!noTools && group.kind === 'native' && tool.capability === 'read' && workspaceTools.has(tool.name)) continue
       await core.call('tool.enablement.set', { sessionId, item: tool.name, enabled: false })
     }
   }

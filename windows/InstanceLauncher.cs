@@ -113,11 +113,23 @@ namespace OpenCoT {
             }
         }
 
-        internal static InstanceEntry Create(string name, bool desktop, bool startup, bool pet) {
+        internal static void FirstFolder(string home, string path) {
+            if (String.IsNullOrEmpty(path)) return;
+            var info=Agent.ProcessInfo("windows/shell.mjs first-folder",home);
+            info.EnvironmentVariables["OPENCOT_INITIAL_FOLDER"]=path;
+            using (var child=Process.Start(info)) {
+                child.BeginErrorReadLine();
+                child.BeginOutputReadLine();
+                if (!child.WaitForExit(15000) || child.ExitCode!=0)
+                    throw new InvalidOperationException("未保存工作目录，请选择本机普通目录，避开系统、实例数据和链接。已有配置保持不变。");
+            }
+        }
+        internal static InstanceEntry Create(string name, bool desktop, bool startup, bool pet, string workspace=null) {
             if (name == "默认") throw new InvalidOperationException("默认实例保留原数据目录，请使用其他名称。");
             CheckName(name);
             var item = Command("create", name);
             try {
+                FirstFolder(item.home,workspace);
                 if (pet) PetOn(item.home);
                 Shortcuts.SetLinks(item, desktop);
                 if (startup) Shortcuts.SetLogin(item, true);

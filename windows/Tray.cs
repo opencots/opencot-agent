@@ -222,8 +222,12 @@ namespace OpenCoT {
                 if ((act == "--manager" && args.Length == 1) ||
                     (args.Length == 0 && File.Exists(Path.Combine(DataRoot,"instances.json"))))
                     return InstanceManager.Open();
-                if (act == "--setup-create" && args.Length == 5) {
-                    InstanceLauncher.Create(args[1], args[2] == "1", args[3] == "1", args[4] == "1");
+                if (act == "--setup-workspace" && args.Length == 2) {
+                    InstanceLauncher.FirstFolder(Home,args[1]);
+                    return 0;
+                }
+                if (act == "--setup-create" && (args.Length == 5 || args.Length == 6)) {
+                    InstanceLauncher.Create(args[1], args[2] == "1", args[3] == "1", args[4] == "1", args.Length==6 ? args[5] : null);
                     return 0;
                 }
                 if (act == "--setup-pet" && args.Length == 1) { InstanceLauncher.PetOn(Home); return 0; }

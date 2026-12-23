@@ -10,7 +10,10 @@ import { compare, latest } from '../src/release.mjs'
 
 const home = directory()
 const [action] = process.argv.slice(2)
-if (action === 'inspect') {
+if(action==='first-folder'){
+  const {chooseFirstFolder}=await import('../src/folders.mjs')
+  chooseFirstFolder(home,process.env.OPENCOT_INITIAL_FOLDER)
+}else if (action === 'inspect') {
   const scm = await registration(home)
   const configured = existsSync(join(home, 'config.json'))
   const config = configured ? await load(home).catch(() => null) : null

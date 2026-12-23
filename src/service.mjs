@@ -26,6 +26,8 @@ import { lockHome, load, version } from './profile.mjs'
 import { listen, status } from './ipc.mjs'
 import { Engines } from './engines.mjs'
 import { Mcp } from './mcp.mjs'
+import {Folders} from './folders.mjs'
+import {channelCenter} from './channel-center.mjs'
 import { Plugins } from './plugins.mjs'
 import { openTelegram } from './telegram.mjs'
 import { openTasks } from './tasks.mjs'
@@ -193,6 +195,10 @@ export async function serve(home, report, transport, host, system) {
       try{return await tasks.dispatch.command(action,id,options)}
       finally{mutations--}
     }
+    if(method==='folders'){
+      if(remote||host||!tasks.folders||state!=='ready'||shuttingDown||ops?.copying)throw Error('工作目录管理仅限本机普通实例。')
+      return tasks.folders.command(action,options)
+    }
     if(method==='library'){
       if(remote)throw Error('记忆中心仅限本机主人。')
       return tasks.library.command(action,id,options)
@@ -258,6 +264,10 @@ export async function serve(home, report, transport, host, system) {
       mutations++
       try{
         if(method==='plugin'){
+          if(['inbox','history','reply'].includes(action)){
+            if(state!=='ready'||shuttingDown||ops?.copying)throw Error('实例当前不可用。')
+            return channelCenter(plugins,action,id,options)
+          }
           if(action==='setup-state')return plugins.setup.view(session)
           if(action==='setup-act'){
             if(state!=='ready'||shuttingDown||ops?.copying)throw Error('实例当前不可用。')
@@ -308,6 +318,7 @@ export async function serve(home, report, transport, host, system) {
         }
         Object.assign(result,inbox.view(session))
         result.notice=inbox.notices.get(session)
+        if(tasks.folders&&tasks.folders.selected()!=='base')result.folder=tasks.folders.list().folders.find(f=>f.active)?.name
         result.hasSetup=plugins.setup.cards.has(session)
         if(result.notice?.command&&result.notice.text.includes('卡片')&&!result.hasSetup)
           result.notice={...result.notice,text:'配置卡片已关闭。可发送“检查插件状态”查看最新结果。'}
@@ -364,6 +375,8 @@ export async function serve(home, report, transport, host, system) {
         if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
         if (!remote && !postId && !upload && !quote && !session.startsWith('probe-')) {
           // Keep the CLI --execute review and receipt contract for headless callers.
+          const folder=tasks.folders?.prompt('local',session,prompt)
+          if(folder)return {session,reply:folder,control:'folder'}
           const setup=(!execute||requestId)&&plugins.setup.plan(session,prompt)
           if(setup)return {session,reply:setup,control:'plugin',setupCommand:true}
           const intro=work.desk.who(prompt)
@@ -412,7 +425,8 @@ export async function serve(home, report, transport, host, system) {
         })
         if(session.startsWith('probe-'))return await chat(instance,session,prompt,300_000,selection)
         const cursor=remote?continuity.thread(thread):await continuity.manage(instance,thread,'auto')
-        const turn=execute?work.start(instance,session,cursor.target,prompt,selection):null
+        const project=!remote&&!postId&&tasks.folders?.selected()!=='base'&&!!tasks.folders
+        const turn=execute||project?work.start(instance,session,cursor.target,prompt,selection,!execute):null
         let executionState='interrupted'
         try{
           const result=await chat(instance,session,prompt+excerpt+(upload?.suffix||''),300_000,selection??(upload?instance.config:undefined),{target:cursor.target,context:[continuity.context('local',false,!remote),
@@ -430,7 +444,7 @@ export async function serve(home, report, transport, host, system) {
           }
           executionState=turn?.events.some(e=>e.status==='failed')?'issues':
             turn?.events.some(e=>['completed','verified'].includes(e.status))?'completed':'no_action'
-          if(turn)result.execution={state:turn.stop||executionState,events:turn.events}
+          if(turn&&execute)result.execution={state:turn.stop||executionState,events:turn.events}
           return result
         }finally{if(turn)work.finish(turn,executionState)}
       })
@@ -460,6 +474,7 @@ export async function serve(home, report, transport, host, system) {
       releaseBot=reserveAccount(home,'telegram',config.telegram)
       telegram = await openTelegram(home, config.telegram, token, current, transport, tasks, chatModels)
     }
+    if(!host)tasks.folders=new Folders(home,tasks,()=>!!busy.size||!!work?.live.size)
     plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)
     if(!host)plugins.mcp=new Mcp(tasks)
     if(!host)plugins.engines=new Engines(tasks)

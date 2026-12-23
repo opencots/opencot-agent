@@ -129,7 +129,7 @@ export function bootstrapEntry(home,file){
   }
   if(file===listFile){registry(home);return true}
   if(file===marker){record(home);return true}
-  if([registryLock,registryLock+'-journal','pet.json'].includes(file)){
+  if([registryLock,registryLock+'-journal','pet.json','workspace-default.json'].includes(file)){
     regular(path,true)
     return true
   }

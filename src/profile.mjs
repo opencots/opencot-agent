@@ -1,3 +1,4 @@
+import {firstFolder} from './folders.mjs'
 import { availableHome, bootstrapEntry, claimBot, workspaceBoundary } from './instances.mjs'
 import { mkdir, readFile, realpath, stat, writeFile, rename, readdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -196,7 +197,7 @@ export async function initialize(home, flags, storeKey, expected) {
     const config = validate({
       product: 'opencot-agent', version: 1, baseUrl: url, model: flags.model || 'qwen2.5:7b', auth,
       ...(flags.source??{name:previous?.name}),catalog:previous?.catalog||[],
-      workspace: resolve(flags.workspace || join(home, 'workspace')),
+      workspace: resolve(flags.workspace || previous?.workspace || firstFolder(home)),
     })
     workspaceBoundary(home,config.workspace)
     await mkdir(config.workspace, { recursive: true, mode: 0o700 })

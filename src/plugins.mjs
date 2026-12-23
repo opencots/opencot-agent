@@ -463,6 +463,8 @@ export class Plugins {
         // issue local commands, inspect model configuration or approve actions.
         if(!group&&!adapter){
           const quoted=binding.channel==='feishu'?this.vault.open(row.route,binding.id)?.quoted:undefined
+          const folder=this.tasks.folders?.prompt(binding.channel,row.session,message.text)
+          if(folder)return finish(folder)
           const answer=this.work?.answer(binding.id,row.session,message.text,quoted)||this.work?.desk?.who(message.text)
           if(answer)return finish(answer)
           const project=this.tasks.dispatch?.projects?.inbound(binding.channel,binding.id,row.session,message.text,row.run)

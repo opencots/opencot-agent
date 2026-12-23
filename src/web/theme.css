@@ -550,3 +550,19 @@ footer {padding-top:18px}
 form:has([name=useRoles]:checked) .single-model { display:none }
 .role-fields select { max-width:100%; min-width:0 }
 .role-summary p { overflow-wrap:anywhere; margin:5px 0 }
+.folders {display:grid;gap:12px;min-width:0}
+.folders h2 {margin:0}
+.folders small {color:var(--muted);line-height:1.6}
+.folder-item,.folder-add {display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.folder-item {border-top:1px solid var(--line);justify-content:space-between;padding:13px 0}
+.folder-item>div:first-child {min-width:0;flex:1 1 260px;overflow-wrap:anywhere}
+.folder-item>div:last-child {display:flex;align-items:center;gap:14px}
+.folders .btn.text {padding:8px 10px}
+.folders [data-folder=remove] {color:#b94934}
+.folder-item b {font-size:15px}
+.folder-item span,.folder-item small {padding:4px 8px;font-size:12px;margin-left:9px;border-radius:8px;background:#74859212}
+.folder-item span {color:var(--brand);background:#28a88916}
+.folder-item [dir=ltr] {margin-top:5px;color:var(--muted);font-size:13px;line-height:1.55}
+.folder-add {padding:12px;background:#8293ae0d;border-radius:12px}
+#folder-path {min-width:0;flex:1 1 280px}
+@media(max-width:580px){.folder-add .btn {padding:8px 5px;font-size:13px}.folder-item {gap:3px}}

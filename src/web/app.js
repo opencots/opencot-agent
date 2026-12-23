@@ -2,6 +2,7 @@
 import {containsFiles,transferredFiles,defaultPrompt} from '../attachments.mjs'
 import {setupCard} from './setup.js'
 import {ownerPanel} from './owner.js'
+import {folderView} from './folders.js'
 import { inboxView } from './inbox.js'
 import { marketPanel } from './market.js'
 import { dispatchPanel } from './dispatch.js'
@@ -416,6 +417,7 @@ const select = (label,name,value,opts) =>
 const save = title => `<button type="submit" class="btn primary">${icon('check',16)}${title}</button>`
 const modelPanel=createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blank,heading,power,open,
   confirmAction,notify,showError,stamp,refresh:()=>sync(true),active:()=>!!session,dialog:dialogs})
+const folderPanel=folderView({api,esc,notify,icon})
 function settings() {
   const {config:c,instance:n}=data
   const auth = { none:'无需密钥',env:'环境变量' }
@@ -423,11 +425,12 @@ function settings() {
   if(c?.auth==='account') auth.account='OpenCoT ID'
   const stop = n.state !== 'stopped'
   const reason = remote?'模型、工作区和认证方式仅可在本机控制台修改。':c?.auth==='account'?'请在「账号与模型」中管理账号模型。':c?.bound?'请先在终端解除 Telegram 绑定。': service?.installed?'请先在终端卸载此实例的 Windows 服务，再更改模型配置。':
-    stop?'请先停止实例，再更改模型或工作区。':''
+    stop?'请先停止实例，再更改模型连接。':''
   const memory=n.memory
   return heading(c?'实例配置':'设置第一个实例',c?'管理模型连接、工作区与记忆维护时间。':'填写兼容 OpenAI 的模型服务信息，保存后启动智能体。',c?power():'',c?badge(n.state):'')+
+    (c&&!remote?folderPanel.panel(data):'')+
     `<div class="split forms"><section class="panel">
-    <div class="panel-top"><h2>模型与工作区</h2>${!remote?'<button class="btn text" data-page="models">管理账号与模型 →</button>':''}</div>
+    <div class="panel-top"><h2>模型连接</h2>${!remote?'<button class="btn text" data-page="models">管理账号与模型 →</button>':''}</div>
     ${reason?`<div class="note">${icon('shield')}${reason}</div>`:''}
     <form id="config" data-revision="${esc(c?.revision)}"><fieldset ${reason?'disabled':''}>
       ${field('模型服务地址','baseUrl',c?.baseUrl??'http://127.0.0.1:11434/v1','type="url" required maxlength="2048"','本机服务支持 HTTP，远程地址需要 HTTPS。')}
@@ -435,7 +438,7 @@ function settings() {
       ${select('认证方式','auth',c?.auth??'none',auth)}</div>
       <div id="key-field" ${c?.auth==='stored'?'':'hidden'}>${field('API 密钥','key','','type="password" autocomplete="new-password" maxlength="16384"','密钥交给本机内核加密保存，每次保存需重新输入。')}</div>
       <small id="env-note" ${c?.auth==='env'?'':'hidden'}>保存后请在设有 OPENCOT_AGENT_API_KEY 的终端运行 opencot-agent start。</small>
-      ${field('工作区目录','workspace',c?.workspace,`placeholder="${esc(data.defaultWorkspace)}" maxlength="2048"`,'留空使用默认工作区，或输入已有目录的绝对路径。')}
+      ${c?'<input type="hidden" name="workspace" value="'+esc(c.workspace)+'">':field('基础工作目录','workspace','',`placeholder="${esc(data.defaultWorkspace)}" maxlength="2048"`,'留空使用安装时选定的目录。')+folderPanel.selector(data.platform==='win32'&&!remote)}
       ${reason?'':`<small>${c?'变更模型、认证方式或工作区后，原计划可能被阻止执行。':''}</small><div>${save('保存配置')}</div>`}
     </fieldset></form></section><div class="stack">
     <section class="panel"><h2>本机环境</h2>${rows([['数据目录',data.home],['系统时区',data.zone],
@@ -689,7 +692,7 @@ async function loadWorkspace(quiet=false,range={}) {
       stream.innerHTML=(remote&&result.truncated?'<small>仅展示最近的消息</small>':'')+
         (messages||(notice||result.hasSetup?'':blank('conversation','在这里开始对话')))+
         (cardNotice?.command?'<article class="mine"><small>你 · 插件与渠道</small><p>'+esc(cardNotice.command)+'</p></article>':'')+
-        (notice?'<article class="model-notice"><small>'+esc(({owner:'主人身份',computer:'电脑操作',goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'):!remote&&notice.kind==='computer'?btn('see-computer','打开电脑操作'): '')+'</article>':'')+
+        (notice?'<article class="model-notice"><small>'+esc(({folder:'工作目录',owner:'主人身份',computer:'电脑操作',goal:'后台目标',model:'会话模型',plugin:'插件与渠道',tool:'工具结果',thread:'会话管理'})[notice.kind]||'智能体')+'</small><p>'+esc(notice.text)+'</p>'+(!remote&&notice.kind==='folder'?'<button class="btn text" data-page="settings">管理工作目录</button>':!remote&&notice.kind==='goal'?btn('see-goals','查看后台目标'):!remote&&notice.kind==='computer'?btn('see-computer','打开电脑操作'): '')+'</article>':'')+
         (waiting||result.busy?'<small>智能体正在处理消息…</small>':'')+(waiting&&!remote?chatUI().timeline():'')
       if(waiting&&!remote)chatUI().mount(true)
       if(follow)bottom()
@@ -840,6 +843,7 @@ for(const event of ['dragenter','dragover','drop','paste'])document.addEventList
   const pane=$('.ib-pane')
   if(event==='paste'&&!pane?.contains(e.target)&&e.target!==document.body)return
   e.preventDefault()
+  if($('.channel-mode'))return notify('渠道直接回复目前仅支持文字。',true)
   const inPane=pane&&(event==='paste'||pane.contains(e.target))&&!dialogs.open
   if(event==='dragover'||event==='dragenter'){
     e.dataTransfer.dropEffect=inPane&&!remote?'copy':'none'
@@ -875,6 +879,7 @@ function render() {
     return
   }
   $('#main').innerHTML = ({workbench:()=>board.page(data),overview,market:market.page,dispatch:queue.page,library:library.page,fleet:fleet.page,plugins:ext.page,models:()=>modelPanel.page(data,service), tasks:taskPage,health:monitoring,settings,maintenance,security})[page]()
+  if(page==='settings'&&!remote)folderPanel.mount()
   fitChart()
 }
 function fitChart() {

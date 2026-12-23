@@ -6,6 +6,12 @@ export function upgradeMail(db){
   for(const column of ['urgent','retries','nextRetry']){
     if(!cols.has(column))db.exec('ALTER TABLE mail ADD COLUMN '+column+' INTEGER NOT NULL DEFAULT 0')
   }
+  if(!cols.has('received'))db.exec('ALTER TABLE mail ADD COLUMN received INTEGER')
+  db.exec(`CREATE TRIGGER IF NOT EXISTS mail_received AFTER INSERT ON mail WHEN NEW.received IS NULL
+    BEGIN UPDATE mail SET received=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE seq=NEW.seq; END`)
+  if(cols.has('payload'))db.exec(`CREATE INDEX IF NOT EXISTS mail_thread ON mail(binding,
+    json_array(json_extract(payload,'$.conversationKind'),json_extract(payload,'$.conversationId'),
+    coalesce(json_extract(payload,'$.topic'),'')),seq)`)
   if(!cols.has('tracker'))db.exec('ALTER TABLE mail ADD COLUMN tracker TEXT')
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS mail_tracker ON mail(tracker) WHERE tracker IS NOT NULL')
   db.exec("CREATE INDEX IF NOT EXISTS mail_lanes ON mail(binding,urgent,session,seq) WHERE dispatch IS NULL AND state IN ('queued','running','reply','sending')")

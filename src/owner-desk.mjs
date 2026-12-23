@@ -273,7 +273,7 @@ export class OwnerDesk {
       this.transition(r,'denied',via);this.recordStep(r,'denied',{decision:'denied'})
       return {ok:true}
     }
-    ensure(action==='resume'&&v.workspace===this.tasks.config.workspace,stale)
+    ensure(action==='resume'&&v.workspace===(this.tasks.folders?.current()??this.tasks.config.workspace),stale)
     const {path,before,after,content,originalSha256}=v.details
     const plan=prepareFile(v.workspace,v.tool,v.tool==='work_create'?{path,content}:{path,before,after})
     ensure(plan.review.originalSha256===originalSha256&&plan.review.targetVersion===v.details.targetVersion,'原文件已变化，需重新发起任务。')

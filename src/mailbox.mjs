@@ -30,6 +30,24 @@ export class Mailbox {
       CREATE TABLE IF NOT EXISTS pushes(
         id INTEGER PRIMARY KEY, binding TEXT NOT NULL, dispatch TEXT NOT NULL, UNIQUE(binding,dispatch));
       CREATE INDEX IF NOT EXISTS outbox_origin ON outbox(binding,mid);
+      CREATE TABLE IF NOT EXISTS channel_order(seq INTEGER PRIMARY KEY,binding TEXT,side TEXT,ref INTEGER,
+        at INTEGER, UNIQUE(side,ref));
+      CREATE INDEX IF NOT EXISTS channel_order_binding ON channel_order(binding,seq);
+      CREATE TRIGGER IF NOT EXISTS channel_in AFTER INSERT ON inbox BEGIN
+        INSERT INTO channel_order(binding,side,ref,at) VALUES(NEW.binding,'in',NEW.id,CAST(unixepoch('subsec')*1000 AS INTEGER));
+      END;
+      CREATE TRIGGER IF NOT EXISTS channel_out AFTER INSERT ON outbox BEGIN
+        INSERT INTO channel_order(binding,side,ref,at) VALUES(NEW.binding,'out',NEW.id,CAST(unixepoch('subsec')*1000 AS INTEGER));
+      END;
+      -- Older mail has no common clock. Preserve the order of inbound turns,
+      -- insert their replies after each turn and retain standalone pushes.
+      INSERT OR IGNORE INTO channel_order(binding,side,ref,at)
+        SELECT binding,side,ref,at FROM (
+          SELECT binding,'in' side,id ref,started at,id turn FROM inbox
+          UNION ALL
+          SELECT o.binding,'out',o.id,NULL,coalesce(i.id,9223372036854775807) FROM outbox o
+          LEFT JOIN inbox i ON i.binding=o.binding AND i.mid=o.mid
+        ) WHERE NOT EXISTS(SELECT 1 FROM channel_order) ORDER BY turn,side,ref;
     `)
     // A crash between send and acknowledgment has an unknown outcome.
     this.run("UPDATE outbox SET state='uncertain' WHERE binding=? AND state='sending'")

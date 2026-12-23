@@ -198,7 +198,7 @@ namespace OpenCoT {
             string name = null;
             try {
                 using (var dialog = new Form { Text = "新建智能体", BackColor = Color.White, Font = Font,
-                    ClientSize = new Size(454,303), StartPosition = FormStartPosition.CenterParent,
+                    ClientSize = new Size(454,371), StartPosition = FormStartPosition.CenterParent,
                     FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false }) {
                     TextAt(dialog,new Label(),"智能体名称",new Rectangle(24,14,360,30),ink,10);
                     var input = new TextBox { Left = 24, Top = 52, Width = 406, MaxLength = 32, Font = new Font("Microsoft YaHei UI",11F) };
@@ -211,15 +211,25 @@ namespace OpenCoT {
                     var petOption = new CheckBox { Text = "启用桌宠", Left = 253, Top = 144, Width = 170, Checked = true };
                     var login = new CheckBox { Text = "登录 Windows 后自动启动", Left = 24, Top = 184, Width = 350 };
                     dialog.Controls.AddRange(new Control[]{desktop, petOption, login});
-                    dialog.CancelButton = Add(dialog,"取消",220,242,84,false,()=>dialog.DialogResult=DialogResult.Cancel);
-                    dialog.AcceptButton = Add(dialog,"创建",318,242,112,true,()=>dialog.DialogResult=DialogResult.OK);
+                    string workspace=null;
+                    var selected = TextAt(dialog,new Label(),"工作目录 · 使用实例默认目录",new Rectangle(24,225,272,60),subtle,9);
+                    Add(dialog,"选择目录",312,225,118,false,()=>{
+                        using (var picker=new FolderBrowserDialog { Description="选择新智能体的工作目录", ShowNewFolderButton=true }) {
+                            if (picker.ShowDialog(dialog)==DialogResult.OK) {
+                                workspace=picker.SelectedPath;
+                                selected.Text=workspace;
+                            }
+                        }
+                    });
+                    dialog.CancelButton = Add(dialog,"取消",220,310,84,false,()=>dialog.DialogResult=DialogResult.Cancel);
+                    dialog.AcceptButton = Add(dialog,"创建",318,310,112,true,()=>dialog.DialogResult=DialogResult.OK);
                     dialog.AutoScaleDimensions = new SizeF(96,96);
                     dialog.AutoScaleMode = AutoScaleMode.Dpi;
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     name = input.Text;
                     bool shortcutEnabled = desktop.Checked, enabled = petOption.Checked, loginEnabled = login.Checked;
                     note.Text = "正在创建智能体…";
-                    await Task.Run(()=>InstanceLauncher.Create(name,shortcutEnabled,loginEnabled,enabled));
+                    await Task.Run(()=>InstanceLauncher.Create(name,shortcutEnabled,loginEnabled,enabled,workspace));
                     if (!closing) InstanceLauncher.Launch("open",name);
                 }
             } catch (Exception e) { ShowError(e); }

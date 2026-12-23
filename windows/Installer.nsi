@@ -67,6 +67,10 @@ Var LoginChoice
 Var ServiceChoice
 Var CurrentInstall
 Var DataRoot
+Var FolderChoice
+Var FolderBtn
+Var FolderLabel
+Var FolderClear
 Var ProfileAction
 Var ProfileName
 Var ProfileInput
@@ -83,6 +87,33 @@ Var NamedLogin
 
 ; The binary is shared. Creating a second profile with the current installer
 ; does not replace running binaries or modify the primary startup preference.
+Function PickFolder
+  Pop $0
+  nsDialogs::SelectFolderDialog "选择新实例的工作目录" "$FolderChoice"
+  Pop $0
+  ${If} $0 == error
+    Return
+  ${EndIf}
+  StrLen $1 $0
+  ${If} $1 < 4
+    MessageBox MB_ICONEXCLAMATION|MB_OK "请使用本机普通文件夹，不能选择磁盘根目录。"
+    Return
+  ${EndIf}
+  StrCpy $1 $0 2
+  ${If} $1 == "\\"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "请选择本机目录。"
+    Return
+  ${EndIf}
+  StrCpy $FolderChoice $0
+  ${NSD_SetText} $FolderLabel "$FolderChoice"
+FunctionEnd
+
+Function DefaultFolder
+  Pop $0
+  StrCpy $FolderChoice ""
+  ${NSD_SetText} $FolderLabel "工作目录 · 使用实例默认目录"
+FunctionEnd
+
 Function OnProfileChange
   Pop $0
   ${NSD_GetText} $ProfileInput $ProfileName
@@ -101,6 +132,23 @@ Function OnProfileChange
   ${EndIf}
   IntOp $2 $2 | $1
   EnableWindow $ProfilePet $2
+  ${If} $1 == ${BST_CHECKED}
+    EnableWindow $FolderBtn 1
+    EnableWindow $FolderClear 1
+  ${ElseIf} ${FileExists} "$DataRoot\config.json"
+    EnableWindow $FolderBtn 0
+    EnableWindow $FolderClear 0
+    ${NSD_SetText} $FolderLabel "工作目录 · 保留原有配置"
+    Return
+  ${Else}
+    EnableWindow $FolderBtn 1
+    EnableWindow $FolderClear 1
+  ${EndIf}
+  ${If} $FolderChoice == ""
+    ${NSD_SetText} $FolderLabel "工作目录 · 使用实例默认目录"
+  ${Else}
+    ${NSD_SetText} $FolderLabel "$FolderChoice"
+  ${EndIf}
 FunctionEnd
 
 Function ProfilePage
@@ -123,15 +171,23 @@ Function ProfilePage
   ${NSD_CreateCheckbox} 144u 57u 144u 14u "登录时自动启动"
   Pop $ProfileLogin
   ${NSD_SetState} $ProfileLogin $NamedLogin
-  ${NSD_CreateRadioButton} 0 80u 100% 14u "安装或升级共享程序，使用原有默认实例"
+  ${NSD_CreateRadioButton} 0 74u 100% 14u "安装或升级共享程序，使用原有默认实例"
   Pop $PrimaryRadio
-  ${NSD_CreateRadioButton} 0 100u 100% 14u "打开管理中心（新建、启停、归档和恢复）"
+  ${NSD_CreateRadioButton} 0 90u 100% 14u "打开管理中心（新建、启停、归档和恢复）"
   Pop $ManagerRadio
   ${If} $CurrentInstall != 1
     ShowWindow $ManagerRadio ${SW_HIDE}
   ${EndIf}
-  ${NSD_CreateCheckbox} 0 124u 100% 14u "启用桌宠，点击即可聊天（未选时保留原设置）"
+  ${NSD_CreateCheckbox} 0 106u 100% 14u "启用桌宠，点击即可聊天（未选时保留原设置）"
   Pop $ProfilePet
+  ${NSD_CreateButton} 0 125u 61u 16u "选择目录…"
+  Pop $FolderBtn
+  ${NSD_OnClick} $FolderBtn PickFolder
+  ${NSD_CreateButton} 64u 125u 40u 16u "默认"
+  Pop $FolderClear
+  ${NSD_OnClick} $FolderClear DefaultFolder
+  ${NSD_CreateLabel} 109u 124u 62% 23u ""
+  Pop $FolderLabel
   ${NSD_SetState} $ProfilePet $PetChoice
   ${If} $ProfileAction == "new"
     ${NSD_Check} $ProfileRadio
@@ -149,7 +205,7 @@ FunctionEnd
 
 Function CreateProfile
   ClearErrors
-  ExecWait '"${APP}" --setup-create "$ProfileName" $NamedDesktop $NamedLogin $PetChoice' $0
+  ExecWait '"${APP}" --setup-create "$ProfileName" $NamedDesktop $NamedLogin $PetChoice "$FolderChoice"' $0
   ${If} ${Errors}
     StrCpy $0 1
     MessageBox MB_ICONSTOP|MB_OK "无法运行已安装的程序，请检查安装目录。"
@@ -414,6 +470,13 @@ Section -Finish
       MessageBox MB_ICONEXCLAMATION|MB_OK "主程序已安装。请在智能体管理中心核对创建结果和选项。"
     ${EndIf}
     Goto profile_done
+  ${EndIf}
+  ${If} $FolderChoice != ""
+  ${AndIfNot} ${FileExists} "$DataRoot\config.json"
+    ExecWait '"${APP}" --setup-workspace "$FolderChoice"' $0
+    ${If} $0 != 0
+      MessageBox MB_ICONEXCLAMATION|MB_OK "请在首次配置时重新核对工作目录。"
+    ${EndIf}
   ${EndIf}
   ${If} $PetChoice == 1
     ExecWait '"${APP}" --setup-pet' $0

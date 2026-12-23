@@ -23,6 +23,7 @@ const allowed = {
     'task.run','task.pause','task.resume','task.add','task.edit','task.cancel'],
 }
 const operations = new Set([
+  ...['list','add','create','remove','use','pick','accept','dismiss'].map(x=>'folders.'+x),
   ...['show','plan','create','approve','pause','resume','cancel','revise'].map(x=>'dispatch.flow-'+x),
   ...['list','show','enable','disable','test','adopt','rollback','forget','preview','start'].map(x=>'dispatch.tool-skill-'+x),
   'dispatch.project',...['list','scores','enable','disable','remove','review','run','evaluate','pause','route','switch','dialog','turn'].map(x=>'runtime.'+x),
@@ -37,7 +38,7 @@ const operations = new Set([
   ...['list','windows','preview','start','resume','show','view','approve','accept','share','replan','stop','cancel','install','launch','virtual','launch-noca','remove','disconnect','open','focus'].map(x=>'computer.'+x),
   ...['list','goal','tracks','follow','hold','unhold','end','diagnose','improve','compare','adopt','mute','inbox','attention','snooze','dismiss','approve','share','lesson','files','preview','submit','write','draft','models','enqueue','show','resume','cancel','save','run','team','reflect','auto','pause','install','enable','disable','rollback','remove'].map(x=>'studio.'+x),
   ...['status','approve','deny','forward','cancel','run','inbox','inspect','read','policy','defer','resume','dismiss'].map(x=>'work.'+x),
-  ...['setup-state','setup-act','pair','poll','bind','refresh','attachment','inject','search','list','install','update','configure','enable','disable','uninstall','probe','tool','rollback','queue','retry'].map(x=>'plugin.'+x),
+  ...['inbox','history','reply','setup-state','setup-act','pair','poll','bind','refresh','attachment','inject','search','list','install','update','configure','enable','disable','uninstall','probe','tool','rollback','queue','retry'].map(x=>'plugin.'+x),
   ...['list','private','shared','forget'].map(x=>'fact.'+x),
   ...['list','add','show','cancel','resume'].map(x=>'plan.'+x),
   ...['status','policy','compact','rotate'].map(x=>'thread.'+x),...allowed.owner, 'login','configure','devices','grant','revoke',
@@ -46,7 +47,7 @@ const operations = new Set([
 export const permitted = (role, op) => roles.includes(role) && allowed[role].includes(op)
 
 export function operation(route, body) {
-  const key = ['runtime','mcp','dispatch','library','fleet','computer','studio','work','plugin','fact','plan','thread','power','backup','task','update','conversation','notes','cloud','models'].includes(route) ?
+  const key = ['folders','runtime','mcp','dispatch','library','fleet','computer','studio','work','plugin','fact','plan','thread','power','backup','task','update','conversation','notes','cloud','models'].includes(route) ?
     route + '.' + (typeof body.action === 'string' ? body.action : '') : route
   return operations.has(key) ? key : 'unknown'
 }

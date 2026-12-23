@@ -219,6 +219,8 @@ export async function openTelegram(home, binding, token, current, transport, tas
         box.run("UPDATE inbox SET state='done' WHERE binding=? AND id=?",row.id)
         return
       }
+      const folder=tasks?.folders?.prompt('telegram',row.session,incoming.message.text)
+      if(folder)return box.finish(row,folder)
       const intro=tasks?.ownerWork?.desk.who(incoming.message.text)
       if(intro)return box.finish(row,intro)
       const project=tasks?.dispatch?.projects?.inbound('telegram',binding.id,row.session,incoming.message.text,row.run)
@@ -291,6 +293,7 @@ export async function openTelegram(home, binding, token, current, transport, tas
 
   const loops = [loop('poll', poll, 100), loop('work', work, 200), loop('send', send, 250)]
   return {
+    mailbox:box,
     snapshot: () => ({ bot: binding.botId, owner: binding.ownerId, verified, lastPoll,
       errors: { ...errors }, ...box.stats() }),
     retry: id => box.retry(id),

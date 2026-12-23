@@ -28,6 +28,11 @@ namespace OpenCoT {
             Assert(Agent.DataRoot == root,"unexpected home");
             Assert(InstanceLauncher.List().Length == 1,"empty list");
             var first = InstanceLauncher.Command("create","小秘书");
+            string folder = Path.Combine(Agent.Root,"test project 工作目录");
+            Directory.CreateDirectory(folder);
+            InstanceLauncher.FirstFolder(first.home,folder);
+            Assert(File.Exists(Path.Combine(first.home,"workspace-default.json")),"workspace not configured");
+            Reject(()=>InstanceLauncher.FirstFolder(first.home,folder));
             var second = InstanceLauncher.Command("create","编程 助手");
             Assert(!first.configured && first.state == "stopped","fresh profile");
             Assert(first.home == Path.Combine(root,"instances","小秘书"),"directory");
