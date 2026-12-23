@@ -4,10 +4,13 @@ import {basename,dirname,isAbsolute,join,parse,relative,resolve,sep} from 'node:
 import {homedir,tmpdir} from 'node:os'
 import {randomBytes,randomUUID} from 'node:crypto'
 import {instanceRoot,workspaceBoundary,bootstrapEntry} from './instances.mjs'
+import {folderIntent} from './folder-intent.mjs'
+import {checkSession} from './workspace.mjs'
 import {ensure,workspacePath,snapshot} from './work-files.mjs'
 
 const same=(a,b)=>relative(a,b)===''
 const inside=(a,b)=>{const d=relative(a,b);return d!=='..'&&!d.startsWith('..'+sep)&&!isAbsolute(d)}
+const unavailable='该工作目录不可用或已被替换，请重新核对。'
 const denied='请选择本机普通目录，请避开磁盘根目录、系统和实例数据、隐藏目录、链接与保留名称。'
 const file=home=>join(home,'workspace-default.json')
 function validate(home,input,create=false){
@@ -64,10 +67,12 @@ export class Folders{
     this.home=home
     this.db=tasks.db
     this.base=tasks.config.workspace
+    this.profile=tasks.profile
     this.blocked=blocked
     this.requests=new Map()
     this.db.exec(`CREATE TABLE IF NOT EXISTS workspace_folders(base TEXT,id TEXT PRIMARY KEY,path TEXT,fingerprint TEXT);
       CREATE TABLE IF NOT EXISTS workspace_paused_tools(session TEXT, tool TEXT, PRIMARY KEY(session,tool));
+      CREATE TABLE IF NOT EXISTS workspace_session(base TEXT NOT NULL,profile TEXT NOT NULL,session TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(base,profile,session));
       CREATE TABLE IF NOT EXISTS workspace_selection(base TEXT PRIMARY KEY,id TEXT);`)
   }
   paused(session,tool){
@@ -80,47 +85,82 @@ export class Folders{
   roots(){
     return [{id:'base',path:this.base},...this.db.prepare('SELECT id,path,fingerprint FROM workspace_folders WHERE base=? ORDER BY rowid').all(this.base)]
   }
-  selected(){return this.db.prepare('SELECT id FROM workspace_selection WHERE base=?').get(this.base)?.id||'base'}
+  bound(session){
+    if(!session)return
+    return this.db.prepare('SELECT id FROM workspace_session WHERE base=? AND profile=? AND session=?').get(this.base,this.profile,session)?.id
+  }
+  selected(session){
+    return this.bound(session)??this.db.prepare('SELECT id FROM workspace_selection WHERE base=?').get(this.base)?.id??'base'
+  }
+  // Only the local chat handler may bind its own lane. A pinned base is
+  // different from inheriting a later change to the instance default.
+  bind(session,row){
+    checkSession(session)
+    if(!row){
+      this.db.prepare('DELETE FROM workspace_session WHERE base=? AND profile=? AND session=?').run(this.base,this.profile,session)
+      return
+    }
+    this.check(row)
+    this.db.prepare('INSERT OR REPLACE INTO workspace_session VALUES(?,?,?,?)').run(this.base,this.profile,session,row.id)
+  }
+  // Attach display names without validating every filesystem path for
+  // every conversation, or returning absolute paths to the inbox.
+  decorate(sessions){
+    const roots=new Map(this.roots().map(r=>[r.id,basename(r.path)]))
+    const bindings=new Map(this.db.prepare('SELECT session,id FROM workspace_session WHERE base=? AND profile=?')
+      .all(this.base,this.profile).map(r=>[r.session,r.id]))
+    for(const item of sessions){
+      const id=bindings.get(item.name)
+      if(id)item.boundFolder=id==='base'?'基础目录':roots.get(id)||'目录不可用'
+    }
+  }
+  view(session){
+    const id=this.selected(session)
+    if(id==='base')return {folder:'',folderBound:!!this.bound(session)}
+    const row=this.roots().find(r=>r.id===id)
+    return {folder:row?basename(row.path):'目录不可用',folderBound:!!this.bound(session)}
+  }
   check(row){
     ensure(row,'请重新选择工作目录。')
     if(row.id==='base')return this.base
     ensure(identity(validate(this.home,row.path))===row.fingerprint,'目录已被替换，请重新添加。')
     return row.path
   }
-  current(){
-    const id=this.selected()
+  current(session){
+    const id=this.selected(session)
     return id==='base'?this.base:this.check(this.roots().find(r=>r.id===id))
   }
   list(){
     const current=this.selected()
+    const count=new Map(this.db.prepare('SELECT id,count(*) AS n FROM workspace_session WHERE base=? GROUP BY id').all(this.base).map(r=>[r.id,r.n]))
     const folders=this.roots().map(row=>{
       let available=true
       try{this.check(row)}catch{available=false}
-      return {id:row.id,path:row.path,name:basename(row.path),active:row.id===current,available}
+      return {id:row.id,path:row.path,name:basename(row.path),active:row.id===current,available,bindings:count.get(row.id)||0}
     })
     const requests=[]
     for(const [key,r] of this.requests){
       if(r.expires<=Date.now())this.requests.delete(key)
-      else requests.push({key,source:r.source,path:r.path,action:r.action})
+      else requests.push({key,source:r.source,path:r.path,action:r.action,use:r.use,session:r.use?r.session:undefined})
     }
     return {folders,requests}
   }
-  command(action,o={}){
+  command(action,o={},originSession){
     if(action==='list')return this.list()
     ensure(o.confirm===true,'请先确认工作目录操作。')
     if(action==='accept'||action==='dismiss'){
       const item=this.requests.get(o.key)
       ensure(item&&item.expires>Date.now(),'请求已失效。')
-      if(action==='accept')this.command(item.action,{confirm:true,path:item.path})
+      if(action==='accept'){
+        if(item.use&&originSession!==item.session)ensure(!this.blocked(item.session),'该会话正在运行，请稍后确认。')
+        this.register(item.action,item.path,item.use?item.session:null)
+      }
       this.requests.delete(o.key)
       return this.list()
     }
     const roots=this.roots()
     if(action==='create'||action==='add'){
-      ensure(roots.length<65,'最多添加 64 个工作目录。')
-      const path=validate(this.home,o.path,action==='create')
-      ensure(!roots.some(r=>same(r.path,path)),'目录已在列表中。')
-      this.db.prepare('INSERT INTO workspace_folders VALUES(?,?,?,?)').run(this.base,randomUUID(),path,identity(path))
+      this.register(action,o.path)
     }else{
       ensure(!this.blocked(),'当前有本机任务或审批进行中，请稍后切换。')
       const row=roots.find(r=>r.id===o.id)
@@ -130,37 +170,95 @@ export class Folders{
         this.db.prepare('INSERT OR REPLACE INTO workspace_selection VALUES(?,?)').run(this.base,row.id)
       }else{
         ensure(action==='remove'&&row.id!=='base'&&row.id!==this.selected(),'请先切换到其他目录。')
+        ensure(!this.db.prepare('SELECT 1 FROM workspace_session WHERE base=? AND id=?').get(this.base,row.id),'仍有会话绑定此目录，请先在对应会话解除绑定。')
         this.db.prepare('DELETE FROM workspace_folders WHERE base=? AND id=?').run(this.base,row.id)
       }
     }
     return this.list()
   }
-  prompt(source,session,prompt){
-    const text=prompt.trim().replace(/[。！]$/,'')
+  register(action,input,session){
+    const roots=this.roots()
+    ensure(roots.length<65,'最多添加 64 个工作目录。')
+    if(session)checkSession(session)
+    const path=validate(this.home,input,action==='create')
+    ensure(!roots.some(r=>same(r.path,path)),'目录已在列表中。')
+    const row={id:randomUUID(),path,fingerprint:identity(path)}
+    this.db.exec('SAVEPOINT register_workspace')
+    try{
+      this.db.prepare('INSERT INTO workspace_folders VALUES(?,?,?,?)').run(this.base,row.id,path,row.fingerprint)
+      if(session)this.bind(session,row)
+      this.db.exec('RELEASE register_workspace')
+    }catch(error){
+      this.db.exec('ROLLBACK TO register_workspace; RELEASE register_workspace')
+      throw error
+    }
+  }
+  prompt(source,session,prompt,execute=false){
     const local=source==='local'
-    if(local&&/^(?:列出|查看|显示|我的)?(?:工作目录|工作区目录)(?:列表|有哪些)?[？?]?$/.test(text))
-      return this.list().folders.map(f=>(f.active?'当前 · ':'')+f.path+(f.available?'':'（不可用）')).join('\n')
-    const decision=/^(确认|取消)工作目录 ([a-f0-9]{12})$/.exec(text)
-    if(local&&decision){
-      const item=this.requests.get(decision[2])
+    const intent=folderIntent(prompt)
+    if(!intent)return
+    const {action,key}=intent
+    // A bound channel can request registration. Only local owner chat
+    // chooses a working directory or learns registry contents.
+    if(action==='add'||action==='create'){
+      const {path}=intent
+      if(!isAbsolute(path)||path.length>1024||/[\p{C}]/u.test(path)||/^[\\/]{2}/.test(path)||
+        path.split(/[\\/]/).includes('..')||(process.platform==='win32'&&!/^[a-z]:[\\/]/i.test(path)))
+        return '请提供本机完整路径，例如「把 D:\\Projects\\Demo 加入工作目录并使用」。'
+      const use=local&&intent.use
+      if(local&&action==='add'){
+        const existing=this.roots().find(r=>same(r.path,path))
+        if(existing)return use?this.switchTo(session,existing):'此目录已在列表中。可说「切换到 '+existing.path+'」。'
+      }
+      this.list()
+      if(this.requests.size>=20)return '有多个待确认目录，请先在实例配置中处理。'
+      const code=randomBytes(6).toString('hex')
+      this.requests.set(code,{path,source,session,action,use,expires:Date.now()+600000})
+      return (action==='add'?'准备添加已有目录':'准备新建并添加目录')+'「'+path+'」'+(use?'，并仅在当前会话使用':'')+'。尚未授权。请在 10 分钟内'+
+        (local?'回复「确认工作目录 '+code+'」，或回复「取消工作目录 '+code+'」。':'到本机 Web 控制台「实例配置 → 工作目录」核对并确认。')
+    }
+    if(!local)return
+    if(action==='accept'||action==='dismiss'){
+      const item=this.requests.get(key)
       if(!item||item.source!==source||item.session!==session)return '请在原会话确认，或到实例配置重新添加。'
       try{
-        this.command(decision[1]==='确认'?'accept':'dismiss',{key:decision[2],confirm:true})
-        return decision[1]==='确认'?'已添加工作目录。请在实例配置的工作目录列表点击「使用」。':'已取消，未更改工作目录。'
+        this.command(action,{key,confirm:true},session)
+        if(action==='dismiss')return '已取消，未更改工作目录。'
+        return item.use?'已添加工作目录，当前会话已切换到「'+item.path+'」。':'已添加工作目录。可说「切换到 '+item.path+'」。'
       }catch{return '未能添加，请在实例配置核对路径或重新发起。'}
     }
-    const add=/^(?:请|帮我|请帮我)?(?:把|将)\s*(.+?)\s*(?:加入|添加|设为)(?:到|为)?(?:你的|我的)?(?:工作区目录|工作目录|工作区)$/.exec(text)
-    const cmd=/^(?:请|帮我|请帮我)?(新建|创建|添加)(?:工作区目录|工作目录|工作区)\s*[:：]?\s*(.+)$/.exec(text)
-    if(!cmd&&!add)return
-    const path=(add?.[1]||cmd[2]).trim().replace(/^["“‘'`]|["”’'`]$/g,'')
-    if(!isAbsolute(path)||path.length>1024||/[\p{C}]/u.test(path)||/^[\\/]{2}/.test(path))return '请提供本机完整路径，例如「添加工作目录 D:\\Projects\\Demo」。'
-    const action=add||cmd[1]==='添加'?'add':'create'
-    this.list()
-    if(this.requests.size>=20)return '有多个待确认目录，请先在实例配置中处理。'
-    const key=randomBytes(6).toString('hex')
-    this.requests.set(key,{path,source,session,action,expires:Date.now()+600000})
-    return (action==='add'?'准备添加已有目录':'准备新建并添加目录')+'「'+path+'」。尚未授权。请在 10 分钟内'+
-      (local?'回复「确认工作目录 '+key+'」，或回复「取消工作目录 '+key+'」。':'到本机 Web 控制台「实例配置 → 工作目录」核对并确认。')
+    if(action==='list'){
+      const current=this.selected(session)
+      return (this.bound(session)?'当前会话已独立绑定':'当前会话跟随实例默认目录')+'\n'+
+        this.list().folders.map(f=>(f.id===current?'当前 · ':'')+f.path+(f.active?'（实例默认）':'')+(f.available?'':'（不可用）')).join('\n')
+    }
+    if(action==='reset'){
+      this.bind(session,null)
+      const row=this.roots().find(r=>r.id===this.selected())
+      return '已解除当前会话绑定，跟随实例默认目录「'+(row?.path||'不可用')+'」。'
+    }
+    if(action==='base')return this.switchTo(session,this.roots()[0])
+    const {name}=intent
+    const path=isAbsolute(name)
+    if(path&&(/^[\\/]{2}/.test(name)||name.split(/[\\/]/).includes('..')||
+      process.platform==='win32'&&!/^[a-z]:[\\/]/i.test(name)))return '请使用已登记的完整本机路径。'
+    const roots=this.roots()
+    const matches=roots.filter(r=>path?same(r.path,name):basename(r.path).toLowerCase()===name.toLowerCase())
+    if(!matches.length){
+      if(!intent.explicit&&!path)return
+      return '未找到已登记的项目「'+name+'」。可说「查看工作目录」或「把 完整路径 加入工作目录并使用」。'
+    }
+    if(matches.length!==1)return '有多个同名项目，请用「切换到 完整路径」指定其中一个。\n'+matches.map(r=>r.path).join('\n')
+    const row=matches[0]
+    if(action==='switch')return this.switchTo(session,row)
+    if(execute&&row.id!==this.selected(session))return '执行任务前，请先在本会话说「切换到 '+row.path+'」，核对路径后再执行。'
+    // The original question continues through normal model chat, with
+    // work_text scoped to the exact project, never a synthesized answer.
+    try{this.bind(session,row)}catch{return unavailable}
+  }
+  switchTo(session,row){
+    try{this.bind(session,row)}catch{return unavailable}
+    return '当前会话已切换到「'+row.path+'」。其他会话不变。可说「解除工作目录绑定」恢复跟随实例默认目录。'
   }
 }
 

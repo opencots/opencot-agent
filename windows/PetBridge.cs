@@ -39,6 +39,8 @@ namespace OpenCoT {
     }
     internal sealed class PetData {
         public SetupCard card {get;set;}
+        public string folder {get;set;}
+        public bool folderBound {get;set;}
         public bool hasSetup {get;set;}
         public string[] inputs { get; set; }
         public int ownerPending { get; set; }

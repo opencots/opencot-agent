@@ -299,6 +299,8 @@ namespace OpenCoT {
             }
             subtitle.ForeColor=online?mint:muted;
             subtitle.Text=!online?"离线 · 请在控制台启动":d.accountOffline?"账号暂时无法连接":String.IsNullOrEmpty(d.ownerName)?"在线 · "+PetArt.Names[PetArt.Index(character)]:"在线 · "+(d.ownerName=="本机主人"?d.ownerName:"主人 "+d.ownerName);
+            if(online&&!d.accountOffline&&(d.folderBound||!String.IsNullOrEmpty(d.folder)))
+                subtitle.Text=(d.folderBound?"本会话 · ":"默认目录 · ")+(String.IsNullOrEmpty(d.folder)?"基础目录":d.folder);
             Arrange();
         }
         // An independent non-modal window stays responsive during a chat run.

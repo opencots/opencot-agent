@@ -45,7 +45,7 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     const html=visible.map(s=>{
       const title=s.title||loose(s.name)
       const draft=!inflight.has(s.name)&&drafts.get(s.name)
-      const subtitle=draft?'[草稿] '+draft.slice(0,56):s.snippet||(s.name==='main'?'常用对话':s.name===title?'个人会话':s.name)
+      const subtitle=draft?'[草稿] '+draft.slice(0,56):(s.boundFolder?'['+s.boundFolder+'] ':'')+(s.snippet||(s.name==='main'?'常用对话':s.name===title?'个人会话':s.name))
       const state=[s.waiting?'待审批':s.busy||inflight.has(s.name)?'正在回复':'',s.alerts?'有通知':s.unread?'未读':''].filter(Boolean).join(' · ')
       const group=s.pinned?'置顶':new Date(s.updated).toDateString()===today?'今天':'更早'
       const label=query||groups.has(group)?'':'<small class="ib-group">'+group+'</small>'
@@ -71,7 +71,9 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     name.textContent=result.title||loose(active)
     name.title=active
     const space=find('#ib-space')
-    space.textContent=find('.ib-identity b').textContent+' · '+(result.folder||'个人会话')
+    const folder=result.folder||(result.folderBound?'基础目录':'个人会话')
+    space.textContent=find('.ib-identity b').textContent+' · '+folder+(result.folderBound?' · 会话绑定':'')
+    space.title=result.folderBound?'当前会话使用 '+folder+'。发送「解除工作目录绑定」可跟随实例默认目录。':space.textContent
     fill(list.sessions,list.channels)
     const item=rows.find(s=>s.name===active)
     if(item&&result.title){item.title=result.title;draw()}

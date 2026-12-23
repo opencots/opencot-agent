@@ -84,8 +84,8 @@ export function companion(home,ask=request){
     }
     if(op==='sessions'){
       const {sessions}=await ask(home,'conversation',{action:'list'})
-      return {items:sessions.map(({name,title,unread,snippet,updated,archived})=>({id:name,title:(unread?'●  ':'')+(archived?'[归档] ':'')+(title||name),
-        detail:[updated?new Date(updated).toLocaleString('zh-CN',{hour12:false}):'',snippet?.slice(0,25)].filter(Boolean).join(' · ')}))}
+      return {items:sessions.map(({name,title,unread,snippet,updated,archived,boundFolder})=>({id:name,title:(unread?'●  ':'')+(archived?'[归档] ':'')+(title||name),
+        detail:[boundFolder,updated?new Date(updated).toLocaleString('zh-CN',{hour12:false}):'',snippet?.slice(0,25)].filter(Boolean).join(' · ')}))}
     }
     checkSession(session)
     if(op==='setup-state'||op==='setup-act'){
@@ -93,8 +93,8 @@ export function companion(home,ask=request){
     }
     if(op==='seen')return ask(home,'conversation',{action:'seen',session,options:{rev:changes?.rev}})
     if(op==='history'||op==='models'){
-      const {messages,chatModel,rev,boot,busy,hasSetup}=await ask(home,'conversation',{action:'history',session})
-      if(op==='history')return {rev,boot,busy,hasSetup,messages:messages.map(({role,text,id,choices,task,unanswered,control})=>({
+      const {messages,chatModel,rev,boot,busy,hasSetup,folder,folderBound}=await ask(home,'conversation',{action:'history',session})
+      if(op==='history')return {rev,boot,busy,hasSetup,folder,folderBound,messages:messages.map(({role,text,id,choices,task,unanswered,control})=>({
         role,id,kind:control,choices,taskId:task?.id,retry:unanswered?text:undefined,
         text:unanswered?text+'\n['+({cancelled:'已停止',interrupted:'已中断'}[unanswered]||'发送失败')+' · 未收到完整回复]':text
       }))}

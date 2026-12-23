@@ -199,7 +199,7 @@ export class PersonalMemory{
     if(!channel&&!safeSession(session))return
     const source=channel?'主人私聊 · '+channel:displaySource(session)
     const input=text.trim()
-    if(!this.tasks.folders||this.tasks.folders.selected()==='base'){
+    if(channel||!this.tasks.folders||this.tasks.folders.selected(session)==='base'){
       const reply=this.recall.answer(input,channel,session)
       if(reply)return reply
     }

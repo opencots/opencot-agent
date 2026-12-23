@@ -112,6 +112,8 @@ namespace OpenCoT {
                     var signin=Field<LinkLabel>(chat,"relogin");
                     var invokeLogin=typeof(LinkLabel).GetMethod("OnLinkClicked",BindingFlags.Instance|BindingFlags.NonPublic);
                     for(int n=0;n<2;n++)invokeLogin.Invoke(signin,new object[]{new LinkLabelLinkClickedEventArgs(signin.Links[0])});
+                    chat.Status(new PetData{state="ready",folder="North",folderBound=true});
+                    Require(Field<Label>(chat,"subtitle").Text.Contains("本会话 · North"),"per-session folder");
                     chat.Status(check);
                     Require(loginClicks==1&&draft.Text=="续期保留草稿"&&!Field<bool>(chat,"loginNeeded"),"login handoff");
                     draft.Text="草稿待确认";

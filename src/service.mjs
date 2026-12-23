@@ -192,7 +192,7 @@ export async function serve(home, report, transport, host, system) {
       const model=chatModels.current('agent-'+session)
       const job=!host?work.status(session):null
       const owner=host?null:work.desk.list()
-      return {state,hasSetup:plugins.setup.cards.has(session),ownerPending:owner?.pending.length||0,ownerName:owner?.owner,loginNeeded:owner?.login,accountOffline:owner?.offline,...inbox.view(session),busy:busy.has(session),canRun:!host,taskId:job?.id,approvalId:job?.pending?.id,draftId,draftSent:inbox.sent(session,draftId),workState:job?.pending?'waiting':job?.state||'idle',model:model.unavailable?'':model.source?.model||'',...activity(tasks,work,telegram)}
+      return {state,...tasks.folders?.view(session),hasSetup:plugins.setup.cards.has(session),ownerPending:owner?.pending.length||0,ownerName:owner?.owner,loginNeeded:owner?.login,accountOffline:owner?.offline,...inbox.view(session),busy:busy.has(session),canRun:!host,taskId:job?.id,approvalId:job?.pending?.id,draftId,draftSent:inbox.sent(session,draftId),workState:job?.pending?'waiting':job?.state||'idle',model:model.unavailable?'':model.source?.model||'',...activity(tasks,work,telegram)}
     }
     if(method==='progress'){
       if(remote)throw Error('仅限本机对话。')
@@ -333,6 +333,7 @@ export async function serve(home, report, transport, host, system) {
       if(!remote&&action==='list'){
         const origin=!host&&work.desk.list()
         result.sessions=inbox.list(result.sessions).map(s=>({...s,busy:busy.has(s.name),waiting:!!work.live.get(s.name)?.pending||!!(s.name==='main'&&origin?.pending.length),alerts:s.name==='main'?origin?.messages.length:0}))
+        tasks.folders?.decorate(result.sessions)
         result.channels=conversationSources(plugins.list(),telegram?.snapshot())
       }
       if (!remote && action==='history') {
@@ -347,7 +348,7 @@ export async function serve(home, report, transport, host, system) {
           }
         }
         Object.assign(result,inbox.view(session))
-        if(tasks.folders&&tasks.folders.selected()!=='base')result.folder=tasks.folders.list().folders.find(f=>f.active)?.name
+        if(tasks.folders)Object.assign(result,tasks.folders.view(session))
         result.hasSetup=plugins.setup.cards.has(session)
         await chatModels.refreshInputs(core)
         result.chatModel=chatModels.view('agent-'+session)
@@ -402,7 +403,7 @@ export async function serve(home, report, transport, host, system) {
         if (remote && parseModelCommand(prompt)) throw new Error('模型切换仅限本机或已绑定的主人私聊。')
         if (!remote && !postId && !upload && !quote && !session.startsWith('probe-')) {
           // Keep the CLI --execute review and receipt contract for headless callers.
-          const folder=tasks.folders?.prompt('local',session,prompt)
+          const folder=tasks.folders?.prompt('local',session,prompt,execute)
           if(folder)return {session,reply:folder,control:'folder'}
           const setup=(!execute||requestId)&&plugins.setup.plan(session,prompt)
           if(setup)return {session,reply:setup,control:'plugin',setupCommand:true}
@@ -452,7 +453,7 @@ export async function serve(home, report, transport, host, system) {
         })
         if(session.startsWith('probe-'))return await chat(instance,session,prompt,300_000,selection)
         const cursor=remote?continuity.thread(thread):await continuity.manage(instance,thread,'auto')
-        const project=!remote&&!postId&&tasks.folders?.selected()!=='base'&&!!tasks.folders
+        const project=!remote&&!postId&&!!tasks.folders&&(tasks.folders.selected(session)!=='base'||tasks.folders.bound(session)==='base')
         const consult=tasks.personal&&!remote&&!postId&&!upload&&!quote&&!project&&!execute&&/(?:记忆|回忆|我之前|上次我|还记得|remember|recall)/iu.test(prompt)
         const turn=execute||project||consult?work.start(instance,session,cursor.target,prompt,selection,!execute):null
         let executionState='interrupted'
@@ -502,7 +503,7 @@ export async function serve(home, report, transport, host, system) {
       releaseBot=reserveAccount(home,'telegram',config.telegram)
       telegram = await openTelegram(home, config.telegram, token, current, transport, tasks, chatModels)
     }
-    if(!host)tasks.folders=new Folders(home,tasks,()=>!!busy.size||!!work?.live.size)
+    if(!host)tasks.folders=new Folders(home,tasks,name=>name?busy.has(name)||work?.live.has(name):!!busy.size||!!work?.live.size)
     plugins=tasks.plugins=new Plugins(home,tasks,chatModels,current,()=>telegram)
     if(!host)plugins.mcp=new Mcp(tasks)
     if(!host)plugins.engines=new Engines(tasks)
