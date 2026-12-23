@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Set OPENCOT_PREVIOUS_CLI to a trusted 0.9.47 installation for a cross-version run.
+// Set OPENCOT_PREVIOUS_CLI to a trusted 0.9.48 installation for a cross-version run.
 // Both binaries share only a disposable profile and a local mock provider.
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
@@ -8,7 +8,7 @@ import test from 'node:test'
 import {sandbox} from './fixture.mjs'
 
 const previous=process.env.OPENCOT_PREVIOUS_CLI
-test('0.9.47 approved notes, nightly policy, session and pending batch survive migration',{skip:!previous,timeout:60000},async t=>{
+test('0.9.48 approved notes, nightly policy, session and pending batch survive migration',{skip:!previous,timeout:60000},async t=>{
   const x=await sandbox(t)
   async function old(args){
     const env={...process.env,OPENCOT_AGENT_HOME:x.home,NO_PROXY:'127.0.0.1'}
@@ -23,7 +23,7 @@ test('0.9.47 approved notes, nightly policy, session and pending batch survive m
   }
   await old([...x.init,'--auth','none'])
   await old(['start'])
-  assert.equal((await old(['status'])).version,'0.9.47')
+  assert.equal((await old(['status'])).version,'0.9.48')
   await old(['memory','add','项目：北风工程：等待测试'])
   await old(['studio','auto'])
   await old(['chat','决策：春季发布使用蓝色封面','--session','release'])
@@ -31,7 +31,7 @@ test('0.9.47 approved notes, nightly policy, session and pending batch survive m
   await old(['fact','private',candidate.id])
   await old(['stop'])
   await x.run(['start'])
-  assert.equal((await x.run(['status'])).version,'0.9.48')
+  assert.equal((await x.run(['status'])).version,'0.9.49')
   const info=await x.run(['library','list'])
   assert.equal(info.reflection.nightly,true)
   assert.equal(info.reflection.enabled,true)

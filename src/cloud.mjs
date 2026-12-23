@@ -16,7 +16,7 @@ export function loginAddress(raw) {
   const callback=URL.parse(p.get('redirect_uri'))
   if (p.size!==9 || new Set(p.keys()).size!==9 || p.get('client_id')!=='opencot-agent' ||
       p.get('response_type')!=='code' || p.get('code_challenge_method')!=='S256' ||
-      p.get('scope')!=='openid profile' || p.get('prompt')!=='consent' ||
+      p.get('scope')!=='openid profile offline_access' || p.get('prompt')!=='consent' ||
       !['nonce','state','code_challenge'].every(k=>/^[a-zA-Z0-9_-]{43}$/.test(p.get(k)||'')) ||
       !callback || Number(callback.port)<1024 ||
       p.get('redirect_uri')!=='http://127.0.0.1:'+callback.port+'/callback') throw unavailable()
@@ -27,7 +27,7 @@ function accountView(data) {
   if (data.cancelled===true) return {signedIn:false,cancelled:true}
   if (data.signedIn===false) return {signedIn:false,expired:!!data.expired,pending:!!data.pending}
   if (!data.signedIn || !id(data.accountId)) throw unavailable()
-  return {signedIn:true,accountId:data.accountId,displayName:clean(data.displayName),canBind:!!data.canBind,
+  return {signedIn:true,offline:data.offline===true,accountId:data.accountId,displayName:clean(data.displayName),canBind:!!data.canBind,
     current:id(data.current)?data.current:null,devices:(data.devices||[]).filter(d=>id(d.deviceId)).map(d=>({
       id:d.deviceId,name:clean(d.deviceName),status:clean(d.status),
     })),models:data.accountModels,inputs:data.accountInputs,balance:data.accountBalance}

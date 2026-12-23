@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 OpenCoT contributors
+// Modified 2026-12-23 by OpenCoT Agent contributors for opt-in offline authorization and durable rotation.
 // Modified 2026-12-22 by OpenCoT Agent contributors for per-turn media inputs.
 // Modified 2026-12-22 by OpenCoT Agent contributors for the auth.opencot.ai issuer migration.
 // Modified 2026-12-21 by OpenCoT Agent contributors for portal login, isolated identities and wallet queries.
@@ -182,7 +183,7 @@ fn authorize(client: &Client) -> Result<Option<Value>> {
     let mut auth = Url::parse(&format!("{realm}/protocol/openid-connect/auth"))?;
     auth.query_pairs_mut().extend_pairs([
         ("client_id", client_id),
-        ("scope", "openid profile"),
+        ("scope", if client_id == AGENT { "openid profile offline_access" } else { "openid profile" }),
         ("response_type", "code"),
         ("redirect_uri", &redirect),
         ("state", &state),
@@ -269,7 +270,11 @@ fn authorize(client: &Client) -> Result<Option<Value>> {
         field(&profile, "sub")? == field(&claims, "sub")?,
         "subject mismatch"
     );
-    Ok(Some(json!({"access":access,"refresh":field(&tokens,"refresh_token")?,"clientId":client_id})))
+    let offline = client_id == AGENT && tokens["scope"].as_str().is_some_and(|v| {
+        v.split_ascii_whitespace().any(|scope| scope == "offline_access")
+    });
+    Ok(Some(json!({"access":access,"refresh":field(&tokens,"refresh_token")?,
+        "clientId":client_id,"offline":offline})))
 }
 
 #[cfg(windows)]
@@ -399,6 +404,10 @@ fn http_client() -> Result<Client> {
         .build()?)
 }
 
+fn revoked(code: &Value) -> bool {
+    matches!(code["code"].as_str(), Some("SESSION_REVOKED" | "DEVICE_REVOKED"))
+}
+
 // Serialize refresh-token rotation with the desktop login and sign-out commands.
 fn verify_session(
     db: &Connection,
@@ -445,12 +454,20 @@ fn verify_at(
             if r.status().is_success() {
                 let t: Value = r.json()?;
                 session["access"] = json!(field(&t, "access_token")?);
-                if let Some(v) = t["refresh_token"].as_str() {
+                if let Some(v) = t["refresh_token"].as_str().filter(|v| !v.is_empty()) {
                     session["refresh"] = json!(v);
                 }
+                // The previous refresh token may have been consumed. Persist
+                // the rotation under the existing account lock before /me.
+                // No token is used for a model until /me confirms the owner.
+                save(db, Scope::Account, "cloud-session", session)?;
                 continue;
             }
-            ensure!(r.status().is_client_error(), "offline");
+            let invalid = r.status().as_u16() == 400
+                && r.json::<Value>().is_ok_and(|v| v["error"] == "invalid_grant");
+            ensure!(invalid, "refresh temporarily unavailable");
+        } else {
+            ensure!(revoked(&code), "verification unavailable");
         }
         clear(db)?;
         return Ok(None);
@@ -468,7 +485,7 @@ fn verify_at(
         ensure!(session["accountId"] == id, "account mismatch")
     }
     session["accountId"] = json!(id);
-    if login || retried {
+    if login {
         save(db, Scope::Account, "cloud-session", session)?
     }
     Ok(Some(me))
@@ -738,14 +755,16 @@ fn run(args: &[String]) -> Result<Value> {
             .bearer_auth(field(&session, "access")?)
             .send()
             .is_ok_and(|r| r.status().is_success());
-        let oidc = client
-            .post(format!("{realm}/protocol/openid-connect/logout"))
-            .form(&[
-                ("client_id", session_client(&session)?),
-                ("refresh_token", field(&session, "refresh")?),
-            ])
-            .send()
-            .is_ok_and(|r| r.status().is_success());
+        let client_id = session_client(&session)?;
+        let refresh = field(&session, "refresh")?;
+        let oidc = if client_id == AGENT {
+            client.post(format!("{realm}/protocol/openid-connect/revoke"))
+                .form(&[("client_id", client_id), ("token", refresh),
+                    ("token_type_hint", "refresh_token")])
+        } else {
+            client.post(format!("{realm}/protocol/openid-connect/logout"))
+                .form(&[("client_id", client_id), ("refresh_token", refresh)])
+        }.send().is_ok_and(|r| r.status().is_success());
         return Ok(json!({"signedIn":false,"pending":!(ok&&oidc)}));
     }
     let Some(me) = verify_session(&db, &client, api, &mut session, action == "login")? else {
@@ -771,7 +790,10 @@ fn run(args: &[String]) -> Result<Value> {
     let send = |req: reqwest::blocking::RequestBuilder| -> Result<reqwest::blocking::Response> {
         let response = req.bearer_auth(&access).send()?;
         if response.status().as_u16() == 401 {
-            clear(&db)?;
+            if response.json::<Value>().is_ok_and(|v| revoked(&v)) {
+                clear(&db)?;
+            }
+            return Err(anyhow!("account verification unavailable"));
         }
         Ok(response.error_for_status()?)
     };
@@ -844,7 +866,7 @@ fn run(args: &[String]) -> Result<Value> {
         None
     };
     Ok(
-        json!({"signedIn":true,"accountId":id,"displayName":me["displayName"],"current":session["deviceId"],"canBind":allowed,"devices":devices,"drive":drive,"accountModels":models,"accountInputs":inputs,"accountBalance":balance}),
+        json!({"signedIn":true,"offline":session["offline"] == true,"accountId":id,"displayName":me["displayName"],"current":session["deviceId"],"canBind":allowed,"devices":devices,"drive":drive,"accountModels":models,"accountInputs":inputs,"accountBalance":balance}),
     )
 }
 
@@ -912,6 +934,7 @@ mod tests {
                     200,
                     json!({"access_token":"fresh","refresh_token":"rotated"}),
                 ),
+                ("GET /me", 503, json!({"code":"IDENTITY_UNAVAILABLE"})),
                 ("GET /me", 200, json!({"accountId":"A"})),
                 ("GET /me", 401, json!({"code":"DEVICE_REVOKED"})),
             ] {
@@ -947,10 +970,12 @@ mod tests {
         });
         let client = http_client()?;
         let mut session = json!({"access":"expired","refresh":"old","accountId":"A"});
-        assert!(verify_at(&db, &client, &url, &url, &mut session, false)?.is_some());
+        assert!(verify_at(&db, &client, &url, &url, &mut session, false).is_err());
         let saved = read(&db, Scope::Account, "cloud-session")?.unwrap();
         assert_eq!(saved["refresh"], "rotated");
         assert_eq!(saved["access"], "fresh");
+        session = saved;
+        assert!(verify_at(&db, &client, &url, &url, &mut session, false)?.is_some());
         assert!(verify_at(&db, &client, &url, &url, &mut session, false)?.is_none());
         assert!(read(&db, Scope::Account, "cloud-session")?.is_none());
         server.join().unwrap();

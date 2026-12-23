@@ -108,6 +108,8 @@ test('P8: native PKCE loopback, invalid state, isolated stores and cancellation'
   assert.equal(parsed.search,'')
   parsed.search=parsed.hash.slice(1)
   assert.equal(parsed.searchParams.get('client_id'),'opencot-agent')
+  assert.equal(parsed.searchParams.get('scope'),'openid profile offline_access')
+  assert.throws(()=>loginAddress(loginUrl.replace('offline_access','other')))
   assert.equal(parsed.searchParams.get('code_challenge_method'),'S256')
   assert.ok(!parsed.searchParams.has('code_verifier'))
   assert.throws(()=>loginAddress(loginUrl.replace('dev.opencot.ai','fake.invalid')))
