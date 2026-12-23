@@ -53,7 +53,7 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
         <p>${user.signedIn?'账户余额　'+money(user.balance?.balance)+'　·　'+(user.models?.length??'—')+' 个模型':'登录后可使用平台模型并查看账户余额。'}</p>
         ${user.signedIn?'<small class="account-model-ids">'+(user.models?.length?user.models.map(esc).join(' · '):
           user.models?'当前账号暂无可用模型':'暂时无法读取账户模型，请刷新重试')+'</small>':''}
-        ${user.signedIn?'<small>'+(user.offline?'已授权离线续期，可在退出账号时撤销':'普通登录，重新授权后可离线续期')+'</small>':''}
+        ${user.signedIn?'<small>'+(user.provider==='casdoor'?'Casdoor · ':'')+(user.offline?'已授权离线续期，可在退出账号时撤销':'普通登录，重新授权后可离线续期')+'</small>':''}
         <div class="row">${user.signedIn?(user.offline?'':btn('m-login','重新授权'))+btn('m-wallet','账户用量','logs')+btn('m-devices','管理设备','shield')+btn('m-logout','退出账号',null,'text'):
           data.platform==='win32'?btn('m-login','登录 OpenCoT ID','arrow','primary after'):'账号登录需要 Windows 加密存储'}
           ${tool('refresh','更新账号状态','refresh')}</div>

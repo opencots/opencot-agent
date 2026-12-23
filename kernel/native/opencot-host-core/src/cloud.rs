@@ -5,6 +5,7 @@
 // Modified 2026-12-22 by OpenCoT Agent contributors for the auth.opencot.ai issuer migration.
 // Modified 2026-12-21 by OpenCoT Agent contributors for portal login, isolated identities and wallet queries.
 
+// Modified 2026-12-23 by OpenCoT Agent contributors for provider-bound OIDC sessions.
 //! Local account bridge. Separate from the agent RPC router:
 //! no model tool, remote message or renderer can supply an actor identity.
 mod drive;
@@ -172,6 +173,40 @@ fn read_redirect(stream: &std::net::TcpStream, addr: std::net::SocketAddr, state
     Err(anyhow!("incomplete callback"))
 }
 
+// Retry only connection establishment, not an ambiguous code redemption.
+fn exchange(req: reqwest::blocking::RequestBuilder) -> Result<reqwest::blocking::Response> {
+    let retry = req.try_clone();
+    match req.send() {
+        Err(e) if e.is_connect() && retry.is_some() => {
+            std::thread::sleep(Duration::from_millis(350));
+            Ok(retry.unwrap().send()?)
+        }
+        other => Ok(other?),
+    }
+}
+
+fn contract(realm: &str, doc: &Value) -> Result<String> {
+    ensure!(doc["issuer"] == realm, "unexpected issuer");
+    for (key, leaf) in [("authorization_endpoint","auth"), ("token_endpoint","token"),
+        ("jwks_uri","certs"), ("userinfo_endpoint","userinfo")] {
+        ensure!(doc[key] == format!("{realm}/protocol/openid-connect/{leaf}"), "unexpected endpoint");
+    }
+    let provider = doc.get("opencot_provider").map_or(Some("legacy"), Value::as_str);
+    ensure!(matches!(provider, Some("legacy" | "casdoor")), "unexpected provider");
+    Ok(provider.unwrap().to_string())
+}
+
+fn provider(client: &Client, realm: &str) -> Result<String> {
+    if realm != AGENT_ISSUER { return Ok("legacy".into()); }
+    let doc: Value = exchange(client.get(format!("{realm}/.well-known/openid-configuration")))?
+        .error_for_status()?.json()?;
+    contract(realm, &doc)
+}
+
+fn same_provider(client: &Client, realm: &str, session: &Value) -> Result<bool> {
+    Ok(session["provider"].as_str().unwrap_or("legacy") == provider(client, realm)?)
+}
+
 fn authorize(client: &Client) -> Result<Option<Value>> {
     let realm = issuer();
     let client_id = if agent() { AGENT } else { DESKTOP };
@@ -229,7 +264,8 @@ fn authorize(client: &Client) -> Result<Option<Value>> {
         LoginResult::Denied => return Ok(None),
         LoginResult::Failed => return Err(anyhow!("authorization failed")),
     };
-    let tokens: Value = client
+    let backend = provider(client, realm)?;
+    let tokens: Value = exchange(client
         .post(format!("{realm}/protocol/openid-connect/token"))
         .form(&[
             ("grant_type", "authorization_code"),
@@ -237,15 +273,12 @@ fn authorize(client: &Client) -> Result<Option<Value>> {
             ("redirect_uri", &redirect),
             ("code", &code),
             ("code_verifier", &verifier),
-        ])
-        .send()?
+        ]))?
         .error_for_status()?
         .json()?;
     let jwt = field(&tokens, "id_token")?;
     let kid = decode_header(jwt)?.kid.ok_or_else(|| anyhow!("kid"))?;
-    let keys: JwkSet = client
-        .get(format!("{realm}/protocol/openid-connect/certs"))
-        .send()?
+    let keys: JwkSet = exchange(client.get(format!("{realm}/protocol/openid-connect/certs")))?
         .error_for_status()?
         .json()?;
     let key = DecodingKey::from_jwk(keys.find(&kid).ok_or_else(|| anyhow!("kid"))?)?;
@@ -260,10 +293,8 @@ fn authorize(client: &Client) -> Result<Option<Value>> {
         "invalid id"
     );
     let access = field(&tokens, "access_token")?;
-    let profile: Value = client
-        .get(format!("{realm}/protocol/openid-connect/userinfo"))
-        .bearer_auth(access)
-        .send()?
+    let profile: Value = exchange(client.get(format!("{realm}/protocol/openid-connect/userinfo"))
+        .bearer_auth(access))?
         .error_for_status()?
         .json()?;
     ensure!(
@@ -274,7 +305,7 @@ fn authorize(client: &Client) -> Result<Option<Value>> {
         v.split_ascii_whitespace().any(|scope| scope == "offline_access")
     });
     Ok(Some(json!({"access":access,"refresh":field(&tokens,"refresh_token")?,
-        "clientId":client_id,"offline":offline})))
+        "clientId":client_id,"offline":offline,"provider":backend})))
 }
 
 #[cfg(windows)]
@@ -429,10 +460,8 @@ fn verify_at(
 ) -> Result<Option<Value>> {
     let mut retried = false;
     let me: Value = loop {
-        let r = client
-            .get(format!("{api}/me"))
-            .bearer_auth(field(&session, "access")?)
-            .send()?;
+        let r = exchange(client.get(format!("{api}/me"))
+            .bearer_auth(field(&session, "access")?))?;
         if r.status().is_success() {
             break r.json()?;
         }
@@ -441,16 +470,21 @@ fn verify_at(
         if login {
             return Err(anyhow!("login rejected"));
         }
+        if matches!(code["code"].as_str(), Some("INVALID_TOKEN" | "TOKEN_EXPIRED"))
+            && !same_provider(client, realm, session)? {
+            // Preserve the encrypted login for rollback. Never rotate a grant
+            // at a different identity backend.
+            return Ok(None);
+        }
         if !retried && code["code"] == "TOKEN_EXPIRED" {
             retried = true;
-            let r = client
+            let r = exchange(client
                 .post(format!("{realm}/protocol/openid-connect/token"))
                 .form(&[
                     ("grant_type", "refresh_token"),
                     ("client_id", session_client(session)?),
                     ("refresh_token", field(&session, "refresh")?),
-                ])
-                .send()?;
+                ]))?;
             if r.status().is_success() {
                 let t: Value = r.json()?;
                 session["access"] = json!(field(&t, "access_token")?);
@@ -750,6 +784,9 @@ fn run(args: &[String]) -> Result<Value> {
     };
     if action == "logout" {
         clear(&db)?;
+        if !same_provider(&client, realm, &session).unwrap_or(false) {
+            return Ok(json!({"signedIn":false,"pending":true}));
+        }
         let ok = client
             .post(format!("{api}/auth/logout"))
             .bearer_auth(field(&session, "access")?)
@@ -866,7 +903,7 @@ fn run(args: &[String]) -> Result<Value> {
         None
     };
     Ok(
-        json!({"signedIn":true,"offline":session["offline"] == true,"accountId":id,"displayName":me["displayName"],"current":session["deviceId"],"canBind":allowed,"devices":devices,"drive":drive,"accountModels":models,"accountInputs":inputs,"accountBalance":balance}),
+        json!({"signedIn":true,"provider":session["provider"],"offline":session["offline"] == true,"accountId":id,"displayName":me["displayName"],"current":session["deviceId"],"canBind":allowed,"devices":devices,"drive":drive,"accountModels":models,"accountInputs":inputs,"accountBalance":balance}),
     )
 }
 
@@ -917,6 +954,19 @@ mod tests {
         login_ticket(&db, Some("third")).unwrap();
         login_ticket(&db, None).unwrap();
         assert!(!consume_ticket(&db, "third").unwrap());
+    }
+
+    #[test]
+    fn pinned_identity_contract() {
+        let base = format!("{AGENT_ISSUER}/protocol/openid-connect");
+        let mut d = json!({"issuer":AGENT_ISSUER,"authorization_endpoint":format!("{base}/auth"),
+            "token_endpoint":format!("{base}/token"),"jwks_uri":format!("{base}/certs"),
+            "userinfo_endpoint":format!("{base}/userinfo")});
+        assert_eq!(contract(AGENT_ISSUER,&d).unwrap(),"legacy");
+        d["opencot_provider"]=json!("casdoor");
+        assert_eq!(contract(AGENT_ISSUER,&d).unwrap(),"casdoor");
+        d["token_endpoint"]=json!("https://other.invalid/token");
+        assert!(contract(AGENT_ISSUER,&d).is_err());
     }
 
     #[cfg(windows)]
