@@ -23,7 +23,7 @@ test('0.9.49 approved notes, nightly policy, session and pending batch survive m
   }
   await old([...x.init,'--auth','none'])
   await old(['start'])
-  assert.equal((await old(['status'])).version,'0.9.48')
+  assert.equal((await old(['status'])).version,'0.9.49')
   await old(['memory','add','项目：北风工程：等待测试'])
   await old(['studio','auto'])
   await old(['chat','决策：春季发布使用蓝色封面','--session','release'])
