@@ -2,6 +2,11 @@ name: Verify portable package
 on:
   workflow_dispatch:
     inputs:
+      apple_runner:
+        description: Apple Silicon runner
+        type: choice
+        default: macos-26
+        options: [macos-26, macos-15]
       kernel_run:
         description: Portable kernel run for this kernel tree on main
         required: true
@@ -19,7 +24,7 @@ jobs:
             target: linux-x64
           - os: ubuntu-24.04-arm
             target: linux-arm64
-          - os: macos-15
+          - os: ${{ inputs.apple_runner || 'macos-26' }}
             target: darwin-arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
