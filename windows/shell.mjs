@@ -34,6 +34,7 @@ if(action==='first-folder'){
   const pipe = createInterface({input:process.stdin})
   pipe.on('line', cmd => {
     if (cmd === 'open') console.log(app.renew())
+    else if (cmd === 'login') console.log(app.renew(undefined,true))
     else if(cmd.startsWith('chat ')&&cmd.length<=150000){
       try{console.log(app.renew(JSON.parse(Buffer.from(cmd.slice(5),'base64').toString('utf8'))))}
       catch{console.log('invalid')}

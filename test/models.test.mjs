@@ -144,11 +144,12 @@ test('P8: native PKCE loopback, invalid state, isolated stores and cancellation'
 
 test('P8: account pinning, service isolation, revoked login and offline failover to real BYOK', {skip:!win},async t=>{
   const {home,run,init,calls}=await sandbox(t)
-  const fake=async()=>({signedIn:true,accountId:'fixtureA',displayName:'fixture',access:'private-access',refresh:'private-refresh',
+  const fake=async()=>({signedIn:true,offline:true,accountId:'fixtureA',displayName:'fixture',access:'private-access',refresh:'private-refresh',
     accountModels:['cloud-model'],accountBalance:{currency:'USD',balance:'1.00'},devices:[]})
   const identity=new Identity(home,false,fake)
   const account=await identity.command('status')
   assert.doesNotMatch(JSON.stringify(account),/private-/)
+  assert.equal(account.offline,true)
   const manager=new Models(home,identity)
   await run(init)
   await assert.rejects(manager.command({action:'add',kind:'account',name:'id',model:'not-authorized'}))

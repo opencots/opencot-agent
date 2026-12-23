@@ -56,7 +56,7 @@ export async function serve(home, report, transport, host, system) {
   delete process.env.OPENCOT_AGENT_TELEGRAM_TOKEN
   delete process.env.OPENCOT_AGENT_API_KEY
   delete process.env.OPENCOT_AGENT_FALLBACK_API_KEY
-  let core, timer, watchdog, closeIpc, telegram, tasks, shuttingDown = false
+  let core, timer, watchdog, accountTimer, closeIpc, telegram, tasks, shuttingDown = false
   let releaseBot,health, accepting = false, mutations = 0
   let state = 'starting', lastError, restarts = 0, failures = 0, since
   const busy = new Set()
@@ -121,6 +121,7 @@ export async function serve(home, report, transport, host, system) {
     state = 'stopping'
     clearTimeout(timer)
     clearInterval(watchdog)
+    clearInterval(accountTimer)
     host?.signal.removeEventListener('abort', shutdown)
     process.off('SIGTERM', shutdown)
     process.off('SIGINT', shutdown)
@@ -156,6 +157,11 @@ export async function serve(home, report, transport, host, system) {
     if (!accepting) throw new Error('Service is starting.')
     if (method === 'status') return snapshot()
     if (method === 'health') return health.sample()
+    if(method==='account.refresh'){
+      if(remote||!chatModels||state!=='ready'||shuttingDown||ops?.copying)throw Error('实例当前不可用。')
+      await chatModels.refresh(true)
+      return {ok:true}
+    }
     if (method==='account' && host && config.auth==='account') {
       if (action==='wallet') {
         if (state!=='ready'||!core) throw new Error('Service not ready.')
@@ -183,7 +189,7 @@ export async function serve(home, report, transport, host, system) {
       const model=chatModels.current('agent-'+session)
       const job=!host?work.status(session):null
       const owner=host?null:work.desk.list()
-      return {state,hasSetup:plugins.setup.cards.has(session),ownerPending:owner?.pending.length||0,ownerName:owner?.owner,loginNeeded:owner?.login,...inbox.view(session),busy:busy.has(session),canRun:!host,taskId:job?.id,approvalId:job?.pending?.id,draftId,draftSent:inbox.sent(session,draftId),workState:job?.pending?'waiting':job?.state||'idle',model:model.unavailable?'':model.source?.model||'',...activity(tasks,work,telegram)}
+      return {state,hasSetup:plugins.setup.cards.has(session),ownerPending:owner?.pending.length||0,ownerName:owner?.owner,loginNeeded:owner?.login,accountOffline:owner?.offline,...inbox.view(session),busy:busy.has(session),canRun:!host,taskId:job?.id,approvalId:job?.pending?.id,draftId,draftSent:inbox.sent(session,draftId),workState:job?.pending?'waiting':job?.state||'idle',model:model.unavailable?'':model.source?.model||'',...activity(tasks,work,telegram)}
     }
     if(method==='progress'){
       if(remote)throw Error('仅限本机对话。')
@@ -500,7 +506,16 @@ export async function serve(home, report, transport, host, system) {
     })
     work=core.work=plugins.work=tasks.ownerWork=new Work(tasks,plugins,instanceLabel(home))
     chatModels.onAccount=()=>{if(!shuttingDown&&!ops?.copying)work.desk.account()}
-    if(!host&&config.auth==='account')void chatModels.refresh().catch(()=>{})
+    if(config.auth==='account'){
+      void chatModels.refresh().catch(()=>{})
+      let nextCheck=Date.now()+6*3600000
+      accountTimer=setInterval(()=>{
+        if(state!=='ready'||shuttingDown||ops?.copying)return
+        if(!chatModels.accountOffline&&Date.now()<nextCheck)return
+        nextCheck=Date.now()+6*3600000
+        void chatModels.refresh().catch(()=>{})
+      },300000).unref()
+    }
     closeIpc = await listen(home, handle, host?.listening)
     if (host?.signal.aborted) return
     await report(snapshot())

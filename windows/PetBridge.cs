@@ -43,6 +43,7 @@ namespace OpenCoT {
         public string[] inputs { get; set; }
         public int ownerPending { get; set; }
         public string ownerName { get; set; }
+        public bool accountOffline { get; set; }
         public bool loginNeeded { get; set; }
         public string challenge { get; set; }
         public bool recoverable { get; set; }

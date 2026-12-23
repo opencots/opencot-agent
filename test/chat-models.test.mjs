@@ -101,6 +101,22 @@ test('cross-origin BYOK requires session-specific consent, and receipts deduplic
   assert.equal(calls.length,0)
 })
 
+test('reauthorization supersedes an earlier status check in flight',{skip:process.platform!=='win32'},async t=>{
+  const src={name:'cloud',model:'gpt-6-luna',auth:'account',accountId:'acct',baseUrl:platformURL}
+  const config=validate({...src,product:'opencot-agent',version:1,workspace:process.cwd()})
+  const pending=Promise.withResolvers()
+  let calls=0
+  const models=new ChatModels(new DatabaseSync(':memory:'),config,true,{command:async()=>++calls===1?
+    pending.promise:{signedIn:true,accountId:'acct',displayName:'Alice',models:[src.model]}})
+  t.after(()=>models.close())
+  const before=models.refresh(),after=models.refresh(true)
+  pending.resolve({signedIn:false})
+  await Promise.all([before,after])
+  assert.equal(calls,2)
+  assert.equal(models.loginNeeded,false)
+  assert.equal(models.ownerName,'Alice')
+})
+
 test('account model selection checks the actual identity and rejects unlisted models',{skip:process.platform!=='win32'},async t=>{
   const src={name:'cloud',model:'gpt-6-luna',auth:'account',accountId:'acct',baseUrl:platformURL}
   const config=validate({...src,product:'opencot-agent',version:1,workspace:process.cwd(),catalog:[

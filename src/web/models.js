@@ -53,7 +53,8 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
         <p>${user.signedIn?'账户余额　'+money(user.balance?.balance)+'　·　'+(user.models?.length??'—')+' 个模型':'登录后可使用平台模型并查看账户余额。'}</p>
         ${user.signedIn?'<small class="account-model-ids">'+(user.models?.length?user.models.map(esc).join(' · '):
           user.models?'当前账号暂无可用模型':'暂时无法读取账户模型，请刷新重试')+'</small>':''}
-        <div class="row">${user.signedIn?btn('m-wallet','账户用量','logs')+btn('m-devices','管理设备','shield')+btn('m-logout','退出账号',null,'text'):
+        ${user.signedIn?'<small>'+(user.offline?'已授权离线续期，可在退出账号时撤销':'普通登录，重新授权后可离线续期')+'</small>':''}
+        <div class="row">${user.signedIn?(user.offline?'':btn('m-login','重新授权'))+btn('m-wallet','账户用量','logs')+btn('m-devices','管理设备','shield')+btn('m-logout','退出账号',null,'text'):
           data.platform==='win32'?btn('m-login','登录 OpenCoT ID','arrow','primary after'):'账号登录需要 Windows 加密存储'}
           ${tool('refresh','更新账号状态','refresh')}</div>
       </section>
@@ -138,9 +139,10 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
       auth:d.storage,key:d.secret?.trim(),workspace:d.workspace?.trim()})
   }
 
-  async function login() {
+  async function login(direct=false) {
     const {loginUrl,id}=await cloud('login')
     sessionStorage.setItem(pendingKey,JSON.stringify({id,service,started:Date.now()}))
+    if(direct){location.assign(loginUrl);return}
     open('登录 OpenCoT ID',`<p>在本机浏览器中授权 OpenCoT Agent，完成后自动返回此页面。链接五分钟内有效，请勿转发。</p>
       <p><a id="sign-continue" href="${esc(loginUrl)}" referrerpolicy="no-referrer">前往 ${esc(new URL(loginUrl).hostname)} 登录并授权 →</a></p>
       <p>桌面端如无法跳转，请复制到本机系统浏览器，完成后返回此窗口。</p>
@@ -234,5 +236,5 @@ export function createPanel({$,api,esc,btn,tool,icon,rows,field,select,save,blan
     if (action==='m-backup') confirmAction('更改备用模型',id==='off'?'关闭自动切换。':
       '当平台不可用、余额不足或所选模型下线时，'+id+' 将收到完整会话、相关记忆及任务上下文。请确认你信任该服务商。',()=>commit('fallback',{name:id,confirm:true}))
   }
-  return {load,page,click,fields,submit,reset,cancel,resume}
+  return {load,page,click,fields,submit,reset,cancel,resume,relogin:()=>login(true)}
 }

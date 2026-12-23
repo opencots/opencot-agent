@@ -345,7 +345,7 @@ export async function openConsole(home, port, flags = {}) {
   server.maxRequestsPerSocket=200
   let login=remote ? null : token(), loginUntil=Date.now()+600000, session, expires, origin, sessions, writing=false
   const previous=new Map()
-  let pendingChat,discardChat
+  let pendingChat,discardChat,pendingLogin=false
   let changed=false
   const identity = {source:'local',role:'owner',actor:'local'}
   server.on('request', async (req,res)=>{
@@ -402,7 +402,7 @@ export async function openConsole(home, port, flags = {}) {
         } else {
           requireInput(Date.now()<loginUntil && valid(login,req.headers.authorization),'请从托盘或终端重新打开控制台。',401)
           login=null
-          if(pendingChat&&session&&expires>Date.now()){
+          if((pendingChat||pendingLogin)&&session&&expires>Date.now()){
             previous.set(session,expires)
             if(previous.size>7)previous.delete(previous.keys().next().value)
           }else previous.clear()
@@ -411,10 +411,11 @@ export async function openConsole(home, port, flags = {}) {
           Object.assign(ctx,identity,{expires})
         }
         store.record(ctx,op,null,200)
-        const chat=pendingChat
+        const chat=pendingChat,reauthorize=pendingLogin
+        pendingLogin=false
         pendingChat=undefined
         clearTimeout(discardChat)
-        return json(200,remote ? {authenticated:true} : {session,chat})
+        return json(200,remote ? {authenticated:true} : {session,chat,...(reauthorize?{reauthorize:true}:{})})
       }
       if (remote) {
         const device=sessions.lookup(req)
@@ -456,11 +457,14 @@ export async function openConsole(home, port, flags = {}) {
           if (remote) {
             sessions.lookup(req,true)
             sessions.setCookie(res,'',0)
-          } else {session=login=null; previous.clear();pendingChat=undefined; models.close()}
+          } else {session=login=null; previous.clear();pendingChat=undefined; pendingLogin=false; models.close()}
           result={ok:true}
         } else if (route==='cloud'||route==='models') {
           requireInput(!remote && models,'仅限本机管理。',403)
           result=route==='cloud'?await models.account(body,flags.desktop?undefined:actual):await models.command(body)
+          if(route==='cloud'&&((body.action==='poll'&&result.signedIn)||body.action==='logout')){
+            await request(home,'account.refresh',{}).catch(()=>{})
+          }
         } else {
           result=await dispatch(home,route,body,initial,store,{source,role,actor,expires:ctx.expires,...(remote&&fleet?{fleet:true}:{}),...(workspace?{workspace:true}:{})})
           if (remote && workspace && ['conversation','notes'].includes(route)) {
@@ -488,21 +492,23 @@ export async function openConsole(home, port, flags = {}) {
   if (remote) sessions=new RemoteSessions(store,actual)
   return { url:origin.href+(remote?'':'#'+login),
     // Only the private parent pipe can request another local login link.
-    renew(chat) {
+    renew(chat,reauthorize=false) {
       requireInput(!remote && server.listening, 'Local console required.')
       if(chat){
         checkSession(chat.session)
         requireInput(typeof chat.draft==='string'&&chat.draft.length<=12000&&!chat.draft.includes('\0'))
       }
       clearTimeout(discardChat)
+      pendingLogin=reauthorize===true
       pendingChat=chat?{session:chat.session,draft:chat.draft,review:chat.review===true,...Object.fromEntries(['draftId','anchor','taskId','approvalId'].filter(k=>typeof chat[k]==='string'&&/^[a-z0-9-]{20,48}$/.test(chat[k])).map(k=>[k,chat[k]]))}:undefined
-      if(chat)discardChat=setTimeout(()=>{pendingChat=undefined},90000).unref()
+      if(chat||pendingLogin)discardChat=setTimeout(()=>{pendingChat=undefined;pendingLogin=false},90000).unref()
       login=token()
-      loginUntil=Date.now()+(chat?90000:600000)
+      loginUntil=Date.now()+(chat||pendingLogin?90000:600000)
       return origin.href+'#'+login
     }, close() {
     clearTimeout(discardChat)
     previous.clear()
+    pendingLogin=false
     pendingChat=undefined
     session=login=null
     models?.close()

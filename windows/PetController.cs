@@ -9,6 +9,7 @@ using System.Windows.Forms;
 
 namespace OpenCoT {
     internal sealed class PetController : IDisposable {
+        internal Action RequestLogin {get;set;}
         internal Action<string> ContinueChat {get;set;}
         readonly Action console,manager;
         readonly PetBridge bridge=new PetBridge();

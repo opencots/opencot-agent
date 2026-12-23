@@ -1168,7 +1168,7 @@ async function loginRemote(form,credential) {
 }
 async function connect(signedIn=false) {
   const ticket=location.hash.slice(1)
-  let handoff
+  let handoff,reauthorize=false
   const returned=!remote && ticket==='account-return'
   history.replaceState(null,'',location.pathname)
   if (remote) {
@@ -1178,6 +1178,7 @@ async function connect(signedIn=false) {
     try {
       const logged=await api('login',{},ticket)
       handoff=logged.chat
+      reauthorize=logged.reauthorize===true
       session=logged.session
       sessionStorage.setItem('session',session)
     } catch { return disconnected() }
@@ -1187,10 +1188,11 @@ async function connect(signedIn=false) {
   restoreChat(handoff,!!ticket&&!returned)
   await sync()
   if(handoff&&page!=='conversation'&&data&&session&&visiblePage('conversation'))go('conversation')
-  if (returned && session && data) {
+  if ((returned||reauthorize) && session && data) {
     await modelPanel.load(data.instance)
     go('models')
-    modelPanel.resume()
+    if(reauthorize)await modelPanel.relogin().catch(showError)
+    else modelPanel.resume()
   }
   if (session) timer=setInterval(()=>{ if (!locked&&!pending&&!document.hidden) sync() },5000)
 }

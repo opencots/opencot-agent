@@ -16,6 +16,9 @@ namespace OpenCoT {
         readonly Action console;
         readonly Panel head=new Panel(), composer=new Panel(),body=new Panel();
         readonly PictureBox face=new PictureBox {SizeMode=PictureBoxSizeMode.Zoom};
+        readonly LinkLabel relogin=new LinkLabel{Text="重新登录  ›",AccessibleName="重新登录 OpenCoT ID",Visible=false,TabStop=true,TextAlign=ContentAlignment.MiddleLeft};
+        bool loginNeeded;
+        DateTime lastLogin;
         readonly Label caption=new Label(),subtitle=new Label(),hint=new Label();
         readonly PetChoice sessions=new PetChoice("会话"),models=new PetChoice("会话模型");
         readonly PetConversation history=new PetConversation(Agent.InstanceName);
@@ -102,12 +105,18 @@ namespace OpenCoT {
             head.BackColor=Color.White;
             caption.Font=title;caption.ForeColor=ink;
             subtitle.ForeColor=muted;subtitle.Font=small;
+            relogin.Font=small;relogin.LinkColor=relogin.VisitedLinkColor=mint;
+            relogin.LinkClicked+=delegate{
+                if(!loginNeeded||DateTime.UtcNow-lastLogin<TimeSpan.FromSeconds(2))return;
+                lastLogin=DateTime.UtcNow;
+                if(owner.RequestLogin!=null)owner.RequestLogin();else console();
+            };
             foreach(var s in new[]{caption,subtitle,hint}){
                 s.TextAlign=ContentAlignment.MiddleLeft;s.UseMnemonic=false;s.AutoEllipsis=true;
             }
             hint.ForeColor=muted;hint.Font=small;
             hint.Text="Enter 发送 · Shift + Enter 换行";
-            head.Controls.AddRange(new Control[]{face,caption,subtitle,manager,open,sessions,add});
+            head.Controls.AddRange(new Control[]{face,caption,subtitle,relogin,manager,open,sessions,add});
             body.BackColor=surface;
             body.Controls.Add(history);
             body.Controls.Add(setupPane);
@@ -179,6 +188,7 @@ namespace OpenCoT {
             open.SetBounds(right-Px(97),Px(14),Px(97),Px(29));
             caption.SetBounds(Px(67),Px(5),Math.Max(0,manager.Left-Px(71)),Px(24));
             subtitle.SetBounds(Px(67),Px(29),Math.Max(0,manager.Left-Px(69)),Px(21));
+            relogin.Bounds=subtitle.Bounds;
             add.SetBounds(right-Px(76),Px(57),Px(76),Px(30));
             sessions.SetBounds(left,Px(56),Math.Max(0,add.Left-left-gap),Px(32));
             review.SetBounds(gap,head.Bottom+gap,w-2*gap,Px(33));
@@ -260,6 +270,10 @@ namespace OpenCoT {
             ownerPending=d.ownerPending;
             waiting=d.approvals??new PetItem[0];
             bool online=d.state=="ready";
+            bool restored=loginNeeded&&online&&!d.loginNeeded&&!d.accountOffline;
+            loginNeeded=online&&d.loginNeeded;
+            relogin.Visible=loginNeeded;
+            subtitle.Visible=!loginNeeded;
             workState=d.workState;
             taskId=d.taskId;approvalId=d.approvalId;
             if(d.draftSent&&copyId!=null&&d.draftId==copyId){
@@ -281,10 +295,10 @@ namespace OpenCoT {
                     Lock(false);
                     Note(peerBusy?"另一窗口正在处理此会话…":"Enter 发送 · Shift + Enter 换行");
                 }
-                if(!peerBusy&&revision!=null&&revision!=d.boot+":"+d.rev)Reload();
+                if(!peerBusy&&(restored||(revision!=null&&revision!=d.boot+":"+d.rev)))Reload();
             }
             subtitle.ForeColor=online?mint:muted;
-            subtitle.Text=!online?"离线 · 请在控制台启动":d.loginNeeded?"模型需要重新登录":String.IsNullOrEmpty(d.ownerName)?"在线 · "+PetArt.Names[PetArt.Index(character)]:"在线 · "+(d.ownerName=="本机主人"?d.ownerName:"主人 "+d.ownerName);
+            subtitle.Text=!online?"离线 · 请在控制台启动":d.accountOffline?"账号暂时无法连接":String.IsNullOrEmpty(d.ownerName)?"在线 · "+PetArt.Names[PetArt.Index(character)]:"在线 · "+(d.ownerName=="本机主人"?d.ownerName:"主人 "+d.ownerName);
             Arrange();
         }
         // An independent non-modal window stays responsive during a chat run.

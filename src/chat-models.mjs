@@ -150,7 +150,12 @@ export class ChatModels {
   close(){ this.db.close() }
   async refresh(force=false) {
     if (!this.identity || process.platform!=='win32' || (this.service&&!account(this.primary))) return
-    if (this.#refreshing) return this.#refreshing
+    if (this.#refreshing) {
+      if (!force) return this.#refreshing
+      // A status call started before the browser callback may still see the old session.
+      await this.#refreshing
+      if (this.#refreshing) return this.#refreshing
+    }
     const file=this.identity.home && join(this.identity.home,this.service?'runtime.agent-service.sqlite':'runtime.agent-id.sqlite')
     let stamp=null
     if (file) {

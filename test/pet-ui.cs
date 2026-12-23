@@ -105,7 +105,15 @@ namespace OpenCoT {
                             Require(reading.AtEnd,"follow bottom");
                         }
                     }
+                    int loginClicks=0;
+                    pet.RequestLogin=()=>loginClicks++;
+                    draft.Text="续期保留草稿";
+                    chat.Status(new PetData{state="ready",loginNeeded=true});
+                    var signin=Field<LinkLabel>(chat,"relogin");
+                    var invokeLogin=typeof(LinkLabel).GetMethod("OnLinkClicked",BindingFlags.Instance|BindingFlags.NonPublic);
+                    for(int n=0;n<2;n++)invokeLogin.Invoke(signin,new object[]{new LinkLabelLinkClickedEventArgs(signin.Links[0])});
                     chat.Status(check);
+                    Require(loginClicks==1&&draft.Text=="续期保留草稿"&&!Field<bool>(chat,"loginNeeded"),"login handoff");
                     draft.Text="草稿待确认";
                     Call(chat,"Continue",true);
                     var text=Encoding.UTF8.GetString(Convert.FromBase64String(packet));

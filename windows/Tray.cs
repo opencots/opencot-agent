@@ -291,6 +291,7 @@ namespace OpenCoT {
         internal Tray(string act) {
             requests = Array.ConvertAll(actions, s => new EventWaitHandle(false, EventResetMode.AutoReset, Agent.Channel + s));
             pet = new PetController(() => Dispatch("console"), OpenManager);
+            pet.RequestLogin = () => Dispatch("login");
             pet.ContinueChat = packet => Dispatch("chat "+packet);
             icon = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath), Text = Agent.ShortTitle(""),
                 ContextMenuStrip = menu, Visible = true };
@@ -440,7 +441,7 @@ namespace OpenCoT {
                     }
                 }
                 if (cmd == "pet") { pet.Toggle(); return; }
-                if (cmd == "console" || cmd.StartsWith("chat ",StringComparison.Ordinal)) { await Browser(cmd=="console"?"open":cmd); return; }
+                if (cmd == "console" || cmd == "login" || cmd.StartsWith("chat ",StringComparison.Ordinal)) { await Browser(cmd=="console"?"open":cmd); return; }
                 if (cmd == "check") {
                     var update = await Run("check");
                     if (!update.available) Agent.Show("已是最新版本。当前安装版本 v" + Application.ProductVersion);
