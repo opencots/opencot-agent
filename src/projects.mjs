@@ -207,11 +207,11 @@ export class Projects {
     })
     return this.show(id)
   }
-  ownerContext(prompt,session){
+  ownerContext(prompt,session,recall=false){
     // Rust drops the entire private block above 28 KiB. Reserve the small
     // handoff and active decisions before fitting the general library tail.
     const baton=[this.context(prompt,session),this.tasks.supervision.context(prompt,session)].filter(Boolean).join('\n')
-    const library=this.tasks.library.context(prompt,session)
+    const library=this.tasks.library.context(prompt,session,recall)
     if(!library)return baton||undefined
     const available=28*1024-Buffer.byteLength(baton)-(baton?1:0)
     const notes=Buffer.byteLength(library)<=available?library:

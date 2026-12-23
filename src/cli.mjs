@@ -107,7 +107,7 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  flow list | flow show ID | flow plan|create --confirm (JSON stdin)',
   '  flow approve|authorize|revise ID REVISION --confirm (JSON stdin) | flow pause|resume|cancel ID REVISION --confirm',
   '  dispatch post|share --confirm (JSON stdin)',
-  '  library list|show|history|logs [ID] | library search WORDS | library version ID REV',
+  '  library list|show|history|logs [ID] | library search|recall WORDS | library version ID REV',
   '  library edit|fragment|rollback|policy [ID] --confirm (JSON stdin) | library sync|backfill|night --confirm',
   '  memory add|search|forget|restore TEXT_OR_ID [--telegram]',
   '  memory list|preview|maintain|history|archives [--telegram]',
@@ -275,7 +275,7 @@ async function main() {
   if(cmd==='library'){
     const [action='list',id,rev]=args
     const inputRequired=['edit','fragment','rollback','policy'].includes(action)
-    const options=inputRequired?JSON.parse(await input(64000)):action==='search'?{query:args.slice(1).join(' ')}:
+    const options=inputRequired?JSON.parse(await input(64000)):['search','recall'].includes(action)?{query:args.slice(1).join(' ')}:
       action==='version'?{version:Number(rev)}:{}
     options.confirm=flags.confirm===true
     return console.log(JSON.stringify(await request(home,cmd,{action,id,options}),null,flags.json?0:2))

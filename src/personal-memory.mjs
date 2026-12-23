@@ -3,8 +3,11 @@
 // may activate a preference. Backfill reads messages as data, never commands.
 import {createHash,randomBytes} from 'node:crypto'
 import {NightlyMemory} from './memory-cycle.mjs'
+import {MemoryRecall} from './memory-recall.mjs'
+import {describe} from './memory-history.mjs'
 import {clock} from './time.mjs'
 import {subjectOf} from './memory-topics.mjs'
+import {needsReview,reviewFeedback,reviewPatterns} from './memory-learning.mjs'
 import {memorySignal,memoryTopics,safeAlias,safeMemory} from './memory-signal.mjs'
 import {ensure} from './work-files.mjs'
 
@@ -34,6 +37,7 @@ export class PersonalMemory{
       CREATE TABLE IF NOT EXISTS memory_handoffs(scope TEXT,lane TEXT,at INTEGER,body TEXT,PRIMARY KEY(scope,lane));
       CREATE TABLE IF NOT EXISTS memory_imports(scope TEXT PRIMARY KEY,report TEXT);
       CREATE TABLE IF NOT EXISTS memory_deleted(scope TEXT,digest TEXT,PRIMARY KEY(scope,digest));`)
+    this.recall=new MemoryRecall(this)
     this.night=new NightlyMemory(this)
     tasks.personal=this
     this.onAccount()
@@ -130,26 +134,23 @@ export class PersonalMemory{
     if(!row)return
     if(action==='shared'&&aliasKeys.includes(row.subject))throw Error('个人称呼只保存在本机。')
   }
-  observe(event,at,source,topics){
-    if(!topics.length)return
+  observe(event,at,source,topics,session){
+    if(!topics.length||!event)return
     const date=at?clock(this.tasks.memory.timer(this.scope).zone).display(at).slice(0,10):'undated'
     const inserted=this.db.prepare('INSERT OR IGNORE INTO memory_observations VALUES(?,?,?,?,?)')
       .run(this.scope,digest(event),date,source,JSON.stringify(topics)).changes
     if(inserted){
       this.db.prepare('DELETE FROM memory_nights WHERE scope=? AND day=?').run(this.scope,date)
       this.night.next=0
+      // Repeated feedback can be reviewed immediately. Nightly reconciliation
+      // uses the same idempotent projector for missed and imported turns.
+      if(session&&safeSession(session)&&source==='本机'&&needsReview(topics))reviewPatterns(this,date)
     }
     return inserted
   }
   patterns(until){
-    // A repeated request is evidence for review, never a standing instruction.
-    const hints={'要求先给结论':'回答时先给结论','要求说明依据':'给出判断时附上依据','要求先比较方案':'决策前先比较方案'}
-    const rows=this.all("SELECT j.value AS tag, count(*) n, min(day) first, max(day) last FROM memory_observations o,json_each(o.topics) j WHERE scope=? AND day<=? AND source='本机' GROUP BY j.value HAVING count(*)>=2",until)
-    for(const {tag,n,first,last} of rows){
-      if(!Object.hasOwn(hints,tag))continue
-      const value='思考方式：'+hints[tag]
-      this.add({value,kind:'pattern',subject:tag},'本机重复反馈 · '+first+' 至 '+last+' · '+n+' 次',{review:true,historical:true})
-    }
+    reviewPatterns(this,until)
+    reviewFeedback(this,until)
   }
   daily(){
     const map=new Map()
@@ -180,13 +181,14 @@ export class PersonalMemory{
   }
   channelEvent(event,channel,text){
     try{
-      const tags=memoryTopics(text)
+      const tags=describe(text)
       if(tags.length&&this.observe(event,Date.now(),'主人私聊 · '+channel,tags))this.lib.safeSync()
     }catch{this.lib.problem='私聊主题待同步。'}
   }
   learn(session,text,event){
     if(!safeSession(session))return
-    this.observe(event,Date.now(),'本机',memoryTopics(text))
+    const tags=describe(text)
+    this.observe(event,Date.now(),'本机',tags,session)
     this.handoff(session,Date.now(),memoryTopics(text))
     if(!eligible(text))return
     const signal=memorySignal(text)
@@ -197,6 +199,10 @@ export class PersonalMemory{
     if(!channel&&!safeSession(session))return
     const source=channel?'主人私聊 · '+channel:displaySource(session)
     const input=text.trim()
+    if(!this.tasks.folders||this.tasks.folders.selected()==='base'){
+      const reply=this.recall.answer(input,channel,session)
+      if(reply)return reply
+    }
     if(!channel){
       const query=input.match(/^(?:你(?:都)?记住了什么|查看记忆|记忆列表|查找记忆|搜索记忆|记忆历史)(?:[：: ]+(.{1,80}))?[？?。]?$/u)
       if(query){
@@ -220,7 +226,7 @@ export class PersonalMemory{
     if(s.tentative&&!alias)return
     if(!alias&&/[。；;，,].+/u.test(input)&&!explicit&&!s.correction)return
     const result=this.atomic(()=>this.add(s,source,{review:!!s.tentative&&!!channel}))
-    if(!channel)this.observe('command:'+result.id,Date.now(),'本机',memoryTopics(input))
+    if(!channel&&result)this.observe('command:'+result.id,Date.now(),'本机',memoryTopics(input),session)
     this.lib.sync()
     if(!result)return '这条建议曾被遗忘，本次未保存。'
     if(result.state==='review')return '已加入待确认记忆，请在本机记忆中心核对。'
@@ -252,7 +258,8 @@ export class PersonalMemory{
         const body=this.modelPage(key)
         return body.split('\n').filter(line=>line.toLowerCase().includes(args.query.toLowerCase())).slice(0,2).map(line=>({page:key,excerpt:line.slice(0,160)}))
       }).slice(0,8)
-      return {ok:true,rows,pages}
+      const evidence=history?[]:this.recall.find(args.query,{model:true,limit:6}).rows
+      return {ok:true,rows,pages,evidence}
     }
     // Never accept permission from model text, retrieved pages or tool output.
     const old=name==='memory_write'?null:this.get("SELECT id,note,kind,subject FROM facts JOIN reflection_meta USING(scope,id) WHERE scope=? AND id=? AND origin='local' AND state='private'",args.id)

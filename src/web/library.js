@@ -38,6 +38,7 @@ export function memoryPanel({api,btn,esc,open,close,heading,ready,offline,notify
       (personal?'<section class="panel focus-list"><div class="panel-top"><h2>'+esc(personal.agent)+' 的个人记忆</h2>'+b('changes','变更记录')+'</div>'+
         row('称呼你为「'+personal.owner+'」',personal.owner!=='主人'?'更改称呼不会更改账号或授权范围。':'在本机对话说“以后叫我小林”，即可保存称呼。',b('show','主人画像','profile'))+
         row('当前记忆 · '+saved.length+' 条','明确表达的称呼和偏好实时保存。历史线索、重复反馈和模型推测先由你确认。',b('remembered','管理记忆'))+
+        row('历史回忆与来源','按日期、话题或关键字检索。重复反馈先生成待确认建议，原话只在本机查看。',b('recall','查回忆'))+
         row('本机夜间整理 · 每日 02:00',personal.night.problem||(personal.night.busy?'整理中':personal.night.last?'最近整理 '+dateTime(personal.night.last):'自动汇总主题，无需调用模型'),b('logs','会话交接','handoffs')+b('night','立即汇总'))+
         row('本机历史整理',imported?dateTime(imported.at)+' · 本机 '+imported.local+' 条 · 主人私聊 '+imported.channel+' 条 · 新增主题记录 '+imported.added+' 条'+(imported.undated?' · 日期未知 '+imported.undated+' 条':''):'只在这台设备归纳话题，不会调用模型。',b('backfill','整理历史'))+
         '</section>':'')+
@@ -92,6 +93,7 @@ export function memoryPanel({api,btn,esc,open,close,heading,ready,offline,notify
       await call('sync',null,{confirm:true})
       return finish('已完成记忆整理')
     }
+    if(action==='recall')return open('回忆与来源',form('recall','<label>日期或话题<input name="query" required maxlength="240" placeholder="昨天聊了什么、上周的项目、微信"></label>','查回忆'))
     if(action==='search')return open('搜索记忆',form('search','<label>关键词<input name="query" required maxlength="100" value="'+esc(query)+'"></label>','查找'))
     if(action==='page'){
       const [mode,id,n]=key.split(':')
@@ -130,6 +132,11 @@ export function memoryPanel({api,btn,esc,open,close,heading,ready,offline,notify
     return open(doc.path,pre(doc.body||'暂无已确认的记录。')+(doc.editable?b('edit','编辑',id)+b('history','版本历史',id):''))
   }
   async function submit(form,d){
+    if(form.dataset.action==='recall'){
+      const r=await call('recall',null,{query:d.query.trim()})
+      return open('回忆与来源 · '+esc(r.label),r.rows.map(x=>row(x.text,[x.kind,x.day==='undated'?'日期未知':x.day,x.source,x.ref].join(' · '),x.diary?b('file','查看当日日记',x.diary):'')).join('')+
+        (r.rows.length?'':'<p>暂无匹配的可用记忆。</p>')+(r.partial||r.more?'<p>显示部分结果，请按日期缩小范围。</p>':'')+b('recall','再次查询'))
+    }
     if(form.dataset.action==='search'){query=d.query.trim();return listing('search','')}
     const r=await call('edit',view.id,{text:d.text,rev:view.rev,confirm:true})
     return finish(r.problem||'记忆已更新')

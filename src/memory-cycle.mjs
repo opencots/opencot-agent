@@ -24,6 +24,7 @@ export class NightlyMemory{
     try{
       const dates=mem.all('SELECT DISTINCT o.day FROM memory_observations o LEFT JOIN memory_nights n USING(scope,day) WHERE o.scope=? AND o.day<=? AND (n.day IS NULL OR ?) ORDER BY o.day LIMIT 90',until,Number(manual))
       if(!dates.length){this.next=dayNext;return {days:0}}
+      const frontier=mem.get('SELECT max(rowid) seq FROM memory_observations WHERE scope=?')?.seq??0
       const agenda=new Map(dates.map(({day})=>[day,{day,tags:{},changes:0}]))
       for(const r of mem.all('SELECT day,j.value tag,count(*) n FROM memory_observations,json_each(topics) j WHERE scope=? AND day BETWEEN ? AND ? GROUP BY day,j.value',dates[0].day,dates.at(-1).day)){
         if(agenda.has(r.day))agenda.get(r.day).tags[r.tag]=r.n
@@ -46,13 +47,16 @@ export class NightlyMemory{
       if(!Array.isArray(result)||result.length!==dates.length)throw Error('incomplete')
       mem.atomic(()=>{
         mem.patterns(until)
+        const changed=new Set(mem.all('SELECT DISTINCT day FROM memory_observations WHERE scope=? AND rowid>?',frontier).map(r=>r.day))
         for(const {day,note} of result){
           if(!agenda.has(day)||typeof note!=='string'||note.length>1000)throw Error('unexpected round')
+          if(changed.has(day))continue
           mem.db.prepare('INSERT OR REPLACE INTO memory_nights VALUES(?,?,?,?)').run(mem.scope,day,note,now)
         }
       })
       mem.lib.safeSync(now)
-      this.next=dates.length===90?now+60000:dayNext
+      const pending=mem.get('SELECT 1 FROM memory_observations o LEFT JOIN memory_nights n USING(scope,day) WHERE scope=? AND o.day<=? AND n.day IS NULL LIMIT 1',until)
+      this.next=pending?now+60000:dayNext
       this.problem=null
       return {days:result.length}
     }catch{

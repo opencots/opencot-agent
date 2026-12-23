@@ -1,6 +1,6 @@
 {
   "name": "opencot-agent",
-  "version": "0.9.51",
+  "version": "0.9.52",
   "opencotRuntime": 1,
   "description": "Standalone OpenCoT agent with a CLI and an optional authenticated HTTPS console",
   "license": "MIT",
