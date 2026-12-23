@@ -178,6 +178,7 @@ pub fn stream_anthropic_messages(
         let mut state = AnthropicStreamState::new(&model_for_task);
         let mut buffer = String::new();
         let mut byte_stream = response.bytes_stream();
+        let mut utf8 = super::stream_utf8::Decoder::default();
         use futures_util::StreamExt as _;
         loop {
             tokio::select! {
@@ -197,20 +198,16 @@ pub fn stream_anthropic_messages(
                 chunk = byte_stream.next() => match chunk {
                     Some(Ok(bytes)) => {
                         watchdog.feed();
-                        let text = match std::str::from_utf8(&bytes) {
-                            Ok(text) => text,
-                            Err(error) => {
-                                let mut message = state.message.clone();
-                                message.stop_reason = StopReason::Error;
-                                message.error_message = Some(format!("non-utf8 chunk: {error}"));
-                                controller_for_task.finish(StreamEvent::Error {
-                                    reason: StopReason::Error,
-                                    error: message,
-                                });
-                                return;
-                            }
-                        };
-                        buffer.push_str(text);
+                        if let Err(error) = utf8.append(&mut buffer, &bytes) {
+                            let mut message = state.message.clone();
+                            message.stop_reason = StopReason::Error;
+                            message.error_message = Some(format!("invalid UTF-8 stream: {error}"));
+                            controller_for_task.finish(StreamEvent::Error {
+                                reason: StopReason::Error,
+                                error: message,
+                            });
+                            return;
+                        }
                         let (events, rest) = take_sse_events(&buffer);
                         buffer = rest;
                         for event in events {
@@ -249,6 +246,16 @@ pub fn stream_anthropic_messages(
                         return;
                     }
                     None => {
+                        if utf8.incomplete() {
+                            let mut message = state.message.clone();
+                            message.stop_reason = StopReason::Error;
+                            message.error_message = Some("truncated UTF-8 stream".to_string());
+                            controller_for_task.finish(StreamEvent::Error {
+                                reason: StopReason::Error,
+                                error: message,
+                            });
+                            return;
+                        }
                         let mut message = state.message.clone();
                         if matches!(message.stop_reason, StopReason::Pending) {
                             message.stop_reason = StopReason::Stop;

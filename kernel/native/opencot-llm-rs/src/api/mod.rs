@@ -11,6 +11,7 @@ pub mod openai_responses;
 pub mod protocols;
 pub mod snapshot;
 pub mod transport;
+mod stream_utf8;
 pub mod anthropic;
 pub mod anthropic_messages;
 pub mod anthropic_messages_full;

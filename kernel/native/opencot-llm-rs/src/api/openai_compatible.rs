@@ -1119,6 +1119,7 @@ pub fn stream_chat_completion(
         state.defer_done = true;
         let mut buffer = String::new();
         let mut byte_stream = response.bytes_stream();
+        let mut utf8 = super::stream_utf8::Decoder::default();
         use futures_util::StreamExt as _;
         loop {
             tokio::select! {
@@ -1138,20 +1139,16 @@ pub fn stream_chat_completion(
                 chunk = byte_stream.next() => match chunk {
                     Some(Ok(bytes)) => {
                         watchdog.feed();
-                        let text = match std::str::from_utf8(&bytes) {
-                            Ok(text) => text,
-                            Err(error) => {
-                                let mut message = state.message.clone();
-                                message.stop_reason = StopReason::Error;
-                                message.error_message = Some(format!("non-utf8 chunk: {error}"));
-                                controller_for_task.finish(StreamEvent::Error {
-                                    reason: StopReason::Error,
-                                    error: message,
-                                });
-                                return;
-                            }
-                        };
-                        buffer.push_str(text);
+                        if let Err(error) = utf8.append(&mut buffer, &bytes) {
+                            let mut message = state.message.clone();
+                            message.stop_reason = StopReason::Error;
+                            message.error_message = Some(format!("invalid UTF-8 stream: {error}"));
+                            controller_for_task.finish(StreamEvent::Error {
+                                reason: StopReason::Error,
+                                error: message,
+                            });
+                            return;
+                        }
                         // Drain complete SSE events from the buffer.
                         loop {
                             let (events, rest) = take_sse_events(&buffer);
@@ -1221,6 +1218,16 @@ pub fn stream_chat_completion(
                         return;
                     }
                     None => {
+                        if utf8.incomplete() {
+                            let mut message = state.message.clone();
+                            message.stop_reason = StopReason::Error;
+                            message.error_message = Some("truncated UTF-8 stream".to_string());
+                            controller_for_task.finish(StreamEvent::Error {
+                                reason: StopReason::Error,
+                                error: message,
+                            });
+                            return;
+                        }
                         // Server closed the connection. If we never saw a
                         // terminal event, synthesise Done.
                         let mut message = state.message.clone();
