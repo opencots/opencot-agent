@@ -40,9 +40,13 @@ jobs:
             )
             ssl="$RUNNER_TEMP/static/lib/libssl.a"
           fi
-          lipo -verify_arch arm64 "$ssl"
+          lipo "$ssl" -verify_arch arm64
           export AARCH64_APPLE_DARWIN_OPENSSL_DIR="$(dirname "$(dirname "$ssl")")"
-          export AARCH64_APPLE_DARWIN_OPENSSL_STATIC=1
+          echo "AARCH64_APPLE_DARWIN_OPENSSL_DIR=$AARCH64_APPLE_DARWIN_OPENSSL_DIR" >> "$GITHUB_ENV"
+          echo "AARCH64_APPLE_DARWIN_OPENSSL_STATIC=1" >> "$GITHUB_ENV"
+      - name: Compile locked Rust runtime and desktop helper
+        run: |
+          set -eu
           cargo build --manifest-path kernel/native/Cargo.toml --locked --release --bin opencot-host-core --target-dir target --target aarch64-apple-darwin
           mkdir -p runtime
           cp target/aarch64-apple-darwin/release/opencot-host-core runtime/
@@ -50,6 +54,7 @@ jobs:
           node scripts/build-desktop-mac.mjs --target-arm64
           for path in runtime/opencot-host-core runtime/opencot-desktop-mac; do
             test "$(lipo -archs "$path")" = arm64
+            codesign -s - --force "$path"
             codesign --verify "$path"
           done
           git rev-parse HEAD:kernel > runtime/kernel-tree
