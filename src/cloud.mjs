@@ -30,7 +30,7 @@ function accountView(data) {
   return {signedIn:true,accountId:data.accountId,displayName:clean(data.displayName),canBind:!!data.canBind,
     current:id(data.current)?data.current:null,devices:(data.devices||[]).filter(d=>id(d.deviceId)).map(d=>({
       id:d.deviceId,name:clean(d.deviceName),status:clean(d.status),
-    })),models:data.accountModels,balance:data.accountBalance}
+    })),models:data.accountModels,inputs:data.accountInputs,balance:data.accountBalance}
 }
 
 // The native process owns the loopback receiver, PKCE, token validation,

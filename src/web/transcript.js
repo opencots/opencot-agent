@@ -23,6 +23,7 @@ export function transcript({esc,stamp,api,notify,openWork,remember,remote}){
   }
   function article(m,i,rows,tools){
     const mine=m.role==='user',key=m.id?' data-mid="'+esc(m.id)+'"':''
+    const statusText=m.unanswered?({cancelled:'已停止',interrupted:'已中断'}[m.unanswered]||'发送失败'):'已送达'
     let text=m.text,cite=''
     if(mine&&!remote&&text.includes(marker)){
       const at=text.lastIndexOf(marker)
@@ -44,7 +45,7 @@ export function transcript({esc,stamp,api,notify,openWork,remember,remote}){
     const question=!remote&&m.choices?'<div class="ib-question"><small>补充信息 · 选择后可编辑，需手动发送</small>'+
       m.choices.map((s,i)=>action('answer',esc(s),'data-index="'+i+'"')).join('')+action('answer','自己填写')+'</div>':''
     const card=m.task?action('work','任务 · '+esc(status[m.task.state]||m.task.state)+'　查看计划与回执 →'):''
-    return '<article class="'+(mine?'mine':'md-reply')+'"'+key+'><small>'+(mine?'你':'智能体')+' · '+stamp(m.at)+(mine?' · 已送达':'')+(m.archive?' · 轮换记录 '+esc(m.archive):'')+'</small>'+cite+content+card+question+buttons+'</article>'
+    return '<article class="'+(mine?'mine':'md-reply')+'"'+key+'><small>'+(mine?'你':'智能体')+' · '+stamp(m.at)+(mine?' · '+statusText:'')+(m.archive?' · 轮换记录 '+esc(m.archive):'')+'</small>'+cite+content+card+question+buttons+'</article>'
   }
   function draw(name,result,tools){
     const list=result.messages
@@ -128,7 +129,7 @@ export function transcript({esc,stamp,api,notify,openWork,remember,remote}){
     try{
       const {state}=await api('conversation',{action:'receipt',session:name,requestId:item.requestId})
       if(receipts.get(name)!==item)return
-      if(state==='done'||state==='missing'){
+      if(state==='done'||state==='missing'||state==='failed'){
         receipts.delete(name)
         refresh(state,item)
       }else refresh('unknown',item)

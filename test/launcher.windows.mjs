@@ -25,7 +25,8 @@ test('Windows manager validates named homes, preserves pet preferences, scopes l
     for(const key of ['NODE_OPTIONS','NODE_PATH','OPENCOT_AGENT_API_KEY','OPENCOT_AGENT_FALLBACK_API_KEY','OPENCOT_AGENT_TELEGRAM_TOKEN'])delete env[key]
     const opts={windowsHide:true,env,cwd:dir,timeout:55000}
     await exec(compiler,['/nologo','/target:exe','/platform:x64','/utf8output','/warnaserror+','/codepage:65001',
-      '/resource:'+resolve('windows/Ants.png')+',OpenCoT.Ants.png','/reference:System.Web.Extensions.dll','/main:OpenCoT.LauncherTest','/out:'+launcher,
+      '/resource:'+resolve('windows/Ants.png')+',OpenCoT.Ants.png','/reference:System.Web.Extensions.dll','/reference:System.Xaml.dll',
+      ...['WindowsBase','WindowsFormsIntegration','PresentationCore','PresentationFramework'].map(assembly=>'/reference:'+join(process.env.SystemRoot,'Microsoft.NET/Framework64/v4.0.30319/WPF',assembly+'.dll')),'/main:OpenCoT.LauncherTest','/out:'+launcher,
       resolve('test','launcher.windows.cs'),...files],opts)
     await copyFile(process.execPath,join(dir,'node.exe'))
     for(const file of ['src/cli.mjs','windows/pet.mjs','windows/shell.mjs']){

@@ -156,7 +156,11 @@
 .ib-pane .msg-actions button {margin:0;color:var(--muted);font-size:12px}
 .ib-pane .mine .msg-actions {justify-content:flex-end}
 .ib-fold summary {overflow-wrap:anywhere;cursor:pointer;padding:12px;background:#42ae9015;border-radius:12px}
+.ib-pane.dropping #compose {position:relative;outline:2px dashed var(--brand);outline-offset:3px;background:#f1fbf8}
+.ib-pane.dropping #compose::after {content:"松开以添加附件 · 确认后发送";display:grid;place-items:center;position:absolute;inset:0;background:#eefaf7f7;border-radius:10px;color:var(--brand);font-weight:600;pointer-events:none;z-index:4}
 .ib-pane #ct-preview {max-height:22vh;overflow:auto;flex:none}
+.ib-pane .upload :is(video,audio) {display:block;max-width:100%;max-height:155px;margin:6px auto}
+.ib-pane .ct-guide:not([hidden]) {display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 12px;background:#fff5dc;color:#73521d;border-radius:10px;font-size:13px}
 .ib-pane .upload b {overflow-wrap:anywhere}
 .ib-diff pre {background:#16886214;color:var(--ink);border-left:3px solid #219c72}
 .ib-diff .removed {background:#c9424214;border-color:#c94242}

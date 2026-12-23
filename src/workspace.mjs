@@ -20,8 +20,8 @@ export async function conversations(core, action, name, busy, target) {
   // Bound the serialized reply as well as the number of messages.
   const recent = []
   let budget = 2 * 1024 * 1024
-  for (const {role,text,createdAt} of visible.reverse()) {
-    const item = {role, text:text.length > 100000 ? text.slice(0,100000) + '…' : text, at:createdAt}
+  for (const {role,text,createdAt,unanswered} of visible.reverse()) {
+    const item = {role, text:text.length > 100000 ? text.slice(0,100000) + '…' : text, at:createdAt,...(unanswered?{unanswered}:{})}
     budget -= Buffer.byteLength(JSON.stringify(item))
     if (budget < 0 || recent.length === 100) break
     recent.push(item)
@@ -43,6 +43,14 @@ export async function readSegment(core,name,target){
   if (session.id !== sessionId || session.workspaceId !== workspaceId || (session.parentSessionId && (!target||target==='agent-'+name||!target.startsWith('agent-'+name+'-rot-'))) || session.ownerTaskId) {
     throw new Error('Conversation unavailable.')
   }
-  const visible = messages.filter(m => ['user','assistant'].includes(m.role) && typeof m.text === 'string' && m.text.trim())
+  // Project legacy retries too. Never collapse two completed turns, work runs,
+  // or binary attachments whose equal names need not mean equal bytes.
+  const visible = messages.filter((m,i) => {
+    if(!['user','assistant'].includes(m.role)||typeof m.text!=='string'||!m.text.trim())return false
+    const next=messages[i+1]
+    return !(m.role==='user'&&m.unanswered&&next?.role==='user'&&
+      next.turnId?.startsWith('turn:run-')&&next.turnId!==m.turnId&&next.text===m.text&&
+      !/\n\[(图片|视频|文档|音频)附件 /.test(m.text))
+  })
   return {visible,parent:session.parentSessionId}
 }

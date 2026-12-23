@@ -17,7 +17,7 @@ async function* segments(core,name,target){
     if(parent&&(parent.length>=source.length||!source.startsWith(parent+'-rot-')||
       (parent!==root&&!parent.startsWith(root+'-rot-'))))throw stale()
     yield {source,parent,rows:visible.filter(m=>!parent||m.turnId!==source+'-handoff').map(m=>({
-      id:visibleId(name,source,m.id),role:m.role,text:m.text,at:m.createdAt,
+      id:visibleId(name,source,m.id),role:m.role,text:m.text,at:m.createdAt,...(m.unanswered?{unanswered:m.unanswered}:{}),
       ...(source===target?{}:{archive:source===root?'初始会话':new Date(m.createdAt).toLocaleDateString('zh-CN')}),
       ...(m.role==='user'&&m.turnId?.startsWith('turn:work-')?{workId:m.turnId.slice(5)}:{})
     }))}

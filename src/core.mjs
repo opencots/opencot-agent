@@ -219,7 +219,7 @@ export async function chat(core, session, prompt, timeoutMs = 300_000, override,
   const notes = session.startsWith('probe-') || options.isolated ? undefined : await recall(core, prompt)
   const injectedContext = [work?.context, notes, options.context].filter(Boolean).join('\n') || undefined
   const ownerMemory=typeof options.ownerMemory==='function'?options.ownerMemory():options.ownerMemory
-  const input={sessionId,model,prompt,metadata:{workspaceId,providerId,injectedContext,ownerMemory,agentInlineImage:options.image}}
+  const input={sessionId,model,prompt,metadata:{workspaceId,providerId,injectedContext,ownerMemory,agentInlineImage:options.image,agentInlineFiles:options.media}}
   options.signal?.throwIfAborted()
   work?.controller.signal.throwIfAborted()
   const start = work ? await core.call('work.start',{input,key:work.key}) : await core.call('run.start',input)
@@ -229,6 +229,7 @@ export async function chat(core, session, prompt, timeoutMs = 300_000, override,
   const deadline = Date.now() + timeoutMs
   let terminal = false
   try {
+    options.delivery?.started(runId,sessionId)
     options.ticket?.started(runId,sessionId)
     options.live?.started(core,runId,sessionId)
     while (Date.now() < deadline) {
@@ -242,7 +243,9 @@ export async function chat(core, session, prompt, timeoutMs = 300_000, override,
       }
       if (['failed', 'cancelled', 'interrupted'].includes(status)) {
         terminal = true
-        throw new Error('Run ' + runId + ' ' + status + '. Check provider URL, model, credentials and network.')
+        const error=new Error('Run ' + runId + ' ' + status + '. Check provider URL, model, credentials and network.')
+      if(!work&&status==='failed')error.chatFailed=true
+      throw error
       }
       if (['waiting_approval', 'waiting_question'].includes(status)) {
         throw new Error('Run ' + runId + ' needs human input (' + status + '). P0 cancels it without approval.')

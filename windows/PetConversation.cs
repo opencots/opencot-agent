@@ -87,6 +87,7 @@ namespace OpenCoT {
         sealed class Blurb {
             internal string Text;
             internal bool Mine,Expanded;
+            internal string Retry;
             internal string Id,TaskId;
             internal string[] Choices;
             internal bool Long {get{return Text.Length>760||Text.Split('\n').Length>18||Text.Contains("|---");}}
@@ -125,6 +126,7 @@ namespace OpenCoT {
             foreach(var m in rows){
                 Blurb item;
                 if(m.id==null||!old.TryGetValue(m.id,out item))item=new Blurb{Id=m.id};
+                item.Retry=m.retry;
                 item.Mine=m.role=="user";item.Text=m.text??"";item.Choices=m.choices;item.TaskId=m.taskId;
                 messages.Add(item);
             }
@@ -154,6 +156,13 @@ namespace OpenCoT {
         }
         internal void Portrait(Image image) {avatar=image;Invalidate();}
         internal void ClearMessages(){jump.Hide();anchor=null;unseen=0;messages.Clear();layout=end=true;Invalidate();}
+        internal void BeginPrompt(string text,bool plain) {
+            var last=messages.LastOrDefault();
+            if(plain&&last!=null&&last.Mine&&last.Retry==text){
+                messages.RemoveAt(messages.Count-1);
+            }
+            Add(text,true);
+        }
         internal void Add(string text,bool mine) {
             messages.Add(new Blurb{Text=text??"",Mine=mine});
             layout=end=true;Invalidate();

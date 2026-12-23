@@ -46,9 +46,11 @@ export async function listen(home, handle, onListening) {
     socket.on('error', () => socket.destroy())
     socket.once('close', () => clients.delete(socket))
     socket.setTimeout(10_000, () => socket.destroy())
-    receive(socket, 7 * 1024 * 1024, async packet => {
-      if(packet?.method!=='node'&&packet?.method!=='desktop'&&JSON.stringify(packet).length>(packet?.method==='chat'&&packet.attachment?1600000:512*1024))return socket.destroy()
+    receive(socket, 15 * 1024 * 1024, async packet => {
       if (packet?.token !== token) return socket.destroy()
+      const max=packet.method==='chat'&&packet.attachment?15*1024*1024:
+        packet.method==='node'||packet.method==='desktop'?7*1024*1024:512*1024
+      if(JSON.stringify(packet).length>max)return socket.destroy()
       socket.setTimeout(0)
       let result
       try { result = { ok: true, data: await handle(packet) } }

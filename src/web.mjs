@@ -28,6 +28,7 @@ const assets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js
   ['/engines.js',['engines.js','text/javascript']],
   ['/roles.js',['roles.js','text/javascript']],
   ['/workbench.js',['workbench.js','text/javascript']],
+  ['/attachments.mjs',['../attachments.mjs','text/javascript']],
   ['/chat-tools.js',['chat-tools.js','text/javascript']],
   ['/market.js',['market.js','text/javascript']],
   ['/dispatch.js', ['dispatch.js','text/javascript']],
@@ -201,8 +202,8 @@ async function action(home, route, body, initial, remote) {
       return request(home,'progress',{session,action,requestId:body.requestId})
     }
     requireInput(action==='send')
-    allow(body,remote?['action','session','prompt']:['action','session','prompt','requestId','attachment','quote','draftId'])
-    return request(home,'chat',{session,prompt:text(body.prompt,12000,true),remote,requestId:body.requestId,attachment:body.attachment,quote:body.quote,draftId:body.draftId})
+    allow(body,remote?['action','session','prompt']:['action','session','prompt','requestId','attachment','attachmentModel','quote','draftId'])
+    return request(home,'chat',{session,prompt:text(body.prompt,12000,true),remote,requestId:body.requestId,attachment:body.attachment,attachmentModel:body.attachmentModel,quote:body.quote,draftId:body.draftId})
   }
   if (route==='notes') {
     requireInput(['list','add'].includes(body.action))
@@ -323,7 +324,7 @@ export async function openConsole(home, port, flags = {}) {
   const store = new AccessStore(home,!!initial)
   const models = remote?null:new Models(home)
   const pageHeaders=remote?headers:{...headers,
-    'Content-Security-Policy':headers['Content-Security-Policy'].replace("img-src 'self' data:","img-src 'self' data: blob:"),
+    'Content-Security-Policy':headers['Content-Security-Policy'].replace("img-src 'self' data:","img-src 'self' data: blob:; media-src blob:"),
     'Permissions-Policy':headers['Permissions-Policy'].replace('microphone=()','microphone=(self)')}
   const options = { requestTimeout:15000, headersTimeout:10000, maxHeaderSize:16384 }
   const server = remote ? createSecureServer({...options,...remote.tls}) : createServer(options)
@@ -371,7 +372,7 @@ export async function openConsole(home, port, flags = {}) {
         requireInput(reply,'节点或任务授权已失效。',403)
         return json(200,reply)
       }
-      const body=await readBody(req,!remote&&route==='conversation'?1600000:!remote&&route==='plugin'?360000:65536)
+      const body=await readBody(req,!remote&&route==='conversation'?15*1024*1024:!remote&&route==='plugin'?360000:65536)
       op=operation(route,body)
       if (remote && (changed || revision(await load(home))!==remote.scope)) {
         changed=true

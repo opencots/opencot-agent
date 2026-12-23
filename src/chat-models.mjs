@@ -108,6 +108,30 @@ export class ChatModels {
   #expires=0
   #stamp
   #allowed=new Set()
+  #inputs={}
+  #tokenInputs={}
+  #tokenDeadline=0
+  #tokenRequest
+  async refreshInputs(core){
+    await this.refresh()
+    if(sourceKind(this.primary)!=='token'||!core?.balance||Date.now()<this.#tokenDeadline)return
+    if(!this.#tokenRequest){
+      this.#tokenRequest=core.balance().then(result=>{
+        this.#tokenInputs=result?.inputs??{}
+        this.#tokenDeadline=Date.now()+60000
+      }).catch(()=>{
+        this.#tokenInputs={}
+        this.#tokenDeadline=Date.now()+10000
+      }).finally(()=>{this.#tokenRequest=null})
+    }
+    await this.#tokenRequest
+  }
+  inputs(source){
+    if(!source)return []
+    if(sourceKind(source)==='byok')return ['text','image']
+    const known=(account(source)?this.#inputs:this.#tokenInputs)[source.model]
+    return Array.isArray(known)?known.filter(k=>['text','image','document','audio','video'].includes(k)):['text']
+  }
   constructor(db,config,service,identity) {
     this.db=db
     this.identity=identity
@@ -148,6 +172,7 @@ export class ChatModels {
       this.loginNeeded=primary&&!!info&&!matches
       this.accountOffline=primary&&!info
       this.onAccount?.()
+      this.#inputs=info?.inputs??{}
       const discovered=accountSources(info,this.configured)
       this.#allowed=new Set(discovered.map(s=>s.providerId))
       for (const s of this.configured) {
@@ -179,8 +204,8 @@ export class ChatModels {
   }
   view(session) {
     const {source,custom,unavailable}=this.current(session)
-    return {name:source?.name,model:source?.model,custom,unavailable:!!unavailable,primary:this.primary.model,
-      problem:this.problem||undefined,choices:this.profiles.filter(s=>this.supported(s)).map(s=>({name:s.name,model:s.model,kind:sourceKind(s)}))}
+    return {name:source?.name,model:source?.model,inputs:this.inputs(source),custom,unavailable:!!unavailable,primary:this.primary.model,
+      problem:this.problem||undefined,choices:this.profiles.filter(s=>this.supported(s)).map(s=>({name:s.name,model:s.model,kind:sourceKind(s),inputs:this.inputs(s)}))}
   }
   async prepare(core,source) {
     if (source===this.primary) return core.config

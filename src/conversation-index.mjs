@@ -17,9 +17,12 @@ export class ConversationIndex {
     this.scope=tasks.profile
     this.boot=randomUUID()
     this.notices=new Map()
+    this.pending=new Map()
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS chat_flags(scope TEXT, name TEXT, pinned INTEGER, archived INTEGER, PRIMARY KEY(scope,name));'+
       'CREATE TABLE IF NOT EXISTS chat_receipt(scope TEXT, id TEXT, name TEXT, draft TEXT, PRIMARY KEY(scope,id));'+
+      'CREATE INDEX IF NOT EXISTS receipt_draft ON chat_receipt(scope,name,draft);'+
+      'CREATE TABLE IF NOT EXISTS chat_alias(scope TEXT,id TEXT,original TEXT,PRIMARY KEY(scope,id));'+
       'CREATE TABLE IF NOT EXISTS chat_index(scope TEXT, name TEXT, title TEXT, snippet TEXT, changed INTEGER, rev INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, PRIMARY KEY(scope,name));'+
       'CREATE TABLE IF NOT EXISTS chat_delivery(scope TEXT, id TEXT, fingerprint TEXT, state TEXT, target TEXT, run TEXT, PRIMARY KEY(scope,id))')
   }
@@ -75,31 +78,94 @@ export class ConversationIndex {
       'ON CONFLICT(scope,name) DO UPDATE SET snippet=excluded.snippet,changed=excluded.changed,rev=chat_index.rev+1')
       .run(this.scope,name,titleOf(name,result.control?'':prompt),snippet,Date.now())
   }
-  receipt(name,id){
+  delivery(id) {
+    return this.db.prepare("SELECT * FROM chat_delivery WHERE scope=? AND id=COALESCE((SELECT original FROM chat_alias WHERE scope=? AND id=?),?)")
+      .get(this.scope,this.scope,id,id)
+  }
+  async settle(row,core) {
+    // The worker may have stopped after the kernel committed but before the
+    // caller got its receipt. A missing outcome never authorizes re-execution.
+    if(row.state==='accepted'&&core&&row.run&&row.run.startsWith('run-')&&!this.pending.has(row.id)){
+      const result=await core.call('run.status',{runId:row.run}).catch(()=>null)
+      const next=result?.status==='completed'?'done':result?.status==='failed'?'failed':null
+      if(next){
+        this.db.prepare("UPDATE chat_delivery SET state=? WHERE scope=? AND id=? AND state='accepted'").run(next,this.scope,row.id)
+        row.state=next
+      }
+    }
+    return row
+  }
+  async receipt(name,id,core){
     checkSession(name)
     if(typeof id!=='string'||!uuid.test(id))throw Error('无效的请求编号。')
-    const record=this.db.prepare('SELECT d.state,d.run FROM chat_delivery d JOIN chat_receipt r USING(scope,id) WHERE scope=? AND id=? AND r.name=?').get(this.scope,id.toLowerCase(),name)
-    return record||{state:this.db.prepare('SELECT 1 FROM chat_delivery WHERE scope=? AND id=?').get(this.scope,id.toLowerCase())?'unknown':'missing'}
+    const record=this.delivery(id.toLowerCase())
+    if(!record)return {state:'missing'}
+    if(!this.db.prepare("SELECT 1 FROM chat_receipt WHERE scope=? AND id=? AND name=?").get(this.scope,record.id,name))return {state:'unknown'}
+    const {state,run}=await this.settle(record,core)
+    return {state,run}
   }
   sent(name,draftId){
     if(typeof draftId!=='string'||!uuid.test(draftId))return false
-    return !!this.db.prepare("SELECT 1 FROM chat_receipt r JOIN chat_delivery d USING(scope,id) WHERE r.scope=? AND r.name=? AND r.draft=? AND d.state='done'").get(this.scope,name,draftId)
+    return !!this.db.prepare("SELECT 1 FROM chat_receipt r JOIN chat_delivery d USING(scope,id) WHERE r.scope=? AND r.name=? AND r.draft=? AND d.state='done'").get(this.scope,name,draftId.toLowerCase())
   }
-  claim(core,id,name,prompt,execute,attachment,draftId,quote) {
-    if(!id||typeof id!=='string'||!uuid.test(id))throw Error('无效的消息编号。')
+  async replay(core,row,name){
+    const inflight=this.pending.get(row.id)
+    if(inflight)return {...await inflight,replayed:true}
+    await this.settle(row,core)
+    if(row.state==='failed')throw Error('该次发送已失败，请核对后重新发送。')
+    if(row.state!=='done'||!row.run)throw Error('该请求已接收，请核对会话记录。')
+    return {session:name,runId:row.run,reply:await answer(core,row.target,row.run),replayed:true}
+  }
+  claim(core,id,name,prompt,execute,attachment,draftId,quote,attachmentModel,occupied=false) {
+    if(typeof id!=='string'||!uuid.test(id))throw Error('无效的消息编号。')
+    if(draftId!=null&&(typeof draftId!=='string'||!uuid.test(draftId)))throw Error('无效的草稿编号。')
     id=id.toLowerCase()
-    const fingerprint=digest([name,prompt,!!execute,attachment,...(quote?[quote]:[])])
-    const old=this.db.prepare('SELECT * FROM chat_delivery WHERE scope=? AND id=?').get(this.scope,id)
+    const draft=draftId?.toLowerCase()??null
+    const parts=[name,prompt,!!execute,attachment,...(quote?[quote]:[])]
+    const fingerprint=digest(attachmentModel==null?parts:[...parts,{attachmentModel}])
+    const existing=this.delivery(id)
+    let old=existing
+    // One unchanged draft can travel from the pet to multiple web tabs.
+    // Distinct drafts with equal text are independent user actions.
+    if(!old&&draft){
+      old=this.db.prepare("SELECT d.* FROM chat_delivery d JOIN chat_receipt r USING(scope,id) WHERE d.scope=? AND r.name=? AND r.draft=? AND d.state!='failed' ORDER BY r.rowid DESC LIMIT 1")
+        .get(this.scope,name,draft)
+    }
     if(old){
       if(old.fingerprint!==fingerprint)throw Error('消息编号已用于其他内容。')
-      if(old.state!=='done'||!old.run)throw Error('该请求已接收，请核对会话记录。')
-      return { replay:answer(core,old.target,old.run).then(reply=>({session:name,runId:old.run,reply,replayed:true})) }
+      if(!existing)this.db.prepare('INSERT INTO chat_alias VALUES(?,?,?)').run(this.scope,id,old.id)
+      return {replay:this.replay(core,old,name)}
     }
-    this.db.prepare("INSERT INTO chat_delivery(scope,id,fingerprint,state) VALUES(?,?,?,'accepted')").run(this.scope,id,fingerprint)
-    this.db.prepare('INSERT INTO chat_receipt VALUES(?,?,?,?)').run(this.scope,id,name,typeof draftId==='string'&&uuid.test(draftId)?draftId:null)
-    return { finish:(result,target)=>{
-      this.db.prepare("UPDATE chat_delivery SET state='done',target=?,run=? WHERE scope=? AND id=?")
-        .run(target,result.runId||null,this.scope,id)
-    }}
+    if(occupied)return null
+    this.db.exec('SAVEPOINT chat_claim')
+    try{
+      this.db.prepare("INSERT INTO chat_delivery(scope,id,fingerprint,state) VALUES(?,?,?,'accepted')").run(this.scope,id,fingerprint)
+      this.db.prepare('INSERT INTO chat_receipt VALUES(?,?,?,?)').run(this.scope,id,name,draft)
+      this.db.exec('RELEASE chat_claim')
+    }catch(error){
+      this.db.exec('ROLLBACK TO chat_claim; RELEASE chat_claim')
+      throw error
+    }
+    const {promise,resolve,reject}=Promise.withResolvers()
+    promise.catch(()=>{})
+    this.pending.set(id,promise)
+    return {
+      started:(run,target)=>{
+        this.db.prepare('UPDATE chat_delivery SET run=?,target=? WHERE scope=? AND id=?').run(run,target,this.scope,id)
+      },
+      finish:(result,target)=>{
+        this.db.prepare("UPDATE chat_delivery SET state='done',target=?,run=? WHERE scope=? AND id=?")
+          .run(target,result.runId||null,this.scope,id)
+        this.pending.delete(id)
+        resolve(result)
+      },
+      fail:error=>{
+        this.pending.delete(id)
+        reject(error)
+        if(!error.chatFailed)return
+        this.db.prepare("UPDATE chat_delivery SET state='failed' WHERE scope=? AND id=? AND state='accepted'").run(this.scope,id)
+        this.record(name,prompt,{reply:'发送失败 · 未收到完整回复'})
+      }
+    }
   }
 }

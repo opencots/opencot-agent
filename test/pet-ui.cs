@@ -147,6 +147,21 @@ namespace OpenCoT {
                     Call(chat,"SelectSession","pet");
                     await Wait(ready);
                     Require(history.MessageText.Contains("做完了安装包")&&!history.MessageText.Contains("slow-one"),"history");
+                    Call(chat,"SelectSession","pet-retry");
+                    await Wait(ready);
+                    draft.Text="failed-hello";
+                    for(int attempt=0;attempt<2;attempt++){
+                        Call(chat,"SendOrCancel");await Wait(ready);
+                        Require(history.MessageText.Contains("发送失败")&&draft.Text=="failed-hello","failed draft");
+                        Require(Field<Button>(chat,"submit").Text=="发送","retry enabled");
+                    }
+                    Call(chat,"SendOrCancel");
+                    Require(history.MessageText.Split(new[]{"failed-hello"},StringSplitOptions.None).Length==2,"single pending prompt");
+                    await Wait(ready);
+                    Require(history.MessageText.Split(new[]{"failed-hello"},StringSplitOptions.None).Length==2,"one retry bubble");
+                    Require(history.MessageText.Contains("今日进展")&&!history.MessageText.Contains("发送失败"),"retry answer");
+                    Call(chat,"SelectSession","pet");
+                    await Wait(ready);
                     draft.Text="hold-this-turn";
                     Call(chat,"SendOrCancel");
                     await Wait(()=>File.Exists(Path.Combine(Home,"pet-prompt-started")));
@@ -171,10 +186,82 @@ namespace OpenCoT {
                     Require(approval.reply.Contains("已允许"),"approval");
                     await job;
                     Require((await bridge.Call("reviews")).items.Length==0,"owner request cleared");
+                    await Attachments(chat,draft,bridge);
                     Require(!chat.Visible&&!pet.Visible,"unexpected interactive window");
                     Require((await bridge.Config()).session=="pet","session persisted");
                 }
             }
+        }
+        static async Task Attachments(PetChat chat,TextBox draft,PetBridge bridge){
+            Func<bool> ready=()=>!Field<bool>(chat,"busy");
+            Func<PetFile[]> files=()=>Field<System.Collections.Generic.List<PetFile>>(chat,"files").ToArray();
+            var first=Path.Combine(Home,"拖放.csv");
+            var second=Path.Combine(Home,"粘贴.json");
+            File.WriteAllText(first,"月份,数量\n一月,42",new UTF8Encoding(false));
+            File.WriteAllText(second,"{\"title\":\"paste-snapshot\"}",new UTF8Encoding(false));
+            var typed=new DataObject(DataFormats.UnicodeText,"plain-text");
+            var clip=new DataObject(DataFormats.FileDrop,new string[]{second});
+            var drop=new DataObject(DataFormats.FileDrop,new string[]{first});
+            Require(chat.AllowDrop&&draft.AllowDrop&&Field<Control>(chat,"history").AllowDrop,"drop areas");
+            Require(!(bool)Call(chat,"AcceptData",typed),"plain text stays native");
+            var args=new DragEventArgs(drop,0,5,5,DragDropEffects.Copy,DragDropEffects.None);
+            var flags=BindingFlags.NonPublic|BindingFlags.Instance;
+            typeof(Control).GetMethod("OnDragEnter",flags).Invoke(draft,new object[]{args});
+            Require(args.Effect==DragDropEffects.Copy,"drop allowed");
+            typeof(Control).GetMethod("OnDragDrop",flags).Invoke(draft,new object[]{args});
+            Require(files().Length==1&&files()[0].Name=="拖放.csv","file drop");
+            chat.ReadClipboard=()=>clip;
+            var keys=new KeyEventArgs(Keys.Control|Keys.V);
+            typeof(Control).GetMethod("OnKeyDown",flags).Invoke(draft,new object[]{keys});
+            Require(keys.SuppressKeyPress&&files().Length==2&&files()[1].Name=="粘贴.json","paste files");
+            File.WriteAllText(second,"not part of the snapshot");
+            Require(!Field<CheckBox>(chat,"execute").Enabled,"attachment excludes tools");
+            Call(chat,"AcceptData",new DataObject(DataFormats.FileDrop,new string[]{second,Home}));
+            Require(files().Length==2,"bad mixed folder batch is atomic");
+            using(var blank=new Bitmap(12,12))
+            using(var stream=new MemoryStream()){
+                blank.Save(stream,System.Drawing.Imaging.ImageFormat.Png);
+                stream.SetLength(1100000);
+                var compressed=new PetFile("padded.png",stream.ToArray());
+                Require(compressed.Compressed&&compressed.Type=="image/jpeg"&&compressed.Bytes.Length<=1048576,"compress large image");
+            }
+            var shot=new DataObject(DataFormats.Bitmap,new Bitmap(8,8));
+            Call(chat,"AcceptData",shot);
+            Require(files().Length==3&&files()[2].Type=="image/png","paste screenshot");
+            Call(chat,"SelectSession","file-draft");
+            await Wait(ready);
+            Require(files().Length==0,"clean other chat");
+            Call(chat,"SelectSession","pet");
+            await Wait(ready);
+            Require(files().Length==3,"file draft restored");
+            Call(chat,"RemoveAt",0);
+            var pack=PetFile.Pack(files().ToList());
+            var reply=await bridge.Call("send",new {session="file-draft",prompt="attachment-check",requestId=Guid.NewGuid().ToString("N"),attachment=pack});
+            Require(!String.IsNullOrEmpty(reply.reply),"attachment sent");
+            var merged=PetFile.Pack(new System.Collections.Generic.List<PetFile>{files()[1],files()[1]});
+            Require(merged.Length==1,"multi-picture contact sheet");
+            Call(chat,"RemoveAt",1);
+            Call(chat,"RemoveAt",0);
+            Require(files().Length==0&&Field<CheckBox>(chat,"execute").Enabled,"remove all");
+            var clipPath=Path.Combine(Home,"clipPath.mp4");
+            var report=Path.Combine(Home,"report.pdf");
+            var record=Path.Combine(Home,"voice.wav");
+            File.WriteAllBytes(clipPath,Encoding.ASCII.GetBytes("0000ftypisom"));
+            File.WriteAllBytes(report,Encoding.ASCII.GetBytes("%PDF-1.7"));
+            File.WriteAllBytes(record,Encoding.ASCII.GetBytes("RIFF0000WAVE"));
+            chat.ReadClipboard=()=>new DataObject(DataFormats.FileDrop,new string[]{clipPath,report,record});
+            Require((bool)Call(chat,"PasteFiles")&&files().Length==3,"multimedia clipboard");
+            Require(files()[0].Playable&&files()[0].PreviewPath==clipPath&&files()[2].Playable,"local media");
+            var mediaPack=new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(PetFile.Pack(files().ToList()));
+            Require(!mediaPack.Contains("PreviewPath")&&!mediaPack.Contains("file:")&&mediaPack.Contains("video/mp4")&&mediaPack.Contains("application/pdf"),"only byte snapshots");
+            var catalog=Field<PetData>(chat,"catalog");
+            catalog.inputs=new[]{"text","document","video","audio"};
+            Require((bool)Call(chat,"SupportsFiles"),"capability check");
+            catalog.inputs=new[]{"text","document"};
+            Require(!(bool)Call(chat,"SupportsFiles"),"unsupported media blocked");
+            Call(chat,"AcceptData",new DataObject(DataFormats.FileDrop,new string[]{clipPath}));
+            Require(files().Length==3,"two videos blocked");
+            while(files().Length>0)Call(chat,"RemoveAt",0);
         }
         [STAThread]
         public static int Main(string[] args) {

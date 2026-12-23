@@ -138,7 +138,8 @@ test('first login, automatic discovery, routing, restart, revocation and account
   const {home,calls}=await sandbox(t)
   const {Models}=await import(new URL('models.mjs',cli))
   const {openChatModels}=await import(new URL('chat-models.mjs',cli))
-  const user={signedIn:true,accountId:'test123',models:['gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra']}
+  const user={signedIn:true,accountId:'test123',models:['gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra'],
+    inputs:{'gpt-6-luna':['text','image','document'],'gpt-6.3-astra':['text','image','document','audio','video','untrusted']}}
   const identity={command:async()=>({...user})}
   const manager=new Models(home,identity)
   await manager.account({action:'status'})
@@ -153,6 +154,8 @@ test('first login, automatic discovery, routing, restart, revocation and account
   const ask=msg=>picker.handle(core,'first',msg)
   assert.match(await ask('你有什么模型？'),/3 个[\s\S]+✓ 当前/)
   assert.equal(picker.view('first').choices.length,3)
+  assert.deepEqual(picker.view('first').inputs,['text','image','document'])
+  assert.deepEqual(picker.view('first').choices.find(c=>c.model==='gpt-6.3-astra').inputs,['text','image','document','audio','video'])
   user.models.push('org/new-model:v2','org/new-model:v2','bad id','opencot-account-private/x')
   const answer=await ask('你能用哪些模型')
   assert.match(answer,/4 个[\s\S]+org\/new-model:v2/)

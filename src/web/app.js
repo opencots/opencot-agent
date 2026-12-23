@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {containsFiles,transferredFiles,defaultPrompt} from '../attachments.mjs'
 import {ownerPanel} from './owner.js'
 import { inboxView } from './inbox.js'
 import { marketPanel } from './market.js'
@@ -618,7 +619,7 @@ function workspacePageHtml() {
     ${chat&&!remote?'<button type="button" class="ib-jump" hidden></button><div class="ib-receipt" hidden></div><div class="ib-quote" hidden></div>'+chatUI().preview():''}
     <form id="compose" class="${chat&&!remote?'local-compose':''}">
       ${chat&&!remote&&!data.instance.service?'<label class="work-mode"><input id="work-once" type="checkbox">本次执行任务 <small>可自动选工具，写文件、运行命令和联网逐次审批</small></label>':''}
-      <textarea name="text" required rows="${chat?2:3}" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?'发消息，或直接说「换个模型」…':'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
+      <textarea name="text" required rows="${chat?2:3}" maxlength="${chat?12000:4000}" aria-label="${chat?'消息':'新记忆'}" placeholder="${chat?(remote?'发消息…':'发消息，或拖入、粘贴文件…'):'新增一条长期记忆…'}">${esc(chat?drafts.get(thread):noteDraft)}</textarea>
       <div class="panel-top"><small>${chat?'Enter 发送 · Shift + Enter 换行':'展示最近 100 条 · Telegram 私聊记忆单独存储'}</small>
       <button class="btn primary">${icon(chat?'arrow':'plus',16)}${chat?'发送':'保存记忆'}</button></div>
       ${chat&&!remote?chatUI().tools():''}
@@ -631,6 +632,7 @@ let nextModelRefresh=0
 function fillModelPicker(picker,result) {
   const model=result.chatModel
   if (!picker || !model || !picker.isConnected || sending()) return
+  if(!remote)chatUI().guide(model)
   const primary=model.primary??model.choices[0]?.model
   const kinds={account:'账户',token:'独立 Token',byok:'BYOK'}
   picker.innerHTML=(model.unavailable?'<option selected disabled>原模型不可用，请重新选择</option>':'')+
@@ -676,6 +678,7 @@ async function loadWorkspace(quiet=false,range={}) {
         composer.querySelector('.primary').disabled=!!result.busy
         if($('#work-once'))$('#work-once').disabled=!!result.busy
         composer.dataset.peer=result.busy?'true':'false'
+        if(!remote)chatUI().setBusy(result.busy)
       }
       const notice=result.notice??modelNotices.get(thread)
       const messages=book.draw(thread,result,chatUI())
@@ -713,6 +716,11 @@ function reconcile(){
     persist()
     if(!box.isConnected||thread!==name)return
     box.hidden=false
+    if(state==='failed'){
+      box.textContent='发送失败，草稿已保留。核对后可重新发送。'
+      void loadWorkspace(true)
+      return
+    }
     box.textContent=state==='done'?'已核实送达，请查看会话。':state==='missing'?'服务未收到这条消息，核对草稿后可重新发送。':'结果待核对，请先查看会话和任务回执，勿重复执行。'
     if(state==='done'){
       if(drafts.get(name)===item.value){
@@ -731,7 +739,8 @@ function reconcile(){
 
 async function compose(value,fromPicker=false,confirmed=false) {
   const chat=page==='conversation', name=thread, epoch=workspaceEpoch,ui=chatUI()
-  if (!value.trim() || (chat && (sending()||$('#compose')?.dataset.peer==='true'))) return
+  const attachment=chat&&!fromPicker&&!remote?ui.payload():undefined
+  if ((!value.trim()&&!attachment) || (chat && (sending()||$('#compose')?.dataset.peer==='true'))) return
   if (!chat) {
     await api('notes',{action:'add',text:value})
     if (epoch!==workspaceEpoch) return
@@ -742,14 +751,19 @@ async function compose(value,fromPicker=false,confirmed=false) {
   }
   if(book.receipts.has(name)){reconcile();return notify('请先核对上一条消息的结果。',true)}
   if(!remote&&chatUI().pending())return notify('请等待附件就绪或停止听写。',true)
-  const attachment=!fromPicker&&!remote?chatUI().payload():undefined
-  if(attachment&&!confirmed)return confirmAction('发送附件','将“'+attachment.map(f=>f.name).join('、')+'”与消息一起发送给 '+($('#thread-model')?.selectedOptions[0]?.textContent||'当前会话模型')+'。多张图片会按顺序缩放合并。内容可能留存在对话、备份及模型提供方。请核对文件与模型，避免发送敏感信息。',()=>{
+  if(attachment&&$('#work-once')?.checked)return notify('请先关闭任务执行或移除附件。',true)
+  const prompt=value.trim()||defaultPrompt
+  const attachmentModel=attachment?ui.target():undefined
+  if(attachment&&(!attachmentModel||ui.warning()))return notify(ui.warning()?.reason||'请等待模型列表加载后再发送。',true)
+  const video=attachment?.some(f=>f.type==='video/mp4')
+  if(attachment&&!confirmed)return confirmAction('发送附件',(value.trim()?'':'未填写消息，将使用「'+defaultPrompt+'」')+'将“'+ui.names().join('、')+'”与消息一起发送给 '+($('#thread-model')?.selectedOptions[0]?.textContent||'当前会话模型')+'。'+(video?'开发站会提取视频画面和音轨供模型分析，最多 120 秒、12 帧，可能遗漏细节。':'')+'多张图片会按顺序缩放合并。内容可能留存在对话、备份及模型提供方。请核对文件与模型，避免发送敏感信息。',()=>{
     dialogs.close()
-    if(name===thread&&attachment===chatUI().payload()&&page==='conversation'&&$('#compose textarea').value===value)void compose(value,false,true)
+    if(attachmentModel!==ui.target())return notify('模型已变化，请重新确认。',true)
+    if(name===thread&&epoch===workspaceEpoch&&attachment===chatUI().payload()&&page==='conversation'&&$('#compose textarea').value===value)void compose(value,false,true)
   })
   const requestId=!remote?crypto.randomUUID():undefined
   const copy=book.copies.get(name)
-  const draftId=!fromPicker&&copy?.draft===value?copy.draftId:undefined
+  const draftId=!fromPicker&&!attachment&&!book.quotes.has(name)&&!$('#work-once')?.checked&&copy?.draft===value?copy.draftId:undefined
   const quote=!fromPicker&&!remote?book.quotes.get(name)?.id:undefined
   if(quote&&$('#work-once')?.checked)return notify('请先取消引用或关闭任务执行。',true)
   inflight.set(name,requestId)
@@ -762,7 +776,13 @@ async function compose(value,fromPicker=false,confirmed=false) {
   form.querySelector('.primary').disabled=true
   if(!remote)chatUI().setBusy(true)
   $('.stream .blank')?.remove()
-  $('.stream').insertAdjacentHTML('beforeend',`<article class="mine"><small>你</small><p>${esc(value)}</p></article><small>智能体正在处理消息…</small>`)
+  const previous=inbox.current()
+  const last=previous?.messages.at(-1)
+  if(!previous?.newer&&!fromPicker&&!attachment&&!quote&&!$('#work-once')?.checked&&
+    last?.role==='user'&&last.unanswered&&last.text===prompt&&last.id){
+    $('.stream [data-mid="'+CSS.escape(last.id)+'"]')?.remove()
+  }
+  $('.stream').insertAdjacentHTML('beforeend',`<article class="mine"><small>你</small><p>${esc(prompt)}</p></article><small>智能体正在处理消息…</small>`)
   $('.stream').scrollTop=$('.stream').scrollHeight
   try {
     const execute=!fromPicker&&!remote&&Boolean($('#work-once')?.checked)
@@ -774,7 +794,7 @@ async function compose(value,fromPicker=false,confirmed=false) {
       chatUI().start(name,requestId)
       $('.stream').scrollTop=$('.stream').scrollHeight
     }
-    const result=await api(execute?'work':'conversation',{action:execute?'run':'send',session:name,prompt:value,requestId,attachment,quote,draftId})
+    const result=await api(execute?'work':'conversation',{action:execute?'run':'send',session:name,prompt,requestId,attachment,attachmentModel,quote,draftId})
     if (epoch===workspaceEpoch) {
       book.receipts.delete(name)
       if(quote)book.quotes.delete(name)
@@ -805,13 +825,32 @@ document.addEventListener('change',e=>{
   void compose(e.target.value?'/model use '+e.target.value:'/model reset',true)
 })
 
-for(const event of ['dragover','drop','paste'])document.addEventListener(event,e=>{
-  if(remote||page!=='conversation'||!e.target.closest('.ib-pane'))return
+function clearDrop(){
+  document.querySelector('.ib-pane.dropping')?.classList.remove('dropping')
+}
+for(const event of ['dragenter','dragover','drop','paste'])document.addEventListener(event,e=>{
+  if(page!=='conversation')return
   const transfer=e.clipboardData||e.dataTransfer
-  if(!transfer?.types.includes('Files'))return
+  if(!containsFiles(transfer))return
+  const pane=$('.ib-pane')
+  if(event==='paste'&&!pane?.contains(e.target)&&e.target!==document.body)return
   e.preventDefault()
-  if(event!=='dragover')void chatUI().choose(transfer.files)
+  const inPane=pane&&(event==='paste'||pane.contains(e.target))&&!dialogs.open
+  if(event==='dragover'||event==='dragenter'){
+    e.dataTransfer.dropEffect=inPane&&!remote?'copy':'none'
+    pane?.classList.toggle('dropping',!!inPane&&!remote)
+    return
+  }
+  clearDrop()
+  if(!inPane)return
+  if(remote)return notify('仅本机普通对话支持附件。',true)
+  try{void chatUI().choose(transferredFiles(transfer))}catch(error){showError(error)}
 })
+document.addEventListener('dragleave',e=>{
+  if(!$('.ib-pane')?.contains(e.relatedTarget))clearDrop()
+})
+document.addEventListener('dragend',clearDrop)
+window.addEventListener('blur',clearDrop)
 document.addEventListener('keydown',e=>{
   if (e.target.matches('#compose textarea') && !e.isComposing && e.keyCode!==229 && e.key==='Enter' && !e.shiftKey && (page==='conversation'||e.ctrlKey||e.metaKey)) {
     e.preventDefault()
@@ -1083,6 +1122,11 @@ async function click(action,id,target) {
 document.addEventListener('click',e=>{
   const button=e.target.closest('button[data-page], button[data-do]')
   if(button?.dataset.do?.startsWith('ct-')&&page==='conversation'&&!remote){
+    if(button.dataset.do==='ct-switch'){
+      const target=chatUI().warning()?.target
+      if(target&&!sending())void compose('/model use '+target.name,true)
+      return
+    }
     run(()=>chatUI().click(button.dataset.do.slice(3),button))
     return
   }

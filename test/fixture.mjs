@@ -39,6 +39,11 @@ export async function sandbox(t, respond, usage) {
       ? { role: 'assistant', tool_calls: [{ index: 0, id: 'test-read', type: 'function',
         function: { name: 'read', arguments: JSON.stringify({ path: 'note.txt' }) } }] }
       : { role: 'assistant', content: reply }
+    if(message?.fixtureRejected){
+      res.writeHead(400,{'Content-Type':'application/json'})
+      res.end(JSON.stringify({error:{message:'fixture rejected the turn'}}))
+      return
+    }
     if(message?.fixtureBusy){
       res.writeHead(409,{'Content-Type':'application/json'})
       res.end(JSON.stringify({error:{code:409,message:'busy or inactive'}}))

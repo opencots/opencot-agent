@@ -15,12 +15,14 @@ namespace OpenCoT {
         public string session { get; set; }
         public string id { get; set; }
         public string name { get; set; }
+        public string[] inputs { get; set; }
         public string kind { get; set; }
         public string model { get; set; }
         public string title { get; set; }
         public string detail { get; set; }
         public string role { get; set; }
         public string text { get; set; }
+        public string retry { get; set; }
         public string[] choices { get; set; }
         public string taskId { get; set; }
         public string accent { get; set; }
@@ -36,6 +38,7 @@ namespace OpenCoT {
         public PetItem[] themes { get; set; }
     }
     internal sealed class PetData {
+        public string[] inputs { get; set; }
         public int ownerPending { get; set; }
         public string ownerName { get; set; }
         public bool loginNeeded { get; set; }
@@ -75,7 +78,7 @@ namespace OpenCoT {
         int number;
         bool closed;
         static JavaScriptSerializer Json() {
-            return new JavaScriptSerializer { MaxJsonLength=8*1024*1024,RecursionLimit=32 };
+            return new JavaScriptSerializer { MaxJsonLength=16*1024*1024,RecursionLimit=32 };
         }
         static IOException Interrupted() {
             return new IOException("与本机助手断开连接，已发送的内容请先核对历史。");

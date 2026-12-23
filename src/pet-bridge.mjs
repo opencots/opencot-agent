@@ -57,8 +57,7 @@ function requestKey(id){
 export function companion(home,ask=request){
   const config=settings(home)
   const active=new Map()
-  const sent=new Set()
-  return async ({op,session,prompt,requestId,reviewId,decision,challenge,name,execute,patch:changes,quote,attachment,draftId})=>{
+  return async ({op,session,prompt,requestId,reviewId,decision,challenge,name,execute,patch:changes,quote,attachment,attachmentModel,draftId})=>{
     if(op==='get')return config()
     if(op==='set')return config(changes)
     if(op==='state'){
@@ -92,8 +91,11 @@ export function companion(home,ask=request){
     if(op==='seen')return ask(home,'conversation',{action:'seen',session,options:{rev:changes?.rev}})
     if(op==='history'||op==='models'){
       const {messages,chatModel,rev,boot,busy,notice}=await ask(home,'conversation',{action:'history',session})
-      if(op==='history')return {rev,boot,busy,messages:[...messages.map(({role,text,id,choices,task})=>({role,text,id,choices,taskId:task?.id})),...(notice?[{role:'assistant',text:notice.text}]:[])]}
-      return {current:chatModel.unavailable?'':chatModel.name||'',items:chatModel.choices.map(({name,model})=>({name,model}))}
+      if(op==='history')return {rev,boot,busy,messages:[...messages.map(({role,text,id,choices,task,unanswered})=>({
+        role,id,choices,taskId:task?.id,retry:unanswered?text:undefined,
+        text:unanswered?text+'\n['+({cancelled:'已停止',interrupted:'已中断'}[unanswered]||'发送失败')+' · 未收到完整回复]':text
+      })),...(notice?[{role:'assistant',text:notice.text}]:[])]}
+      return {current:chatModel.unavailable?'':chatModel.name||'',model:chatModel.model,inputs:chatModel.inputs,items:chatModel.choices.map(({name,model,inputs,kind})=>({name,model,inputs,kind}))}
     }
     if(op==='model'){
       if(typeof name!=='string'||name&&!/^[a-z0-9_-]{1,40}$/i.test(name))fail('请重新选择模型。')
@@ -109,14 +111,13 @@ export function companion(home,ask=request){
       return {status:result.status,text:result.text||''}
     }
     if(op!=='send'||typeof prompt!=='string'||!prompt.trim()||prompt.length>12000||prompt.includes('\0'))fail('请提供 1 到 12000 字的消息。')
-    if(sent.has(key)||active.size>=6)fail('请求已发出或正在忙，请核对会话记录。')
-    if(sent.size>=1024)sent.delete(sent.keys().next().value)
-    sent.add(key)
-    active.set(key,session)
+    if(active.size>=6&&!active.has(key))fail('当前正在处理多个请求，请稍后再试。')
+    const first=!active.has(key)
+    if(first)active.set(key,session)
     try{
-      const {reply}=await ask(home,'chat',{session,prompt,requestId:key,execute:execute===true,quote:quote??undefined,attachment:attachment??undefined})
+      const {reply}=await ask(home,'chat',{session,prompt,requestId:key,execute:execute===true,draftId:draftId??undefined,quote:quote??undefined,attachment:attachment??undefined,attachmentModel:attachmentModel??undefined})
       return {reply}
-    }finally{active.delete(key)}
+    }finally{if(first)active.delete(key)}
   }
 }
 
@@ -134,7 +135,7 @@ export async function runPet(args=process.argv.slice(2),home=directory()){
   lines.on('line',async line=>{
     let id
     try{
-      if(line.length>1600000)return
+      if(line.length>15*1024*1024)return
       const data=JSON.parse(line.replace(/^\uFEFF/,''))
       if(!Number.isSafeInteger(data.id)||pending.has(data.id))return
       id=data.id
