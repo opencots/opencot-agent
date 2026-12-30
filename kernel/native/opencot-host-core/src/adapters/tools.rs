@@ -480,21 +480,11 @@ fn run_hook_context(state: &SharedHostState, run_id: &str) -> Option<RunHookCont
     })
 }
 
-/// `true` when a client that can answer an approval is attached.
-///
-/// The host cannot see a screen: it learns this from `approval.attach`, which
-/// the desktop calls once its approval pane is wired. Headless — the product's
-/// target shape — never calls it, which is exactly why an `ask` hook there must
-/// fail closed instead of parking a run nobody will ever answer.
-fn approver_attached(state: &SharedHostState) -> bool {
-    state
-        .lock()
-        .map(|state| {
-            state
-                .approval_surface
-                .load(std::sync::atomic::Ordering::SeqCst)
-        })
-        .unwrap_or(false)
+/// Ask hooks may only pause a run when a matching lease is still live.
+fn approver_attached(state: &SharedHostState, context: &RunHookContext) -> bool {
+    state.lock().is_ok_and(|state| {
+        state.approval_leases.available(&context.workspace_id, &context.session_id)
+    })
 }
 
 /// Consult `PreToolUse` off the async worker: it spawns child processes.
@@ -899,6 +889,32 @@ impl BrokerToolPort {
     }
 }
 
+/// Never let the model, a guessed tool name, or session settings widen the
+/// supervisor's grant. The run ID is stamped by DurableToolPort.
+fn managed_tools(state: &SharedHostState, run_id: &str) -> AgentResult<Option<Vec<String>>> {
+    if !crate::runtime::authority::managed() {
+        return Ok(None);
+    }
+    let state = state.lock().map_err(|_| lock_error())?;
+    let names = crate::runtime::authority::permitted(&state.runtime, run_id)
+        .map_err(|_| AgentError::Message("Agent tool authorization unavailable".into()))?;
+    Ok(Some(names))
+}
+
+fn require_managed_tool(
+    state: Option<&SharedHostState>, run_id: Option<&str>, tool_name: &str,
+) -> AgentResult<()> {
+    if !crate::runtime::authority::managed() {
+        return Ok(());
+    }
+    if let (Some(state), Some(run)) = (state, run_id) {
+        if managed_tools(state, run)?.is_some_and(|names| names.iter().any(|name| name == tool_name)) {
+            return Ok(());
+        }
+    }
+    Err(AgentError::Message("Agent tool outside run grant".into()))
+}
+
 #[async_trait]
 impl ToolPort for BrokerToolPort {
     async fn list(&self, scope: &ToolScope) -> AgentResult<Vec<AgentToolDefinition>> {
@@ -914,12 +930,16 @@ impl ToolPort for BrokerToolPort {
                     let policy = effective_mcp_policy(state, run_id.as_str())?;
                     let plugins = run_plugin_policy(state, run_id.as_str())?;
                     let tools = effective_tool_policy(state, run_id.as_str())?;
+                    let names = managed_tools(state, run_id.as_str())?;
                     let kept: Vec<opencot_tool_broker::ToolDefinition> = definitions
                         .into_iter()
                         .filter(|tool| {
                             policy.permits(tool.connector_id.as_deref(), tool.name.as_str())
                                 && plugins.permits(tool.plugin_id.as_ref().map(|id| id.as_str()))
                                 && tools.allows(tool.name.as_str())
+                                && names.as_ref().is_none_or(|items| {
+                                    tool.plugin_id.is_none() && tool.connector_id.is_none() && items.contains(&tool.name)
+                                })
                         })
                         .collect();
                     let _ = run_id;
@@ -947,10 +967,14 @@ impl ToolPort for BrokerToolPort {
     ) -> AgentResult<AgentToolResult> {
         let invocation_id = request.invocation_id.clone();
         let (host_run_id, arguments) = split_host_scope(request.arguments);
+        require_managed_tool(self.state.as_ref(), host_run_id.as_deref(), &request.tool_name)?;
         let definition = self
             .broker
             .get(&request.tool_name)
             .ok_or_else(|| AgentError::Message(format!("tool not found: {}", request.tool_name)))?;
+        if crate::runtime::authority::managed() && (definition.plugin_id.is_some() || definition.connector_id.is_some()) {
+            return Err(AgentError::Message("Unscoped plugin tool".into()));
+        }
         // Authorize before any side effect: a tool the run was never shown
         // cannot be called by guessing its name.
         if let (Some(state), Some(run_id)) = (&self.state, host_run_id.as_deref()) {
@@ -1027,7 +1051,7 @@ impl ToolPort for BrokerToolPort {
                         if let Some(modified) = modified {
                             arguments = modified;
                         }
-                        if approver_attached(state) {
+                        if approver_attached(state, &context) {
                             // The desktop is attached and can show the pane;
                             // `force_approval` sends this call down the same
                             // record-and-answer path every other approval uses.
@@ -1099,6 +1123,8 @@ impl ToolPort for BrokerToolPort {
                 }
             })
             .unwrap_or_else(opencot_tool_broker::InvocationScope::native);
+        // PreToolUse may have awaited the operator or a hook process.
+        require_managed_tool(self.state.as_ref(), host_run_id.as_deref(), &definition.name)?;
         let scope = if let (Some(state), Some(run_id)) = (&self.state, host_run_id.as_deref()) {
             host_scope(state, run_id, plugin_scope)?
         } else {

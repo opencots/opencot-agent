@@ -2,7 +2,7 @@
 import {engineSelector,routingSummary,routeIds} from './engines.js'
 import {rolePicker,roleChoices,roleSummary} from './roles.js'
 import {computerPanel} from './computer.js'
-export function extensions({api,service,esc,btn,heading,open,confirmAction,notify,render,updateCount,thread,ready,offline,bound,close}){
+export function extensions({api,service,supports=()=>!service?.(),esc,btn,heading,open,confirmAction,notify,render,updateCount,thread,ready,offline,bound,close}){
   let routingChoices=[]
   const tabs={plugin:'渠道和工具',computer:'电脑操作',studio:'技能与协作',plan:'分步计划',fact:'记忆审核',thread:'会话管理'}
   const titles={available:'可安装',disabled:'已停用',offline:'离线重连中',ready:'运行中',starting:'连接中',blocked:'需要重新配置',
@@ -105,6 +105,7 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
   const pc=computerPanel({api,esc,action,open,close,confirmAction,notify,form,code,refresh:async()=>{await load();render()}})
   async function load(){
     if(!ready())return
+    if(tab==='studio'&&!supports('studio'))tab='plugin'
     const target=tab
     const result=await api(tab,{action:tab==='thread'?'status':'list',session:thread()})
     if(target!==tab)return
@@ -129,9 +130,14 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
       if(p.rollback)buttons.push(action('rollback','回退',p.id))
       buttons.push(action('uninstall','卸载',p.id))
     }
-    const status=p.installed?'v'+esc(p.installed)+' · '+label(p.state):label(p.state)
+    const status=p.installed?'v'+esc(p.installed)+' · '+(p.sleeping?'按需启动':label(p.state)):label(p.state)
+    const d=p.diagnostics
+    const resident={busy:'正在处理请求',sleeping:'按需休眠','idle-timeout':'等待空闲超时',channel:'常驻监听渠道',controller:'常驻设备控制',unreviewed:'尚未核准休眠'}
+    const wake={request:'工具请求',probe:'连接检测',activation:'启用或服务启动'}
+    const diagnosis=d?'<small>'+esc([resident[d.residency]||'常驻','上次唤醒 '+(wake[d.lastWake]||'暂无'),
+      '冷启动 '+(d.coldStartMs==null?'暂无':d.coldStartMs+' ms'),'未完成请求 '+d.inFlight].join(' · '))+'</small>':''
     return panel(p.name,status,esc(info[p.id])+'<small>'+esc(p.permissions.join(' · ')||'仅本机')+
-      (p.pending?' · 待处理 '+p.pending:'')+(p.review?' · 待复核 '+p.review:'')+'</small>',buttons.join(''))
+      (p.pending?' · 待处理 '+p.pending:'')+(p.review?' · 待复核 '+p.review:'')+'</small>'+diagnosis,buttons.join(''))
   }
   const kindName={trial:'草稿试跑',compare:'技能对照',goal:'自主目标',run:'运行技能',save:'技能试跑',team:'多角色协作'}
   function learning(l){
@@ -192,7 +198,7 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
       (c.ticket?action('adopt','采用候选版',r.id+':'+c.ticket,true):'<small>已采用，启用状态请查看技能列表。</small>')+'</section>'
   }
   function controls(r){
-    const switchable=r.canRoute&&!service()
+    const switchable=r.canRoute&&supports('engines')
     return (switchable&&['queued','running'].includes(r.state)?action('pauseEngine','暂停并保留进度',r.id):'')+
       (switchable&&r.state==='interrupted'?action('route','更换引擎',r.id):'')+
       (r.state==='interrupted'&&r.diagnosis?.retryable!==false?action('resume','继续未完成部分',r.id,true):'')+
@@ -243,7 +249,8 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
     const approval=r.state==='approval',receipt=r.state==='receipt'
     const json=value=>code(JSON.stringify(value,null,2).replace(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g,c=>'\\u'+c.charCodeAt(0).toString(16)))
     const detail=t.review?json(t.review):t.name==='browser_flow'?json(t.args):t.command?code(t.command):t.input?code(t.input):''
-    const risk=approval?(t.name==='mcp'?'MCP 服务将按当前用户权限处理这些参数，请核对工具及参数。':t.name==='command'?'命令将以当前系统账户运行，可能执行项目代码或修改数据。':'批准后将向外部站点发送上方请求，请核对是否含有私人信息。')+
+    const account=service?.()?'当前 Agent 的 Windows 服务账户':'当前用户账户'
+    const risk=approval?(t.name==='mcp'?'MCP 工具将以'+account+'运行，请核对工具及参数。':t.name==='command'?'命令将以'+account+'运行，可能执行项目代码或修改数据。':'批准后将向外部站点发送上方请求，请核对是否含有私人信息。')+
       '回执会保存在本机及备份中，交给模型前还需确认。':receipt?'确认后，上方回执将交给所选模型。请逐项检查是否存在隐私信息。':''
     if(t.shared&&t.receipt){
       const summary=t.name==='inspect'?t.receipt.map(v=>'片段 '+v.index+' · '+v.lines+' 行 · '+v.characters+' 字符 · '+v.bytes+' 字节'+
@@ -299,7 +306,7 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
   function page(){
     const head=heading('插件与渠道','仅本机主人可操作。新平台适配器为预览版，启用后请用真实私聊验证收发。',tab==='plugin'?action('refresh','同步 GitHub 目录'):'')
     if(!ready())return head+offline()
-    const nav='<div class="row ext-tabs">'+Object.entries(tabs).map(([k,v])=>action('tab',v,k,k===tab)).join('')+'</div>'
+    const nav='<div class="row ext-tabs">'+Object.entries(tabs).filter(([k])=>k!=='studio'||supports('studio')).map(([k,v])=>action('tab',v,k,k===tab)).join('')+'</div>'
     if(tab==='computer')return head+nav+pc.page(items)
     let cards='',extra=''
     if(tab==='plugin')cards=(items.plugins||[]).map(pluginCard).join('')+
@@ -527,7 +534,7 @@ export function extensions({api,service,esc,btn,heading,open,confirmAction,notif
         sourceTodo=a==='fromTodo'?items.inbox.find(r=>r.source==='todo'&&r.id===id):null
         const seed=prev?.input||sourceTodo?.title.replace(/^【待办[^】]*】/,'')||''
         files=[]
-        const engines=service()?[]:(await api('runtime',{action:'list'})).engines
+        const engines=supports('engines')?(await api('runtime',{action:'list'})).engines:[]
         const {choices,selected,problem,destinations=[]}=await api('studio',{action:'models',session:thread()})
         if(!choices.length&&!engines.some(e=>e.ready))return open('暂无可用模型','<p>'+esc(problem||'请在「账号与模型」配置可用模型。')+'</p>')
         const select=(key,title,empty)=>'<label>'+title+'<select name="'+key+'" required>'+

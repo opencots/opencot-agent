@@ -65,6 +65,10 @@ pub struct ContextMark {
 #[derive(Debug, Clone, Default)]
 pub struct SessionWindow {
     pub messages: Vec<AgentMessage>,
+    /// Exact source rows in provider order, excluding synthetic system text.
+    /// Empty for a lossy window: no contiguous prefix can be certified then.
+    pub message_ids: Vec<String>,
+    pub branch_id: String,
     /// Last message of the *record* included in this window, in transcript order.
     ///
     /// A summary produced during this run stands for everything up to and
@@ -75,6 +79,29 @@ pub struct SessionWindow {
     pub summary: Option<String>,
     /// The window was cut to fit the budget, so the oldest part is already gone.
     pub trimmed: bool,
+}
+
+pub(crate) fn fold_cost(messages: &[AgentMessage]) -> i64 {
+    messages
+        .iter()
+        .map(opencot_agent_core::context::compaction::estimate_message_tokens)
+        .sum::<usize>() as i64
+}
+
+impl SessionWindow {
+    /// Only a complete window may create a durable cut. A new summary cannot
+    /// shrink the protected latest exchange, even if earlier history is tiny.
+    pub(crate) fn check_fold(&self, budget: usize) -> std::result::Result<i64, (&'static str, i64)> {
+        let before = fold_cost(&self.messages);
+        if !self.trimmed && before <= budget as i64 {
+            return Ok(before);
+        }
+        let latest = self.messages.iter().rposition(|m| matches!(m, AgentMessage::User { .. }));
+        if latest.is_some_and(|i| fold_cost(&self.messages[i..]) >= budget as i64) {
+            return Err(("oversized_turn", before));
+        }
+        Err(("incomplete_window", before))
+    }
 }
 
 /// Read the session's mark, if it has one.
@@ -221,9 +248,12 @@ pub fn assemble(conn: &Connection, session_id: &str, budget: usize) -> Result<Se
     let start = placed.unwrap_or(0);
 
     let mut messages: Vec<AgentMessage> = Vec::new();
+    let mut message_ids = Vec::new();
     if let (Some(mark), Some(_)) = (mark.as_ref(), placed) {
+        const HEADER: &str = "# Conversation summary so far\n\n";
+        let body = mark.summary.trim().trim_start_matches(HEADER);
         messages.push(AgentMessage::System {
-            content: format!("# Conversation summary so far\n\n{}", mark.summary.trim()),
+            content: format!("{HEADER}{body}"),
         });
     }
     let mut through = None;
@@ -236,13 +266,20 @@ pub fn assemble(conn: &Connection, session_id: &str, budget: usize) -> Result<Se
             continue;
         };
         through = Some(message.id.clone());
+        message_ids.push(message.id.clone());
         messages.push(converted);
     }
 
-    let trimmed = messages.len() > 1;
+    let count = messages.len();
     let messages = compact_messages(&messages, budget);
+    let trimmed = messages.len() != count;
+    if trimmed {
+        message_ids.clear();
+    }
     Ok(SessionWindow {
         messages,
+        branch_id: branch.branch_id,
+        message_ids,
         through_message_id: through,
         summary: mark
             .filter(|_| placed.is_some())
@@ -267,7 +304,13 @@ fn to_agent_message(message: &super::store::Message) -> Option<AgentMessage> {
         .to_owned();
     match message.role.as_str() {
         "user" => (!text.is_empty()).then(|| AgentMessage::user(text)),
-        "assistant" => (!text.is_empty()).then(|| AgentMessage::Assistant {
+        // Keep the generated handoff out of user bubbles. Project only the
+        // kernel-created brief as historical model text, never as privileged
+        // system instructions. Arbitrary system rows remain excluded.
+        "assistant" | "system" if message.role == "assistant"
+            || (message.turn_id == format!("{}-handoff", message.session_id)
+                && message.id == format!("{}-handoff-1", message.session_id)) =>
+            (!text.is_empty()).then(|| AgentMessage::Assistant {
             content: text,
             // Thinking is not replayed: it was a scratchpad for that turn, and
             // carrying it forward doubles the prompt with reasoning the model
@@ -283,6 +326,20 @@ fn to_agent_message(message: &super::store::Message) -> Option<AgentMessage> {
 mod tests {
     use super::*;
     use opencot_agent_core::context::compaction::estimate_message_tokens;
+
+    #[test]
+    fn fold_requires_a_complete_window_and_distinguishes_an_oversized_turn() {
+        let mut window = SessionWindow::default();
+        window.messages.push(AgentMessage::user("large".repeat(300)));
+        let before = fold_cost(&window.messages);
+        assert_eq!(window.check_fold(100), Err(("oversized_turn", before)));
+        window.messages.push(AgentMessage::user("new"));
+        let total = fold_cost(&window.messages);
+        assert_eq!(window.check_fold(100), Err(("incomplete_window", total)));
+        assert_eq!(window.check_fold(total as usize), Ok(total));
+        window.trimmed = true;
+        assert_eq!(window.check_fold(total as usize), Err(("incomplete_window", total)));
+    }
 
     /// The transcript tables come from different places — `logical_sessions` is
     /// bootstrapped by `HostState::open`, the rest by the migration ledger — so
@@ -356,6 +413,8 @@ mod tests {
         let window = assemble(&state.runtime, "s1", DEFAULT_CONTEXT_BUDGET).unwrap();
         assert_eq!(window.messages.len(), 3);
         assert_eq!(window.through_message_id.as_deref(), Some("m3"));
+        assert!(!window.trimmed);
+        assert_eq!(window.message_ids, ["m1", "m2", "m3"]);
         match &window.messages[0] {
             AgentMessage::User { content, .. } => assert_eq!(content, "看看目录"),
             other => panic!("expected a user turn, got {other:?}"),
@@ -513,6 +572,7 @@ mod tests {
         let used: usize = window.messages.iter().map(estimate_message_tokens).sum();
         assert!(used <= budget, "window used {used} > budget {budget}");
         assert!(window.trimmed);
+        assert!(window.message_ids.is_empty());
         // The newest turn survives: dropping the tail would make the model
         // answer the wrong question.
         assert_eq!(window.through_message_id.as_deref(), Some("m39"));

@@ -92,7 +92,7 @@ test('conversation excerpts are restricted to their own session even if text inc
   assert.match(injected,/第一条记录/)
   assert.doesNotMatch(injected,/第二条记录/)
   const diary=lib.command('logs','diaries').rows[0]
-  assert.match(lib.row(diary.path).body,/本机对话 2 轮/)
+  assert.match(lib.row(diary.path).body,/Local turns · 2\b/)
   assert.doesNotMatch(lib.row(diary.path).body,/第一条记录/)
 })
 

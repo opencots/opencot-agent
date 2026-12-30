@@ -59,6 +59,14 @@ impl std::fmt::Debug for ModelRoutedLlmPort {
 
 #[async_trait]
 impl LlmPort for ModelRoutedLlmPort {
+    fn budget_group(&self, model: Option<&str>) -> Option<opencot_agent_core::ports::BudgetGroup> {
+        match model.map(str::trim).filter(|m| !m.is_empty())
+            .and_then(|id| self.factory.adapter_for(Some(id), None).ok()) {
+            Some(port) => port.budget_group(model),
+            None => self.fallback.budget_group(model),
+        }
+    }
+
     async fn stream(
         &self,
         request: LlmRequest,
@@ -164,6 +172,7 @@ fn now_ms() -> i64 {
 pub(crate) async fn run_job_with_ports(
     handle: crate::scheduler::Handle,
     input: RunStart,
+    scheduled_run_id: Option<RunId>,
 ) -> Result<RunRecord> {
     let host = HostRuntime {
         state: handle.state,
@@ -176,7 +185,10 @@ pub(crate) async fn run_job_with_ports(
         intent_registry: std::sync::OnceLock::new(),
         compaction_defer: std::sync::Mutex::new(std::collections::HashSet::new()),
     };
-    host.start_run(input).await
+    match scheduled_run_id {
+        Some(id) => host.start_run_with_id(input, id).await,
+        None => host.start_run(input).await,
+    }
 }
 
 pub struct EventSubscription {
@@ -515,6 +527,7 @@ impl HostRuntime {
             Some(seed.workspace_id.as_str()),
             pinned.metadata.as_ref(),
         );
+        let system_prompt = self.with_active_work(&record, system_prompt, false)?;
         self.spawn_run(
             record.clone(),
             vec![AgentMessage::user_with_attachments(
@@ -548,7 +561,18 @@ impl HostRuntime {
         })
     }
 
-    pub async fn start_run_with_id(&self, mut input: RunStart, run_id: RunId) -> Result<RunRecord> {
+    pub async fn start_run_with_id(&self, input: RunStart, run_id: RunId) -> Result<RunRecord> {
+        self.start_scoped_run(input, run_id, None).await
+    }
+
+    pub(super) async fn start_scoped_run(
+        &self,
+        mut input: RunStart,
+        run_id: RunId,
+        grant: Option<super::authority::Grant>,
+    ) -> Result<RunRecord> {
+        anyhow::ensure!(!super::authority::managed() || grant.is_some(), "missing Agent authority");
+        let private_support = grant.as_ref().is_some_and(|g| g.guest());
         // The standalone console supplies bytes, never a path or fetch URL.
         // Strip them from request metadata before hooks and history capture.
         let inline = input.metadata.as_mut().and_then(|v| v.as_object_mut())
@@ -594,6 +618,19 @@ impl HostRuntime {
         input
             .validate()
             .map_err(|error| anyhow!(error.to_string()))?;
+        {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| anyhow!("host state poisoned"))?;
+            if crate::session::lifecycle::retired(&state.runtime, input.session_id.as_str())? {
+                return Err(anyhow!("Session unavailable"));
+            }
+            crate::agents::identity::require_active(&state.runtime, input.session_id.as_str())?;
+            if let Some(grant) = &grant {
+                grant.validate_target(&state.runtime, &input)?;
+            }
+        }
         // The first thing said to a session names it. Doing it here — before the
         // run is seeded — is what makes the rail's title appear on the very turn
         // that starts the conversation rather than one turn later. It returns
@@ -612,7 +649,10 @@ impl HostRuntime {
         // fails must not take the run it is naming with it. Only the first
         // message triggers it: every later run would rename a conversation the
         // person already has.
-        if is_first_message {
+        // The standalone Agent owns its conversation index and titles.
+        // A pinned personal assistant makes a provider available here too.
+        // Do not bill a second completion just to name that same turn.
+        if is_first_message && !crate::cloud::agent() {
             let title_state = self.state.clone();
             let title_llm = self.llm_port();
             let title_session = input.session_id.clone();
@@ -667,7 +707,7 @@ impl HostRuntime {
                  run carries no workspace scope"
             );
         }
-        if is_first_message {
+        if is_first_message && !private_support {
             if let Some(workspace_id) = run_workspace.as_deref() {
                 self.fire_hook_event(
                     workspace_id,
@@ -681,7 +721,7 @@ impl HostRuntime {
         }
         if let Some(context) = self
             .hook_before_send(
-                run_workspace.as_deref(),
+                run_workspace.as_deref().filter(|_| !private_support),
                 input.session_id.as_str(),
                 &input.prompt,
             )
@@ -712,12 +752,20 @@ impl HostRuntime {
             })
             .transpose()?
             .unwrap_or_else(|| self.llm.clone());
-        let lane_id = input.lane_id.unwrap_or_else(|| LaneId::new("main"));
+        let lane_id = input.lane_id.take().unwrap_or_else(|| LaneId::new("main"));
         let record = {
             let mut state = self
                 .state
                 .lock()
                 .map_err(|_| anyhow!("host state poisoned"))?;
+            // A delete can race the async pre-send hooks. Recheck under the run lock.
+            if crate::session::lifecycle::retired(&state.runtime, input.session_id.as_str())? {
+                return Err(anyhow!("Session unavailable"));
+            }
+            // Verify after asynchronous preflight, with the session lock held.
+            if let Some(grant) = &grant {
+                grant.validate_target(&state.runtime, &input)?;
+            }
             let record = SqliteRunRepository::create(
                 &mut state.runtime,
                 NewRun::new(
@@ -741,6 +789,9 @@ impl HostRuntime {
             opencot_protocol::commands::normalize_mcp_policy_metadata(&mut metadata)
                 .map_err(|error| anyhow!(error.to_string()))?;
             SqliteRunRepository::set_request_metadata(&mut state.runtime, &record.id, &metadata)?;
+            // The later write adding fold boundaries must also keep the resolved
+            // model and normalized MCP policy, including on the very first turn.
+            input.metadata = Some(metadata);
             // The run's scope. The same resolved workspace the hooks ran in:
             // a run whose row carries none resolves every workspace-scoped
             // capability — MCP included — as "no scope", and its first tool
@@ -750,6 +801,9 @@ impl HostRuntime {
                 &record.id,
                 run_workspace.as_deref(),
             )?;
+            if let Some(grant) = &grant {
+                grant.bind(&state.runtime, record.id.as_str())?;
+            }
             SqliteRunRepository::get(&state.runtime, &record.id)?
                 .ok_or_else(|| anyhow!("run disappeared after metadata persistence"))?
         };
@@ -784,8 +838,8 @@ impl HostRuntime {
         let (system_prompt, context_segments) = self.system_prompt(
             AgentMode::Agent,
             Some(record.session_id.as_str()),
-            run_workspace.as_deref(),
-            pinned.metadata.as_ref(),
+            run_workspace.as_deref().filter(|_| !private_support),
+            if private_support { input.metadata.as_ref() } else { pinned.metadata.as_ref() },
         );
         // The window, not the record. Every turn used to send exactly one user
         // message, so a model could not see what it had been told one turn
@@ -809,7 +863,7 @@ impl HostRuntime {
                 .map_err(|_| anyhow!("host state poisoned"))?;
             context_budget(&state.runtime, &run_settings, pinned.model.as_deref())
         };
-        let (mut messages, through_message_id) = {
+        let (mut messages, through_message_id, message_ids, branch_id) = {
             let state = self
                 .state
                 .lock()
@@ -820,22 +874,20 @@ impl HostRuntime {
                 budget,
             )
             .map_err(|error| anyhow!(error.to_string()))?;
-            (window.messages, window.through_message_id)
+            (window.messages, window.through_message_id, window.message_ids, window.branch_id)
         };
         messages.push(AgentMessage::user_with_attachments(input.prompt, attachments));
-        // Where this run's history ended. A summary produced during the run
-        // stands for everything up to here, so this is what the fold records —
-        // without it the next turn would re-summarise the same history forever.
-        if let Some(through) = through_message_id {
+        // Bind a fold to the exact prefix that reached this run. Never trust
+        // message or branch IDs supplied by the client, even on the first turn.
+        {
             let mut metadata = input
                 .metadata
                 .clone()
                 .unwrap_or_else(|| serde_json::json!({}));
             if let Some(object) = metadata.as_object_mut() {
-                object.insert(
-                    "contextThroughMessageId".to_owned(),
-                    serde_json::json!(through),
-                );
+                object.insert("contextThroughMessageId".into(), serde_json::json!(through_message_id));
+                object.insert("contextMessageIds".into(), serde_json::json!(message_ids));
+                object.insert("contextBranchId".into(), serde_json::json!(branch_id));
             }
             let mut state = self
                 .state
@@ -843,6 +895,7 @@ impl HostRuntime {
                 .map_err(|_| anyhow!("host state poisoned"))?;
             SqliteRunRepository::set_request_metadata(&mut state.runtime, &record.id, &metadata)?;
         }
+        let system_prompt = self.with_active_work(&record, system_prompt, false)?;
         self.spawn_run(
             record.clone(),
             messages,
@@ -922,6 +975,7 @@ impl HostRuntime {
             record.workspace_id.as_deref(),
             pinned.metadata.as_ref(),
         );
+        let system_prompt = self.with_active_work(&record, system_prompt, true)?;
         self.spawn_run(
             record.clone(),
             messages,
@@ -1019,7 +1073,7 @@ impl HostRuntime {
                 "message": reason,
             }));
         }
-        let (messages, through, budget) = {
+        let (messages, ids, budget, work, model, provider, before) = {
             let state = self
                 .state
                 .lock()
@@ -1030,40 +1084,54 @@ impl HostRuntime {
             )
             .map_err(|error| anyhow!(error.to_string()))?
             .agent_run_settings();
-            let budget = context_budget(&state.runtime, &settings, None);
+            // Use the model we will actually summarise with. An unrelated
+            // default window can reject a large-context model's complete
+            // transcript, or submit an oversized request to a smaller model.
+            let (model, provider) = last_run_route(&state.runtime, session_id.as_str())?;
+            let budget = context_budget(&state.runtime, &settings, model.as_deref());
             let window = crate::session::history::assemble(
                 &state.runtime,
                 session_id.as_str(),
-                budget,
+                0, // inspect the complete prefix, never summarise a trimmed projection
             )
             .map_err(|error| anyhow!(error.to_string()))?;
-            (window.messages, window.through_message_id, budget)
+            let before = match window.check_fold(budget) {
+                Ok(before) => before,
+                Err((reason, before)) => return Ok(serde_json::json!({
+                    "ok":false,"reason":reason,"tokensBefore":before
+                })),
+            };
+            let work = crate::session::active_work::capture(&state.runtime, session_id.as_str())?;
+            if !work.is_current(&state.runtime)? {
+                return Ok(serde_json::json!({"ok":false,"reason":"source_changed"}));
+            }
+            (window.messages, window.message_ids, budget, work, model, provider, before)
         };
         // Nothing to fold: the transcript is short enough that a summary would be
         // longer than what it replaces.
-        let Some(through) = through else {
+        let keep = opencot_agent_core::background::summarizer::SummarizerConfig::default().keep_recent;
+        let Some(through) = ids.iter().rev().nth(keep).filter(|_| messages.len() > keep + 1) else {
             return Ok(serde_json::json!({
                 "ok": false,
                 "reason": "nothing_to_compact",
+                "tokensBefore": before,
             }));
         };
-        // Which model to summarise with: the one this conversation last ran on.
-        // A forced compaction has no run to inherit a model from, and the host's
-        // routed port falls back to the environment default when the request
-        // names none — which on a desktop is a provider the user never configured.
-        let model = {
-            let state = self
-                .state
-                .lock()
-                .map_err(|_| anyhow!("host state poisoned"))?;
-            last_run_model(&state.runtime, session_id.as_str())
+        // Account-backed Agent turns store the bare model and provider ID
+        // separately. Resolve the same adapter as the turn, outside the DB
+        // lock. Never retry a failed explicit route on the environment model.
+        let summary_port = match (provider, self.provider_factory_snapshot()) {
+            (Some(provider), Some(factory)) => factory
+                .adapter_for(model.as_deref(), Some(&provider))
+                .map_err(|error| anyhow!(error.to_string()))?,
+            _ => self.llm_port(),
         };
         let summarizer = opencot_agent_core::background::summarizer::BackgroundSummarizer::new(
             opencot_agent_core::background::summarizer::SummarizerConfig {
                 max_tokens: budget,
                 ..Default::default()
             },
-            self.llm_port(),
+            summary_port,
         );
         let compacted = summarizer
             .compact_within(
@@ -1076,43 +1144,43 @@ impl HostRuntime {
             )
             .await
             .map_err(|error| anyhow!(error.to_string()))?;
-        let summary = compacted
-            .iter()
-            .find_map(|message| match message {
-                AgentMessage::System { content } => Some(content.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| anyhow!("the summariser returned no summary"))?;
-        let tokens = |messages: &[AgentMessage]| -> i64 {
-            messages
-                .iter()
-                .map(opencot_agent_core::context::compaction::estimate_message_tokens)
-                .sum::<usize>() as i64
+        let Some(AgentMessage::System { content }) = compacted.first() else {
+            return Ok(serde_json::json!({"ok":false,"reason":"nothing_to_compact"}));
         };
+        let summary = content.trim_start_matches("# Conversation summary so far\n\n").trim().to_owned();
+        let after = crate::session::history::fold_cost(&compacted);
+        if summary.is_empty() || compacted.len() != keep + 1 || after >= before {
+            return Ok(serde_json::json!({
+                "ok":false,"reason":"no_compression_gain","tokensBefore":before,
+                "tokensAfter":before
+            }));
+        }
         let mark = crate::session::history::ContextMark {
             through_message_id: through.clone(),
             summary,
-            model_id: None,
-            tokens_before: tokens(&messages),
-            tokens_after: tokens(&compacted),
+            model_id: model,
+            tokens_before: before,
+            tokens_after: after,
         };
         let state = self
             .state
             .lock()
             .map_err(|_| anyhow!("host state poisoned"))?;
-        crate::session::history::save_mark(
-            &state.runtime,
-            session_id.as_str(),
-            &mark,
-            now_ms(),
-        )
-        .map_err(|error| anyhow!(error.to_string()))?;
+        let tx = state.runtime.unchecked_transaction()?;
+        let now = now_ms();
+        if !work.save(&tx, session_id.as_str(), now)? {
+            return Ok(serde_json::json!({"ok":false,"reason":"source_changed"}));
+        }
+        crate::session::history::save_mark(&tx, session_id.as_str(), &mark, now)
+            .map_err(|error| anyhow!(error.to_string()))?;
+        tx.commit()?;
         Ok(serde_json::json!({
             "ok": true,
             "throughMessageId": mark.through_message_id,
             "summary": mark.summary,
             "tokensBefore": mark.tokens_before,
             "tokensAfter": mark.tokens_after,
+            "at": now,
         }))
     }
 
@@ -1165,10 +1233,11 @@ impl HostRuntime {
         session_id: &opencot_protocol::SessionId,
         keep_tail: usize,
     ) -> Result<Value> {
-        let (messages, through, model, source) = {
+        let (messages, through, model, source, work) = {
             let state = state
                 .lock()
                 .map_err(|_| anyhow!("host state poisoned"))?;
+            crate::agents::identity::require_active(&state.runtime, session_id.as_str())?;
             let settings = crate::session::run_settings::SessionSettings::load(
                 &state.runtime,
                 session_id.as_str(),
@@ -1193,7 +1262,7 @@ impl HostRuntime {
              * `model: None` —— 在适配器里等于"用 provider 记录里的第一个模型"
              * （`adapters/llm.rs:511`），于是折叠/轮换这类后台调用会绕过会话 pin。
              */
-            let model = last_run_model(&state.runtime, session_id.as_str()).or_else(|| {
+            let model = last_run_route(&state.runtime, session_id.as_str())?.0.or_else(|| {
                 crate::session::composition::load(&state.runtime, session_id.as_str())
                     .ok()
                     .and_then(|composition| composition.snapshot.model_id)
@@ -1207,11 +1276,16 @@ impl HostRuntime {
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .map_err(|error| anyhow!("session not found: {} ({error})", session_id.as_str()))?;
+            let work = crate::session::active_work::capture(&state.runtime, session_id.as_str())?;
+            if !work.is_current(&state.runtime)? {
+                return Ok(serde_json::json!({"ok":false,"reason":"source_changed"}));
+            }
             (
                 window.messages,
                 window.through_message_id,
                 model,
                 source,
+                work,
             )
         };
         // An empty session has no handoff to write. Refused rather than
@@ -1247,6 +1321,9 @@ impl HostRuntime {
             .lock()
             .map_err(|_| anyhow!("host state poisoned"))?;
         let now = now_ms();
+        if !work.is_current(&state.runtime)? {
+            return Ok(serde_json::json!({"ok":false,"reason":"source_changed"}));
+        }
         let new_id = rotated_session_id(&state.runtime, session_id.as_str(), now);
         // The same door `session.create` uses: a rotation is a session like any
         // other (workspace, project path, rollout header, `parent_session_id`),
@@ -1263,7 +1340,7 @@ impl HostRuntime {
         } else if let Some(path) = source.2.as_deref() {
             create_params["projectPath"] = serde_json::json!(path);
         }
-        let created = match crate::create_session(&mut state, &create_params) {
+        let mut created = match crate::create_session(&mut state, &create_params) {
             Ok(created) => created,
             Err(error) => {
                 // `session.create` inserts the row before it writes the rollout
@@ -1281,8 +1358,16 @@ impl HostRuntime {
             }
         };
 
+        if let Err(error) = inherit_rotation(&state.runtime, session_id.as_str(), &new_id) {
+            discard_rotated_session(&mut state, &new_id);
+            return Err(error);
+        }
+        if let Ok(pin) = crate::session::composition::load(&state.runtime, &new_id) {
+            created["session"]["agentUid"] = serde_json::json!(pin.snapshot.agent_uid);
+        }
         let written = write_rotation(
             &mut state,
+            &work,
             session_id,
             &new_id,
             &through,
@@ -1355,9 +1440,6 @@ impl HostRuntime {
     }
 
     pub fn cancel_run(&self, run_id: &RunId) -> Result<bool> {
-        if self.cancellation.cancel(run_id) {
-            return Ok(true);
-        }
         let mut state = self
             .state
             .lock()
@@ -1368,6 +1450,11 @@ impl HostRuntime {
         };
         if record.status.is_terminal() {
             return Ok(false);
+        }
+        // Fence a late fold before releasing the lock to the cancelled runner.
+        crate::session::active_work::cancel(&state.runtime, record.session_id.as_str(), run_id.as_str(), now_ms())?;
+        if self.cancellation.cancel(run_id) {
+            return Ok(true);
         }
         let event = crate::event_log::EventStore::append(
             &mut state.runtime,
@@ -1711,6 +1798,7 @@ impl HostRuntime {
             record.workspace_id.as_deref(),
             pinned.metadata.as_ref(),
         );
+        let system_prompt = self.with_active_work(record, system_prompt, true)?;
         self.spawn_run(
             record.clone(),
             messages,
@@ -2176,6 +2264,24 @@ impl HostRuntime {
         )
     }
 
+    // A handoff is contextual data. It cannot create a turn or request a run.
+    // Only claim it after provider selection, tool policy and window assembly.
+    fn with_active_work(&self, record: &RunRecord, mut prompt: String, resume: bool) -> Result<String> {
+        let state = self.state.lock().map_err(|_| anyhow!("host state poisoned"))?;
+        let session = record.session_id.as_str();
+        let run = record.id.as_str();
+        let context = if resume {
+            crate::session::active_work::resume_context(&state.runtime, session, run)?
+        } else {
+            crate::session::active_work::take_context(&state.runtime, session, run)?
+        };
+        if let Some(data) = context {
+            prompt.push_str("\n\n");
+            prompt.push_str(&data);
+        }
+        Ok(prompt)
+    }
+
     fn spawn_run(
         &self,
         record: RunRecord,
@@ -2342,6 +2448,9 @@ impl HostRuntime {
             // already emitted, and a `Stop` hook that takes 30 s must not keep
             // this task — or the run's cancellation slot — alive.
             let hook_workspace = sink_state.lock().ok().and_then(|state| {
+                if hook_session.as_str().starts_with("agent-private:support-") {
+                    return None;
+                }
                 state
                     .runtime
                     .query_row(
@@ -2459,37 +2568,43 @@ fn context_budget(
 /// last model: summarising with a different provider than the one being
 /// summarised is how a working setup starts failing on a credential it does not
 /// have.
-fn last_run_model(conn: &rusqlite::Connection, session_id: &str) -> Option<String> {
+fn last_run_route(conn: &rusqlite::Connection, session_id: &str) -> Result<(Option<String>, Option<Value>)> {
     // Newest first, but *skip* runs that recorded no model: a caller that omits
     // it (a script, a plugin) leaves `model: null`, and taking that as the answer
     // sends the summary to the environment default provider — the one a desktop
     // user has no credential for.
-    let Ok(mut statement) = conn.prepare(
+    let mut statement = conn.prepare(
         "SELECT request_metadata_json FROM runs
          WHERE session_id = ?1 AND request_metadata_json IS NOT NULL
          ORDER BY created_at DESC LIMIT 20",
-    ) else {
-        return None;
-    };
-    let rows = statement
-        .query_map([session_id], |row| row.get::<_, String>(0))
-        .ok()?;
-    for raw in rows.flatten() {
-        let model = serde_json::from_str::<Value>(&raw)
-            .ok()
-            .and_then(|metadata| {
-                metadata
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|model| !model.is_empty())
-                    .map(str::to_owned)
-            });
-        if model.is_some() {
-            return model;
-        }
+    )?;
+    let rows = statement.query_map([session_id], |row| row.get::<_, String>(0))?;
+    for raw in rows {
+        let meta = serde_json::from_str::<Value>(&raw?)?;
+        let Some(model) = meta.get("model").and_then(Value::as_str)
+            .map(str::trim).filter(|m| !m.is_empty()) else { continue };
+        // Only the selected route may accompany a summary. Never forward
+        // injected notes, workspace paths, tool metadata or credentials.
+        let provider = meta.get("providerId").or_else(|| meta.get("provider"))
+            .and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty())
+            .map(|id| serde_json::json!({"providerId":id}));
+        return Ok((Some(model.to_owned()), provider));
     }
-    None
+    Ok((None, None))
+}
+
+#[test]
+fn compact_reuses_only_the_provider_of_the_last_modeled_turn() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(r#"CREATE TABLE runs(session_id,created_at,request_metadata_json);
+        INSERT INTO runs VALUES
+        ('s',1,'{"model":"raw","providerId":"opencot-account-old"}'),
+        ('s',2,'{"model":"raw","providerId":"opencot-account-a","injectedContext":"private"}'),
+        ('s',3,'{"model":null,"providerId":"opencot-account-b"}'),
+        ('other',4,'{"model":"raw","providerId":"opencot-account-b"}');"#).unwrap();
+    assert_eq!(last_run_route(&db, "s").unwrap(), (
+        Some("raw".into()), Some(serde_json::json!({"providerId":"opencot-account-a"}))));
+    assert_eq!(last_run_route(&db, "empty").unwrap(), (None,None));
 }
 
 /// Write the two halves of a rotation: the successor's first turn, and the
@@ -2502,6 +2617,7 @@ fn last_run_model(conn: &rusqlite::Connection, session_id: &str) -> Option<Strin
 #[allow(clippy::too_many_arguments)]
 fn write_rotation(
     state: &mut crate::HostState,
+    work: &crate::session::active_work::Snapshot,
     source: &opencot_protocol::SessionId,
     target: &str,
     through: &str,
@@ -2513,7 +2629,8 @@ fn write_rotation(
     message_count: i64,
     now: i64,
 ) -> Result<(crate::session::checkpoint::Checkpoint, String)> {
-    let conn = &state.runtime;
+    let tx = state.runtime.unchecked_transaction()?;
+    let conn = &*tx;
     // One turn holds the whole handoff: it is a single act (the previous session
     // handing over), so splitting it into a turn per message would claim the
     // successor had turns of its own before the user said anything.
@@ -2525,7 +2642,7 @@ fn write_rotation(
         &handoff_message_id,
         target,
         &turn_id,
-        "user",
+        "system",
         &crate::session::checkpoint::handoff_content(source.as_str(), summary).to_string(),
         now,
     )?;
@@ -2537,9 +2654,8 @@ fn write_rotation(
         let (role, text) = match message {
             AgentMessage::User { content, .. } => ("user", content.clone()),
             AgentMessage::Assistant { content, .. } => ("assistant", content.clone()),
-            // A window that already carries a fold summary: it is context for
-            // the successor, and the only role it can travel as is a user turn.
-            AgentMessage::System { content } => ("user", content.clone()),
+            // The new handoff already summarises prior context.
+            AgentMessage::System { .. } => continue,
             AgentMessage::Tool { .. } => continue,
         };
         if text.trim().is_empty() {
@@ -2570,8 +2686,32 @@ fn write_rotation(
         message_count,
         created_at: now,
     };
+    if !work.save(conn, target, now)? {
+        return Err(anyhow!("session changed while preparing handoff"));
+    }
     let id = crate::session::checkpoint::save_checkpoint(conn, &checkpoint)?;
+    tx.commit()?;
     Ok((crate::session::checkpoint::Checkpoint { id, ..checkpoint }, handoff_message_id))
+}
+
+// Carry the original snapshot verbatim. Recomputing it here would silently
+// adopt current tool permissions, expert versions and persona hashes.
+fn inherit_rotation(conn: &rusqlite::Connection, source: &str, target: &str) -> Result<()> {
+    crate::agents::identity::require_active(conn, source)?;
+    conn.execute(
+        "UPDATE logical_sessions SET settings_json=(
+        SELECT settings_json FROM logical_sessions WHERE id=?1) WHERE id=?2",
+        rusqlite::params![source, target],
+    )?;
+    conn.execute("INSERT INTO agent_session_compositions (
+        session_id,agent_id,agent_uid,agent_content_hash,model_id,permission_level,
+        skill_ids_json,skill_mode,captured_at,kind,composition_locked,created_at,updated_at,
+        intent_card_json,tool_policy_json,expert_json)
+        SELECT ?2,agent_id,agent_uid,agent_content_hash,model_id,permission_level,
+        skill_ids_json,skill_mode,captured_at,kind,1,created_at,updated_at,
+        intent_card_json,tool_policy_json,expert_json FROM agent_session_compositions WHERE session_id=?1",
+        rusqlite::params![source,target])?;
+    Ok(())
 }
 
 /// Undo a half-written rotation.
@@ -2582,6 +2722,7 @@ fn write_rotation(
 fn discard_rotated_session(state: &mut crate::HostState, session_id: &str) {
     if let Ok(tx) = state.runtime.transaction() {
         let _ = crate::session::store::delete_session_transcript(&tx, session_id);
+        let _ = crate::session::composition::delete(&tx, session_id);
         // A checkpoint written for this target would point at a session that no
         // longer exists, so it goes with it.
         let _ = tx.execute(

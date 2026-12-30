@@ -5,14 +5,14 @@ use crate::{
     agent::{
         config::AgentConfig,
         state::{RunState, RunStatus},
-        types::{LlmEvent, LlmRequest, PendingAgentEvent, ToolCallRequest, ToolResult, ToolScope},
+        types::{
+            LlmEvent, LlmRequest, PendingAgentEvent, ToolCallRequest, ToolDefinition, ToolResult,
+            ToolScope,
+        },
     },
     background::summarizer::{BackgroundSummarizer, SummarizerConfig},
     context::{
-        compaction::{
-            compact_messages, compact_with_metadata, drop_orphan_tool_results,
-            estimate_message_tokens, CompactionMetadata,
-        },
+        compaction::{fit_live_window, token_cost, CompactionMetadata},
         messages::AgentMessage,
     },
     error::{AgentError, AgentResult},
@@ -109,6 +109,35 @@ fn owner_receipt_requires_a_work_run_and_explicit_host_result() {
     assert!(owner_receipt("work-example", "other", &denied).is_none());
     assert!(owner_receipt("work-example", "work_create", &json!({"reason": "denied"})).is_none());
     assert!(owner_receipt("work-example", "work_create", &json!({"ok": true, "data": denied})).is_none());
+}
+
+/// The threshold starts a fold. The hard ceiling decides whether we can send
+/// the request. Neither applies when the host explicitly manages the context.
+#[derive(Clone, Copy)]
+struct WindowBudget {
+    limit: usize,
+    overhead: usize,
+    trigger: usize,
+}
+
+impl WindowBudget {
+    fn new(request: &LlmRequest, tools: &[ToolDefinition], fallback: usize) -> Self {
+        let limit = request.settings.context_budget.map(|v| v as usize).unwrap_or(fallback);
+        let ratio = request.settings.auto_compact_at.unwrap_or(0.9).clamp(0.1, 1.0);
+        let tool_bytes = if tools.is_empty() || limit == 0 {
+            0
+        } else {
+            serde_json::to_vec(tools).map(|b| b.len()).unwrap_or_default()
+        };
+        let system_bytes = request.settings.system_prompt.as_ref().map_or(0, String::len);
+        let overhead = (system_bytes + tool_bytes).div_ceil(4);
+        let trigger = ((limit as f64 * ratio) as usize).saturating_sub(overhead);
+        Self { limit, overhead, trigger }
+    }
+
+    fn ceiling(self) -> usize {
+        self.limit.saturating_sub(self.overhead)
+    }
 }
 
 pub struct AgentRunner {
@@ -237,7 +266,8 @@ impl AgentRunner {
         // model to say what it has: the answer, or an honest "this is where I got
         // stuck". Either beats silence.
         let tool_rounds = self.config.max_tool_rounds;
-        'rounds: for round in 0..=tool_rounds {
+        let mut round = 0;
+        'rounds: while round <= tool_rounds {
             if cancel.is_cancelled() {
                 return self
                     .cancel(
@@ -267,24 +297,67 @@ impl AgentRunner {
                         })
                         .await?
                 };
-                let provider_messages = if let Some(compacted) = self
+                let mut budget = WindowBudget::new(&request, &tools, self.config.max_context_tokens);
+                let calibration = super::budget::Mode::current();
+                let group = if calibration == super::budget::Mode::Off {
+                    None
+                } else {
+                    self.llm.budget_group(request.model.as_deref())
+                };
+                let original_overhead = budget.overhead;
+                let mut estimate = (calibration != super::budget::Mode::Off).then(|| {
+                    // A resumed or already folded turn must be scored against its projection,
+                    // never a full transcript containing images and tools we no longer send.
+                    super::budget::Estimate::measure(
+                        self.store.as_ref(), calibration, group, &request,
+                        recovery.context_messages.as_deref().unwrap_or(&messages),
+                        &tools, budget.limit,
+                    )
+                });
+                if let Some(measurement) = &estimate {
+                    let extra = measurement.extra_headroom();
+                    budget.trigger = budget.trigger.saturating_sub(extra);
+                    budget.overhead = budget.overhead.saturating_add(extra);
+                }
+                let folded = self
                     .compact_context(
                         &request,
                         &messages,
-                        Vec::new(),
+                        budget,
                         &mut recovery,
                         &mut last_event_id,
                         "context_budget",
                         &cancel,
                     )
-                    .await?
-                {
-                    compacted
-                } else {
-                    recovery.context_messages = None;
-                    recovery.compaction = None;
-                    messages.clone()
-                };
+                    .await?;
+                if let Some(projection) = &folded {
+                    if estimate.is_some() {
+                        estimate = Some(super::budget::Estimate::measure(
+                            self.store.as_ref(), calibration, group, &request,
+                            projection, &tools, budget.limit,
+                        ));
+                    }
+                }
+                let provider_messages = folded
+                    .or_else(|| recovery.context_messages.clone())
+                    .unwrap_or_else(|| messages.clone());
+                if cancel.is_cancelled() {
+                    return self.cancel(
+                        &request, &mut state, &messages, Vec::new(), &recovery, &mut last_event_id,
+                    ).await;
+                }
+                if budget.limit > 0 && token_cost(&provider_messages).saturating_add(original_overhead) > budget.limit {
+                    let error = AgentError::Message(format!(
+                        "context window too small to preserve the current request and tool receipts \
+                         (budget {}, system and tools ~{}). Shorten the input, reduce tools or increase the budget.",
+                        budget.limit, original_overhead,
+                    ));
+                    self.fail(
+                        &request, &mut state, &messages, Vec::new(), &recovery,
+                        &mut last_event_id, error.to_string(),
+                    ).await?;
+                    return Err(error);
+                }
                 let llm_request = LlmRequest {
                     session_id: request.session_id.clone(),
                     lane_id: request.lane_id.clone(),
@@ -294,6 +367,19 @@ impl AgentRunner {
                     model: request.model.clone(),
                     settings: request.settings.clone(),
                 };
+                // Measure before moving the exact folded request to the provider.
+                // The newly generated answer must not count towards input tokens.
+                let accounting = context_accounting(&llm_request, &llm_request.messages);
+                if estimate.as_ref().is_some_and(|value| value.too_large()) {
+                    let error = AgentError::Message(
+                        "context window too small to preserve the current request and output reserve. Split the input into smaller messages.".into(),
+                    );
+                    self.fail(
+                        &request, &mut state, &messages, Vec::new(), &recovery,
+                        &mut last_event_id, error.to_string(),
+                    ).await?;
+                    return Err(error);
+                }
                 let mut stream = match self.llm.stream(llm_request, cancel.clone()).await {
                         Ok(stream) => stream,
                         Err(error) => {
@@ -304,14 +390,14 @@ impl AgentRunner {
                                     .compact_context(
                                         &request,
                                         &messages,
-                                        Vec::new(),
+                                        budget,
                                         &mut recovery,
                                         &mut last_event_id,
                                         "provider_context_overflow",
                                         &cancel,
                                     )
                                     .await?
-                                    .is_some()
+                                    .is_some() || cancel.is_cancelled()
                             {
                                 continue 'rounds;
                             }
@@ -330,6 +416,7 @@ impl AgentRunner {
                     };
 
                 let mut accumulator = ResponseAccumulator::default();
+                let mut verified_debit = None;
                 let mut calls = Vec::new();
                 recovery.generation = recovery.generation.saturating_add(1);
                 recovery.response_id = Some(ResponseId::new(format!(
@@ -358,18 +445,20 @@ impl AgentRunner {
                             if ErrorPolicy::default().classify(&error).code
                                 == ErrorCode::ContextOverflow
                                 && recovery.compaction.is_none()
+                                && calls.is_empty()
+                                && recovery.partial_response.is_none()
                                 && self
                                     .compact_context(
                                         &request,
                                         &messages,
-                                        calls.clone(),
+                                        budget,
                                         &mut recovery,
                                         &mut last_event_id,
                                         "provider_context_overflow",
                                         &cancel,
                                     )
                                     .await?
-                                    .is_some()
+                                    .is_some() || cancel.is_cancelled()
                             {
                                 continue 'rounds;
                             }
@@ -444,11 +533,12 @@ impl AgentRunner {
                             )
                             .await?;
                         }
-                        LlmEvent::Usage { usage } => {
+                        LlmEvent::Usage { usage, account_debit } => {
+                            verified_debit = account_debit;
                             // Accounting only: it changes nothing about the turn,
                             // so it is folded into the accumulator and reported
                             // once the round finishes.
-                            accumulator.apply(LlmEvent::Usage { usage });
+                            accumulator.apply(LlmEvent::Usage { usage, account_debit: None });
                         }
                         LlmEvent::ToolCall { request: mut call } => {
                             call.permission_mode = request.settings.permission_mode;
@@ -497,35 +587,40 @@ impl AgentRunner {
                             recorded_calls.clone(),
                         ),
                     );
+                    let mut payload = json!({
+                        "text": response.content,
+                        "thinking": response.thinking,
+                        "toolCalls": recorded_calls,
+                        // Why this round had no tools, when it did not.
+                        "answerRound": answer_round,
+                        "ignoredToolCalls": if answer_round { calls.len() } else { 0 },
+                        "responseId": recovery.response_id,
+                        "generation": recovery.generation,
+                        // What the round cost, as the provider reported it.
+                        "usage": {
+                            "inputTokens": usage.input,
+                            "outputTokens": usage.output,
+                            "cacheReadTokens": usage.cache_read,
+                            "cacheWriteTokens": usage.cache_write,
+                            "reasoningTokens": usage.reasoning,
+                            "totalTokens": usage.total,
+                        },
+                        // What the request was made of, measured in bytes.
+                        // The system prompt's slices come from the host
+                        // (they are only knowable before it is joined);
+                        // tools and messages are measured here, where
+                        // they are still separate values.
+                        "context": accounting,
+                        "budget": estimate.map(|measurement| measurement.finish(usage)),
+                    });
+                    if let Some(receipt) = verified_debit {
+                        payload["accountDebit"] = receipt;
+                    }
                     last_event_id = Some(
                         self.emit(
                             &request,
                             EventType::AssistantCompleted,
-                            json!({
-                                "text": response.content,
-                                "thinking": response.thinking,
-                                "toolCalls": recorded_calls,
-                                // Why this round had no tools, when it did not.
-                                "answerRound": answer_round,
-                                "ignoredToolCalls": if answer_round { calls.len() } else { 0 },
-                                "responseId": recovery.response_id,
-                                "generation": recovery.generation,
-                                // What the round cost, as the provider reported it.
-                                "usage": {
-                                    "inputTokens": usage.input,
-                                    "outputTokens": usage.output,
-                                    "cacheReadTokens": usage.cache_read,
-                                    "cacheWriteTokens": usage.cache_write,
-                                    "reasoningTokens": usage.reasoning,
-                                    "totalTokens": usage.total,
-                                },
-                                // What the request was made of, measured in bytes.
-                                // The system prompt's slices come from the host
-                                // (they are only knowable before it is joined);
-                                // tools and messages are measured here, where
-                                // they are still separate values.
-                                "context": context_accounting(&request, &messages),
-                            }),
+                            payload,
                         )
                         .await?
                         .event_id,
@@ -792,6 +887,7 @@ impl AgentRunner {
             self.store
                 .transition(&request.run_id, RunStatus::Running)
                 .await?;
+            round += 1;
         }
 
         self.fail(
@@ -811,139 +907,72 @@ impl AgentRunner {
         &self,
         request: &LlmRequest,
         messages: &[AgentMessage],
-        pending_tool_calls: Vec<ToolCallRequest>,
+        budget: WindowBudget,
         recovery: &mut RecoveryState,
         last_event_id: &mut Option<EventId>,
         reason: &str,
         cancel: &CancellationToken,
     ) -> AgentResult<Option<Vec<AgentMessage>>> {
-        // The session budget wins over the runner's configured ceiling: it is
-        // the number the user set (ContextBudgetPicker) and the one the model
-        // list justifies.   disables automatic compaction for callers that
-        // manage context themselves (see AgentConfig::max_context_tokens).
-        let limit = request
-            .settings
-            .context_budget
-            .map(|budget| budget as usize)
-            .unwrap_or(self.config.max_context_tokens);
-        if limit == 0 {
+        if budget.limit == 0 || cancel.is_cancelled() {
             return Ok(None);
         }
-        // 预算超限与“到阈值了”是两件事：上限说这一轮最多发多少，阈值说用到多少
-        // 就该折。只有主动触发（`context_budget`）受阈值约束 —— provider 报溢出
-        // 时已经没有余地可讲，那一次必须折。
-        let ratio = request.settings.auto_compact_at.unwrap_or(0.9).clamp(0.1, 1.0);
-        let trigger_at = ((limit as f64) * ratio) as usize;
-        // What will actually be sent is the projection once one exists, and the
-        // transcript only until then. Measuring the transcript every round is
-        // what made a folded run re-summarise the whole history on each round:
-        // the transcript never shrinks, so it was always over the trigger, and
-        // every round paid for a fresh summary over the previous one.
-        let base = recovery
-            .context_messages
-            .clone()
-            .unwrap_or_else(|| messages.to_vec());
-        let used: usize = base.iter().map(estimate_message_tokens).sum();
-        let forced = reason != "context_budget";
-        if !forced && used < trigger_at {
-            // Nothing to fold. When a projection exists it is what gets sent —
-            // the caller would otherwise fall back to the full transcript and
-            // undo every fold that came before.
-            return Ok(recovery.context_messages.clone());
-        }
-        // A fold needs a conversation to fold.
-        //
-        // The budget is measured over the whole request, and the *fixed* part of
-        // it — system prompt, persona, recalled memory, tool schemas — can already
-        // exceed a small window on the very first exchange. Summarising that does
-        // not shrink history (there is none yet); it rewrites the instructions,
-        // and the pane then shows "Context trimmed · 18.2k → 2.3k" for a first
-        // message, which reads as the app mangling the prompt for no reason.
-        //
-        // An assistant message is the signal that there is a real exchange behind
-        // this request. Before that, a budget overrun is an overhead problem to
-        // surface, not something to solve by folding the instructions.
-        let has_exchange = base
-            .iter()
-            .any(|message| matches!(message, AgentMessage::Assistant { .. }));
-        if !forced && !has_exchange {
-            return Ok(recovery.context_messages.clone());
-        }
-        // Summarise first, trim only if that fails.
-        //
-        // Trimming is what this used to do, and it is the wrong default: it
-        // keeps the newest messages and silently drops what the conversation
-        // established — a file that was read, a decision that was made. The
-        // summariser keeps those as prose and bounds the growth anyway. It costs
-        // one provider call, which is the trade this feature is for; when that
-        // call fails there is still a working fallback, so a provider hiccup
-        // degrades compaction instead of breaking the turn.
-        let (compacted, mut metadata) = if let Some((compacted, summary)) =
-            self.summarise(request, &base, limit, cancel).await
+        // Work from the last valid projection. Falling back to the entire
+        // transcript after a failed summary would resurrect every prior fold.
+        let base = recovery.context_messages.as_deref().unwrap_or(messages);
+        let used = token_cost(base);
+        let forced = reason == "provider_context_overflow";
+        if (!forced && used < budget.trigger)
+            || !base.iter().any(|m| matches!(m, AgentMessage::Assistant { .. }))
         {
-            let tokens_after: usize = compacted.iter().map(estimate_message_tokens).sum();
-            let tokens_before: usize = base.iter().map(estimate_message_tokens).sum();
-            let compacted_count = compacted.len();
-            (
-                compacted,
-                CompactionMetadata {
-                    original_message_count: base.len(),
-                    compacted_message_count: compacted_count,
-                    original_tokens: tokens_before,
-                    compacted_tokens: tokens_after,
-                    max_tokens: limit,
-                    reason: reason.to_owned(),
-                    strategy: "summary".to_owned(),
-                    summary: Some(summary),
-                },
-            )
-        } else {
-            let Some((compacted, metadata)) = compact_with_metadata(&base, limit, reason) else {
-                return Ok(None);
-            };
-            (compacted, metadata)
+            return Ok(None);
+        }
+        let target = budget.trigger.saturating_sub(1).min(used.saturating_sub(1));
+        // Preflight first. If the immutable task or schemas alone exceed the
+        // window, a summarisation request can only spend tokens for no gain.
+        let Some(fallback) = fit_live_window(base, target, budget.ceiling()) else {
+            return Ok(None);
         };
-        // A fold cuts at a message boundary, and that boundary can land between
-        // an assistant message carrying `tool_calls` and the `tool` results that
-        // answer it. Keeping the results without the call makes the next request
-        // invalid — the provider answers "tool result … without a matching
-        // assistant tool call" and the turn dies — so the orphans go, and the
-        // counts below describe what is actually sent.
-        let compacted = drop_orphan_tool_results(compacted);
-        // A fold that keeps the newest messages verbatim can still land over the
-        // budget: six messages is a count, not a size, and one `read` of a large
-        // file outweighs everything the summary saved. Left there, the next round
-        // is over the trigger again and folds again — forever, paying a provider
-        // call each time. Trim the tail down to the trigger instead, so what
-        // comes back is a projection that actually fits.
-        let compacted = if compacted
-            .iter()
-            .map(estimate_message_tokens)
-            .sum::<usize>()
-            > trigger_at
-        {
-            drop_orphan_tool_results(compact_messages(&compacted, trigger_at))
-        } else {
-            compacted
+        if token_cost(&fallback) >= used {
+            return Ok(None);
+        }
+        let folded = self.summarise(request, base, budget, target, cancel).await;
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let (compacted, summary, covered) = match folded {
+            Some((projection, summary, count)) => (projection, Some(summary), count),
+            None => (fallback, None, 0),
         };
-        metadata.compacted_message_count = compacted.len();
-        metadata.compacted_tokens = compacted.iter().map(estimate_message_tokens).sum();
-        recovery.context_messages = Some(compacted.clone());
-        recovery.compaction = Some(metadata.clone());
+        let metadata = CompactionMetadata {
+            original_message_count: base.len(),
+            compacted_message_count: compacted.len(),
+            original_tokens: used,
+            compacted_tokens: token_cost(&compacted),
+            max_tokens: budget.limit,
+            reason: reason.to_owned(),
+            strategy: if summary.is_some() { "summary" } else { "trim" }.to_owned(),
+            summary,
+        };
+        let mut payload = serde_json::to_value(&metadata)?;
+        // Only an unmodified first projection can map a count back to the
+        // session rows. Later folds may include live tool exchanges. Their
+        // projections persist in the checkpoint, never in the history mark.
+        if covered != 0 && recovery.context_messages.is_none() {
+            payload["historyMessageCount"] = json!(covered);
+        }
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         *last_event_id = Some(
-            self.emit(
-                request,
-                EventType::ContextCompacted,
-                serde_json::to_value(&metadata)?,
-            )
-            .await?
-            .event_id,
+            self.emit(request, EventType::ContextCompacted, payload).await?.event_id,
         );
+        recovery.context_messages = Some(compacted.clone());
+        recovery.compaction = Some(metadata);
         self.save_checkpoint(
             request,
             RunStatus::Running,
             messages,
-            pending_tool_calls,
+            Vec::new(),
             recovery,
             last_event_id.clone(),
         )
@@ -951,28 +980,59 @@ impl AgentRunner {
         Ok(Some(compacted))
     }
 
-    /// Fold the oldest messages into a summary, or `None` to fall back to trim.
-    ///
-    /// Failure is deliberately not propagated: a compaction that cannot
-    /// summarise must still make the request fit. Losing the details is bad;
-    /// failing the whole turn over it is worse.
+    /// Summarise a complete prefix of exchanges, never the current task or a
+    /// system instruction. A prior generated summary can itself be folded.
     async fn summarise(
         &self,
         request: &LlmRequest,
         messages: &[AgentMessage],
-        limit: usize,
+        budget: WindowBudget,
+        target: usize,
         cancel: &CancellationToken,
-    ) -> Option<(Vec<AgentMessage>, String)> {
+    ) -> Option<(Vec<AgentMessage>, String, usize)> {
+        const HEADER: &str = "# Conversation summary so far\n\n";
+        let mut split = messages.len().saturating_sub(SummarizerConfig::default().keep_recent);
+        while split > 0 && matches!(messages[split], AgentMessage::Tool { .. }) {
+            split -= 1;
+        }
+        if split > 0 && matches!(messages[split], AgentMessage::Assistant { .. })
+            && matches!(messages[split - 1], AgentMessage::User { .. })
+        {
+            split -= 1;
+        }
+        let task = messages.iter().rposition(|m| matches!(m, AgentMessage::User { .. }))?;
+        let mut prefix = Vec::new();
+        let mut projection = Vec::new();
+        for (i, message) in messages[..split].iter().enumerate() {
+            if i == task {
+                continue;
+            }
+            if matches!(message, AgentMessage::System { content } if !content.starts_with(HEADER)) {
+                projection.push(message.clone());
+            } else {
+                prefix.push(message.clone());
+            }
+        }
+        if prefix.len() < 2 {
+            return None;
+        }
+        let covered = if split <= task {
+            prefix.iter().filter(|m| !matches!(m, AgentMessage::System { .. })).count()
+        } else {
+            0
+        };
+        let old_cost = token_cost(&prefix);
         let summarizer = BackgroundSummarizer::new(
             SummarizerConfig {
-                max_tokens: limit,
+                max_tokens: budget.limit,
+                keep_recent: 0,
                 ..SummarizerConfig::default()
             },
             self.llm.clone(),
         );
-        let compacted = summarizer
+        let folded = summarizer
             .compact_within(
-                messages.to_vec(),
+                prefix,
                 cancel.clone(),
                 &request.session_id,
                 &request.lane_id,
@@ -981,11 +1041,22 @@ impl AgentRunner {
             )
             .await
             .ok()?;
-        let summary = compacted.iter().find_map(|message| match message {
-            AgentMessage::System { content } => Some(content.clone()),
-            _ => None,
-        })?;
-        Some((compacted, summary))
+        if cancel.is_cancelled() || token_cost(&folded) >= old_cost {
+            return None;
+        }
+        let [AgentMessage::System { content }] = folded.as_slice() else {
+            return None;
+        };
+        projection.push(folded[0].clone());
+        if task < split {
+            projection.push(messages[task].clone());
+        }
+        projection.extend_from_slice(&messages[split..]);
+        let projection = fit_live_window(&projection, target, budget.ceiling())?;
+        if token_cost(&projection) > target {
+            return None;
+        }
+        Some((projection, content.clone(), covered))
     }
 
     async fn cancel(

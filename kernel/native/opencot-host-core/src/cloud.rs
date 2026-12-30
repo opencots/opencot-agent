@@ -32,7 +32,7 @@ use uuid::Uuid;
 fn dev() -> bool {
     agent() || std::env::var("OPENCOT_CLOUD_LOGIN").as_deref() == Ok("dev")
 }
-fn agent() -> bool {
+pub(crate) fn agent() -> bool {
     matches!(
         std::env::var("OPENCOT_CLOUD_LOGIN").as_deref(),
         Ok("agent" | "agent-service")
@@ -58,6 +58,9 @@ fn issuer() -> &'static str {
         "http://127.0.0.1:18080/realms/opencot"
     }
 }
+// The desktop's Windows credential context predates its current OAuth issuer.
+// Opting in to desktop billing never changes the Agent identity or device store.
+const DESKTOP_CONTEXT: &str = "https://dev.opencot.ai/realms/opencot-dev";
 const DESKTOP: &str = "opencot-desktop";
 const AGENT: &str = "opencot-agent";
 
@@ -458,6 +461,18 @@ fn verify_at(
     session: &mut Value,
     login: bool,
 ) -> Result<Option<Value>> {
+    verify_grant(db, client, api, realm, session, login, false)
+}
+
+fn verify_grant(
+    db: &Connection,
+    client: &Client,
+    api: &str,
+    realm: &str,
+    session: &mut Value,
+    login: bool,
+    desktop: bool,
+) -> Result<Option<Value>> {
     let mut retried = false;
     let me: Value = loop {
         let r = exchange(client.get(format!("{api}/me"))
@@ -471,7 +486,7 @@ fn verify_at(
             return Err(anyhow!("login rejected"));
         }
         if matches!(code["code"].as_str(), Some("INVALID_TOKEN" | "TOKEN_EXPIRED"))
-            && !same_provider(client, realm, session)? {
+            && !desktop && !same_provider(client, realm, session)? {
             // Preserve the encrypted login for rollback. Never rotate a grant
             // at a different identity backend.
             return Ok(None);
@@ -494,7 +509,13 @@ fn verify_at(
                 // The previous refresh token may have been consumed. Persist
                 // the rotation under the existing account lock before /me.
                 // No token is used for a model until /me confirms the owner.
-                save(db, Scope::Account, "cloud-session", session)?;
+                if desktop {
+                    let tx = db.unchecked_transaction()?;
+                    credentials::store(&tx, Scope::Account, "cloud-session", DESKTOP_CONTEXT, &session.to_string())?;
+                    tx.commit()?;
+                } else {
+                    save(db, Scope::Account, "cloud-session", session)?;
+                }
                 continue;
             }
             let invalid = r.status().as_u16() == 400
@@ -503,7 +524,8 @@ fn verify_at(
         } else {
             ensure!(revoked(&code), "verification unavailable");
         }
-        clear(db)?;
+        // Only the desktop may remove its own login.
+        if !desktop { clear(db)?; }
         return Ok(None);
     };
     let id = field(&me, "accountId")?;
@@ -525,10 +547,144 @@ fn verify_at(
     Ok(Some(me))
 }
 
+// Bind one inference to an enrolled instance. Only the pinned account port
+// receives these headers. Its busy retries reuse the same request builder.
+pub(crate) fn usage_headers(
+    account: &str,
+    model: &str,
+    bearer: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let Some(home) = std::env::var_os("OPENCOT_HOME").filter(|p| !p.is_empty() && agent()) else {
+        return Default::default();
+    };
+    let path = std::path::PathBuf::from(home).join("public-remote.json");
+    let Ok(info) = std::fs::symlink_metadata(&path) else {
+        return Default::default();
+    };
+    if !info.is_file() || info.len() > 2048 {
+        return Default::default();
+    }
+    std::fs::File::open(path).ok()
+        .and_then(|f| serde_json::from_reader(f.take(2049)).ok())
+        .and_then(|cfg| usage_proof(&cfg, account, model, bearer, Uuid::new_v4()))
+        .unwrap_or_default()
+}
+
+fn usage_proof(
+    cfg: &Value, account: &str, model: &str, bearer: &str, call: Uuid,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let uid = cfg["agent"].as_str()?;
+    let secret = cfg["secret"].as_str()?;
+    if cfg["owner"].as_str()? != account || uid.len() != 26
+        || !uid.bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+        || !b"aeimquy4".contains(&uid.as_bytes()[25])
+        || secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let token_hash = hex::encode(Sha256::digest(bearer.as_bytes()));
+    let data = format!("opencot-usage-v1\n{account}\n{uid}\n{call}\n{token_hash}\n{model}");
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    let proof = ring::hmac::sign(&key, data.as_bytes());
+    Some(std::collections::BTreeMap::from([
+        ("X-OpenCoT-Remote-Uid".to_owned(), uid.to_owned()),
+        ("X-OpenCoT-Call-Id".to_owned(), call.to_string()),
+        ("X-OpenCoT-Usage-Proof".to_owned(), hex::encode(proof.as_ref())),
+    ]))
+}
+
+#[test]
+fn usage_proof_is_bound_to_the_enrolled_account_model_and_call() {
+    let mut cfg = json!({"owner":"owner","agent":"a".repeat(26),"secret":"b".repeat(64)});
+    let call = Uuid::new_v4();
+    let headers = usage_proof(&cfg,"owner","model","test-token",call).unwrap();
+    assert_eq!(headers.len(), 3);
+    assert_eq!(headers, usage_proof(&cfg,"owner","model","test-token",call).unwrap());
+    for (model, token, id) in [("other","test-token",call),("model","test-token",Uuid::new_v4()),("model","new-token",call)] {
+        let other = usage_proof(&cfg,"owner",model,token,id).unwrap();
+        assert_ne!(headers["X-OpenCoT-Usage-Proof"],other["X-OpenCoT-Usage-Proof"]);
+    }
+    assert!(usage_proof(&cfg,"other","model","test-token",call).is_none());
+    cfg["agent"] = json!("bad");
+    assert!(usage_proof(&cfg,"owner","model","test-token",call).is_none());
+}
+
+fn desktop_pin() -> Result<Option<String>> {
+    let Some(pin) = std::env::var_os("OPENCOT_AGENT_DESKTOP_ACCOUNT") else {
+        return Ok(None);
+    };
+    ensure!(cfg!(windows) && std::env::var("OPENCOT_CLOUD_LOGIN").as_deref() == Ok("agent"),
+        "desktop account requires an interactive Windows profile");
+    let pin = pin.into_string().map_err(|_| anyhow!("invalid account"))?;
+    ensure!(pin == "@discover" || (!pin.is_empty() && pin.len() <= 128 &&
+        pin.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))), "invalid account");
+    Ok(Some(pin))
+}
+
+fn desktop_realm(session: &Value) -> Result<&'static str> {
+    ensure!(session_client(session)? == DESKTOP, "unexpected desktop client");
+    match session.get("issuer") {
+        None => Ok(DESKTOP_CONTEXT),
+        Some(v) if v == AGENT_ISSUER => Ok(AGENT_ISSUER),
+        Some(v) if v == LEGACY_AGENT_BINDING => Ok(LEGACY_AGENT_BINDING),
+        _ => Err(anyhow!("unexpected desktop issuer")),
+    }
+}
+
+// Shared only on explicit opt-in. No path from a workspace, model, URL or RPC.
+// Use the same exclusive transaction discipline as desktop refresh and logout.
+fn desktop_grant(pin: &str) -> Result<Option<(String, String, Client)>> {
+    let root = std::path::PathBuf::from(std::env::var_os("APPDATA").ok_or_else(|| anyhow!("profile"))?);
+    ensure!(root.is_absolute(), "profile");
+    let path = root.join("@opencot").join("opencot.cloud-dev.sqlite");
+    if !path.try_exists()? { return Ok(None); }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE |
+        rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    db.busy_timeout(Duration::from_secs(15))?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")?;
+    let Some(mut session) = read_bound(&db, Scope::Account, "cloud-session", DESKTOP_CONTEXT)? else {
+        return Ok(None);
+    };
+    let account = field(&session, "accountId")?.to_owned();
+    ensure!(pin == "@discover" || pin == account, "desktop account mismatch");
+    let realm = desktop_realm(&session)?;
+    let client = http_client()?;
+    if verify_grant(&db, &client, "https://dev.opencot.ai/api/v1", realm, &mut session, false, true)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some((account, field(&session, "access")?.to_owned(), client)))
+}
+
+fn desktop_command(args: &[String], pin: &str) -> Result<Value> {
+    match args.first().map(String::as_str) {
+        Some("status") if args.len() == 1 => {
+            let Some((account, token, client)) = desktop_grant(pin)? else {
+                return Ok(json!({"signedIn":false}));
+            };
+            let data = wallet_get(&client, &token, "models").ok_or_else(|| anyhow!("models unavailable"))?;
+            let balance = wallet_get(&client, &token, "balance").and_then(|v| balance_summary(&v));
+            Ok(json!({"signedIn":true,"desktop":true,"accountId":account,"accountModels":model_ids(&data),
+                "accountInputs":model_inputs(&data),"accountBalance":balance}))
+        }
+        Some("wallet") if pin != "@discover" && args.get(1).map(String::as_str) == Some("account")
+            && args.get(2).map(String::as_str) == Some(pin) && args.len() <= 4 => {
+                let mut result = agent_wallet(args)?;
+                result["desktop"] = json!(true);
+                Ok(result)
+            }
+        _ => Err(anyhow!("unsupported desktop account command")),
+    }
+}
+
 // Not exposed as a --cloud action or an IPC method. Never return tokens in a
 // serialized response; the runtime requests one only for a pinned account port.
 pub(crate) fn model_access(account: &str) -> Result<String> {
     ensure!(dev(), "disabled");
+    if let Some(pin) = desktop_pin()? {
+        ensure!(pin != "@discover" && pin == account, "desktop account mismatch");
+        let (_, token, _) = desktop_grant(&pin)?.ok_or_else(|| anyhow!("signed out"))?;
+        return Ok(token);
+    }
     let (db, client) = open_session(cloud_store())?;
     let mut session =
         read(&db, Scope::Account, "cloud-session")?.ok_or_else(|| anyhow!("signed out"))?;
@@ -559,6 +715,76 @@ fn wallet_get(client: &Client, access: &str, path: &str) -> Option<Value> {
     }
     serde_json::from_reader(r.take(128 * 1024)).ok()
 }
+
+// The gateway commits the debit before emitting its response. Match its
+// immutable event ID, not local turn IDs, wall-clock windows or wallet deltas.
+fn match_debit(
+    page: &Value, account: &str, model: &str, response: &str,
+    usage: opencot_agent_core::agent::types::LlmUsage,
+) -> Option<Value> {
+    if !valid_cursor(response) || page["currency"] != "USD" || usage.cache_read > usage.input {
+        return None;
+    }
+    let mut rows = page["items"].as_array()?.iter().filter(|r| r["id"] == response);
+    let row = rows.next()?;
+    if rows.next().is_some() || row["model"] != model ||
+        row["prompt"].as_u64()? != usage.input || row["completion"].as_u64()? != usage.output ||
+        row["cached"].as_u64()? != usage.cache_read {
+        return None;
+    }
+    let charge = row["charge"].as_str()?;
+    let (whole, fraction) = charge.split_once('.')?;
+    if whole.is_empty() || whole.len() > 10 || (whole.len() > 1 && whole.starts_with('0'))
+        || fraction.len() != 8 || !whole.bytes().chain(fraction.bytes()).all(|v| v.is_ascii_digit()) {
+        return None;
+    }
+    Some(json!({"version":1,"currency":"USD","charge":charge,
+        "eventHash":debit_key(account, response),"model":model}))
+}
+
+fn debit_key(account: &str, response: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"opencot/debit/v1\0");
+    digest.update(account.as_bytes());
+    digest.update([0]);
+    digest.update(response.as_bytes());
+    hex::encode(digest.finalize())
+}
+
+fn pending_debit(account: &str, model: &str, response: &str) -> Value {
+    // This is only a lookup key. No amount or payment status can be inferred
+    // until the wallet independently confirms model, usage and event identity.
+    json!({"version":1,"currency":"USD","eventHash":debit_key(account,response),
+        "model":model,"pending":true})
+}
+
+pub(crate) fn account_debit(
+    bearer: &str, account: &str, model: &str, response: &str,
+    usage: opencot_agent_core::agent::types::LlmUsage,
+) -> Option<Value> {
+    if !valid_cursor(response) { return None; }
+    // Preserve the account-scoped identity even after a network timeout. The
+    // owner can reconcile it on a later read without another inference.
+    let pending = || Some(pending_debit(account, model, response));
+    let Ok(client) = http_client() else { return pending() };
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let mut path = String::from("usage");
+        for _ in 0..3 {
+            let Some(page) = wallet_get(&client, bearer, &path) else { break };
+            let Some(items) = page["items"].as_array() else { break };
+            if items.iter().any(|r| r["id"] == response) {
+                return match_debit(&page, account, model, response, usage).or_else(pending);
+            }
+            let Some(cursor) = page["next"].as_str().filter(|v| valid_cursor(v)) else { break };
+            path = format!("usage?before={cursor}");
+        }
+    }
+    pending()
+}
+
 fn model_inputs(list: &Value) -> Value {
     let mut map = serde_json::Map::new();
     if let Some(rows) = list["data"].as_array() {
@@ -665,7 +891,8 @@ fn agent_wallet(args: &[String]) -> Result<Value> {
         let models =
             scope.spawn(|| wallet_get(&client, &secret, "models"));
         let usage =
-            scope.spawn(|| wallet_get(&client, &secret, &path).and_then(|v| usage_summary(&v)));
+            scope.spawn(|| wallet_get(&client, &secret, &path).and_then(|v|
+                usage_summary(&v, (source == "account").then_some(slot.as_str()))));
         let balance = wallet_get(&client, &secret, "balance").and_then(|v| balance_summary(&v));
         let catalog = models.join().ok().flatten();
         let models = catalog.as_ref().and_then(model_ids);
@@ -687,7 +914,7 @@ fn valid_cursor(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_:.-".contains(&c))
 }
 
-fn usage_summary(v: &Value) -> Option<Value> {
+fn usage_summary(v: &Value, account: Option<&str>) -> Option<Value> {
     let money = |value: &Value| {
         balance_summary(&json!({"balance":value,"currency":"USD"})).map(|b| b["balance"].clone())
     };
@@ -715,11 +942,15 @@ fn usage_summary(v: &Value) -> Option<Value> {
         {
             continue;
         }
-        items.push(json!({
+        let mut item = json!({
             "created": timestamp(&row["created"]), "model":model,
             "prompt":row["prompt"].as_u64()?, "completion":row["completion"].as_u64()?,
             "cached":row["cached"].as_u64()?, "charge":money(&row["charge"])?,
-        }));
+        });
+        if let (Some(account), Some(id)) = (account, row["id"].as_str().filter(|v| valid_cursor(v))) {
+            item["eventHash"] = json!(debit_key(account, id));
+        }
+        items.push(item);
     }
     summary["items"] = json!(items);
     Some(summary)
@@ -742,6 +973,9 @@ fn run(args: &[String]) -> Result<Value> {
         std::env::var("OPENCOT_CLOUD_LOGIN").as_deref() == Ok("1") || dev(),
         "disabled"
     );
+    if let Some(pin) = desktop_pin()? {
+        return desktop_command(args, &pin);
+    }
     let action = args.first().ok_or_else(|| anyhow!("command"))?.as_str();
     let realm = issuer();
     let (api, extension) = if dev() {
@@ -924,6 +1158,54 @@ fn drive_summary(v: &Value) -> Option<Value> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn desktop_billing_does_not_manage_desktop_identity() {
+        for action in ["logout", "bind", "revoke", "login", "connect", "register"] {
+            assert!(desktop_command(&[action.to_owned()], "account").is_err());
+        }
+        let wallet = ["wallet", "account", "alice"].map(String::from);
+        assert!(desktop_command(&wallet, "@discover").is_err());
+        assert!(desktop_command(&wallet, "bob").is_err());
+        assert!(desktop_realm(&json!({"issuer":AGENT_ISSUER,"clientId":AGENT})).is_err());
+        assert!(desktop_realm(&json!({"issuer":"https://example.invalid"})).is_err());
+        assert_eq!(desktop_realm(&json!({"issuer":AGENT_ISSUER})).unwrap(), AGENT_ISSUER);
+        assert_eq!(desktop_realm(&json!({})).unwrap(), DESKTOP_CONTEXT);
+    }
+
+    #[test]
+    fn account_receipt_is_exact_scoped_and_unambiguous() {
+        let usage = opencot_agent_core::agent::types::LlmUsage {
+            input: 42, output: 9, cache_read: 12, ..Default::default()
+        };
+        let row = json!({"id":"original","model":"luna","prompt":42,"cached":12,
+            "completion":9,"charge":"0.00000001","extra":"private"});
+        let page = json!({"currency":"USD","items":[row]});
+        let check = |p: &Value| match_debit(p,"acct","luna","original",usage);
+        let receipt = check(&page).unwrap();
+        let pending = pending_debit("acct", "luna", "original");
+        assert_eq!(pending["eventHash"], receipt["eventHash"]);
+        assert!(pending.get("charge").is_none());
+        let wallet = json!({"currency":"USD","balance":"1.0","spent":"0.1","items":[row]});
+        let item = &usage_summary(&wallet, Some("acct")).unwrap()["items"][0];
+        assert_eq!(item["eventHash"], pending["eventHash"]);
+        assert!(item.get("id").is_none());
+        assert!(usage_summary(&wallet, None).unwrap()["items"][0].get("eventHash").is_none());
+        assert_eq!(receipt["charge"],"0.00000001");
+        assert_eq!(receipt["eventHash"].as_str().unwrap().len(),64);
+        assert!(!receipt.to_string().contains("original"));
+        assert!(!receipt.to_string().contains("private"));
+        assert_ne!(receipt,match_debit(&page,"other","luna","original",usage).unwrap());
+        assert!(check(&json!({"currency":"USD","items":[row,row]})).is_none());
+        assert!(check(&json!({"currency":"EUR","items":[row]})).is_none());
+        for (k,v) in [("id",json!("other")),("model",json!("sol")),("cached",json!(1)),
+            ("completion",json!(1)),("prompt",json!(1)),("charge",json!("-1.00000000")),
+            ("charge",json!("1e-08")),("charge",json!(0))] {
+            let mut wrong = page.clone();
+            wrong["items"][0][k] = v;
+            assert!(check(&wrong).is_none(), "{k}");
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn old_agent_slots_survive_the_issuer_change_without_widening_desktop_access() -> Result<()> {
@@ -1048,12 +1330,12 @@ mod tests {
         let mut page = json!({"balance":"1.20000000","spent":"0.01","currency":"USD","next":"id-1",
             "apiKey":"SECRET","items":[{"model":"m","prompt":5,"cached":0,"completion":4,
             "charge":"0.01","reply":"SECRET","rates":{"key":"SECRET"}}]});
-        let safe = usage_summary(&page).unwrap();
+        let safe = usage_summary(&page, None).unwrap();
         assert_eq!(safe["balance"], "1.20000000");
         assert_eq!(safe["items"][0]["prompt"], 5);
         assert!(!safe.to_string().contains("SECRET"));
         page["items"][0]["prompt"] = json!("SECRET");
-        assert!(usage_summary(&page).is_none());
+        assert!(usage_summary(&page, None).is_none());
         assert!(!valid_cursor("id&other=1"));
     }
 

@@ -35,15 +35,22 @@ export function scanHistory(memory,visit,{channel,localOnly=false,limit=-1,start
   }
   try{
     const lanes=new Map()
-    const archived=new Set()
-    for(const r of memory.db.prepare('SELECT name,archived FROM chat_index LEFT JOIN chat_flags USING(scope,name) WHERE scope=?').iterate(tasks.profile)){
-      if(r.archived)archived.add(r.name)
-      else lanes.set('agent-'+r.name,r.name)
+    const uid=tasks.conversationMemory?.uid
+    const archived=new Set(memory.db.prepare('SELECT name FROM chat_flags WHERE scope=? AND archived=1').all(tasks.profile).map(r=>r.name))
+    // Workbench names are reserved. Only positively identified personal
+    // threads belong here, never another agent, a project or an orphan.
+    const personal=new Set(uid?memory.db.prepare(`SELECT t.name FROM workbench_threads t
+      WHERE t.profile=? AND t.uid=? AND t.workspace='agent' AND t.folder='base'
+      AND NOT EXISTS (SELECT 1 FROM workbench_thread_projects p WHERE p.thread=t.name)`)
+      .all(tasks.profile,uid).map(r=>r.name):[])
+    const allowed=name=>!archived.has(name)&&(!/^wb-[a-f0-9]{32}$/i.test(name)||personal.has(name))
+    for(const r of memory.db.prepare('SELECT name FROM chat_index WHERE scope=?').iterate(tasks.profile)){
+      if(allowed(r.name))lanes.set('agent-'+r.name,r.name)
     }
     for(const r of memory.all('SELECT root,target FROM threads WHERE scope=?')){
       if(!r.root.startsWith('agent-'))continue
       const session=r.root.slice(6)
-      if(!archived.has(session)){
+      if(allowed(session)){
         lanes.set(r.root,session)
         lanes.set(r.target,session)
       }
@@ -51,9 +58,19 @@ export function scanHistory(memory,visit,{channel,localOnly=false,limit=-1,start
     const channelTimes=new Map()
     const count=limit<0?-1:limit+1
     let seen=0
+    // The same lane can contain a local turn and a phone turn. Paired
+    // devices use shared ConversationMemory and never supply local facts.
+    const remote=tasks.workbench&&memory.db.prepare("SELECT 1 FROM chat_delivery WHERE run=? AND id GLOB 'remote:*' AND id NOT GLOB ? LIMIT 1")
+    const desktop='remote:'+tasks.workbench?.device+':*'
+    // Legacy unpinned personal sessions stay readable. A pinned agent whose
+    // identity cannot be resolved must not be inferred from its display name.
+    const columns=runtime.prepare('PRAGMA table_info(agent_session_compositions)').all().map(r=>r.name)
+    const pin=columns.includes('agent_id')
     for(const r of runtime.prepare(`SELECT m.session_id,m.run_id,m.created_at,
+      ${pin?'c.agent_id':'NULL'} AS agent_id,${pin&&columns.includes('agent_uid')?'c.agent_uid':'NULL'} AS agent_uid,
       CASE WHEN length(m.content_json)<=6000 THEN m.content_json END content
       FROM session_messages m JOIN logical_sessions s ON s.id=m.session_id
+      ${pin?'LEFT JOIN agent_session_compositions c ON c.session_id=m.session_id':''}
       WHERE s.workspace_id='agent' AND m.role='user' AND m.created_at BETWEEN ? AND ?
       ORDER BY m.created_at `+(limit<0?'ASC,m.rowid ASC':'DESC,m.rowid DESC')+' LIMIT ?').iterate(start,end,count)){
       if(limit>=0&&++seen>limit){truncated=true;break}
@@ -61,7 +78,10 @@ export function scanHistory(memory,visit,{channel,localOnly=false,limit=-1,start
       const session=lanes.get(r.session_id)
       if(!session){if(!r.session_id.startsWith('agent-'))channelTimes.set(r.run_id,r.created_at);continue}
       if(channel)continue
-      if(rejectSession.test(session)){excluded++;continue}
+      if(rejectSession.test(session)||((r.agent_id||r.agent_uid)&&(!uid||r.agent_uid!==uid))||remote?.get(r.run_id,desktop)){
+        excluded++
+        continue
+      }
       record(r.run_id,time(r.created_at),'本机',parse(r.content)?.text,session)
     }
     if(localOnly)return {excluded,truncated}

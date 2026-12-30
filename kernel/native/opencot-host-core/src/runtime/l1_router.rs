@@ -104,7 +104,12 @@ impl L1Router {
             TRANSPORT_PING_METHOD => object_params(&params).and_then(|()| {
                 value(json!({
                     "protocolVersion": opencot_protocol::PROTOCOL_VERSION,
+                    "sessionActions": true,
+                    "sessionRecovery": 1,
+                    "desktopAccount": u8::from(cfg!(windows)),
                     "timestampMs": crate::now_ms(),
+                    "personalAssistant": true,
+                    "agentAuthority": u8::from(super::authority::managed()),
                 }))
             }),
             _ => return None,

@@ -269,7 +269,7 @@ export class ToolSkills{
     return {...result,skill:item.id,version:item.active}
   }
   command(op,id,o={}){
-    ensure(!this.host.closed&&this.flows&&!this.flows.closed,'工具技能仅支持本机普通实例。')
+    ensure(!this.host.closed&&this.flows&&!this.flows.closed,'工作流当前不可用，请检查实例状态。')
     if(op==='list')return this.list()
     if(op==='show'){
       const item=this.get(id)

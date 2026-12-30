@@ -9,6 +9,9 @@ import {clock} from './time.mjs'
 import {ensure} from './work-files.mjs'
 import {pagePath,publishPages,record,relevant} from './memory-pages.mjs'
 import {queryInfo,relevance} from './memory-topics.mjs'
+import {fieldName} from './conversation-memory.mjs'
+import {supportLibrary,supportPath,beginSupport} from './support-library.mjs'
+import {expertPagePath,publishExpertPages} from './expert-pages.mjs'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
 const size=s=>Buffer.byteLength(s)
@@ -21,10 +24,13 @@ const types={
   project:['项目','reference/projects.md'],preference:['工作偏好','reference/preferences.md'],idea:['想法','reference/ideas.md']
 }
 const keys=Object.keys(types)
+const headings={identity:'Identity',state:'Working State',reference:'References',profile:'Owner Profile',
+  decision:'Decisions',project:'Projects',preference:'Preferences',idea:'Ideas'}
 const daily='sessions/current.md'
 const dated=/^(?:sessions|archive)\/\d{4}-\d{2}-\d{2}(?:-\d+)?\.md$/
 const validPath=p=>typeof p==='string'&&(p===daily||dated.test(p)||pagePath(p)||keys.some(k=>types[k][1]===p))
-const sections={handoffs:'handoffs/',sessions:'sessions/',archive:'archive/',projects:'reference/projects/',decisions:'reference/decisions/',diaries:'diaries/'}
+const sections={handoffs:'handoffs/',sessions:'sessions/',archive:'archive/',projects:'reference/projects/',decisions:'reference/decisions/',diaries:'diaries/',
+  reviews:'reference/reviews/',lessons:'reference/lessons/'}
 const denied='文件已更新，请重新打开后核对。'
 const dir=(parent,leaf)=>{
   const path=join(parent,leaf)
@@ -52,13 +58,33 @@ function category(kind,note){
   if(/^(我|I )/iu.test(note))return 'profile'
   return 'preference'
 }
+function writeProjection(lib,name,body,table){
+  ensure(size(body)<=524288)
+  const parts=name.split('/')
+  let root=lib.directory()
+  for(const part of parts.slice(0,-1))root=dir(root,part)
+  const file=join(root,parts.at(-1)),prior=existing(file),next=hash(body)
+  const key=lib.meta.tree+'/'+name
+  if(prior!==next){
+    const last=lib.db.prepare('SELECT digest FROM '+table+' WHERE path=?').get(key)
+    const tmp=file+'.'+id()+'.tmp'
+    writeFileSync(tmp,body,{flag:'wx',mode:0o600,flush:true})
+    if(prior&&last?.digest!==prior)renameSync(file,file+'.external-'+id())
+    renameSync(tmp,file)
+  }
+  lib.db.prepare('INSERT INTO '+table+' VALUES(?,?) ON CONFLICT(path) DO UPDATE SET digest=excluded.digest WHERE digest<>excluded.digest').run(key,next)
+  return next
+}
 export class MemoryLibrary{
   static async open(home,tasks,core){
     const {routes}=await core.call('memory.fold',{workspaceId:'agent',planOnly:true})
     const {items}=await core.call('memory.items.list',{namespace:tasks.continuity.scope,limit:100})
-    return new MemoryLibrary(home,tasks,routes,Date.now(),items)
+    // The runtime attaches the owner desk and personal memory immediately
+    // after opening the library. Projecting without them would first retire
+    // handoff pages and rewrite identity and diary revisions on every boot.
+    return new MemoryLibrary(home,tasks,routes,Date.now(),items,{deferSync:true})
   }
-  constructor(home,tasks,routes,now=Date.now(),notes=[]){
+  constructor(home,tasks,routes,now=Date.now(),notes=[],{deferSync=false}={}){
     this.home=realpathSync.native(home)
     this.notes=notes
     this.tasks=tasks
@@ -71,6 +97,7 @@ export class MemoryLibrary{
     }
     this.db=tasks.db
     this.db.exec(
+      'CREATE TABLE IF NOT EXISTS expert_page_hashes(path TEXT PRIMARY KEY,digest TEXT NOT NULL);'+
       'CREATE TABLE IF NOT EXISTS library_replaced(scope TEXT,id TEXT,PRIMARY KEY(scope,id));'+
       'CREATE TABLE IF NOT EXISTS library_meta(scope TEXT PRIMARY KEY,body TEXT);'+
       'CREATE TABLE IF NOT EXISTS library_docs(scope TEXT,path TEXT,base TEXT,body TEXT,rev INTEGER,at INTEGER,disk TEXT,PRIMARY KEY(scope,path));'+
@@ -82,11 +109,22 @@ export class MemoryLibrary{
     const old=this.db.prepare('SELECT body FROM library_meta WHERE scope=?').get(this.scope)
     this.meta=old?JSON.parse(old.body):{seq:0,tree:id(),weekly:now,detail:false}
     if(!this.meta.tree)this.meta.tree=id()
-    this.sync(now)
+    if(!deferSync)this.sync(now)
   }
   directory(){
     ensure(/^[a-f0-9]{32}$/.test(this.meta.tree))
     return dir(dir(dir(this.home,'memory'),this.scope),this.meta.tree)
+  }
+  // Separate from library_docs: owner search, model recall, public APIs and
+  // editable memory never index private supervisory or visitor projections.
+  beginSupport(scope,users){return beginSupport(this,scope,users)}
+  writeSupportPage(name,body){
+    ensure(supportPath(name))
+    return writeProjection(this,name,body,'support_page_hashes')
+  }
+  writeExpertPage(name,body){
+    ensure(expertPagePath(name))
+    return writeProjection(this,name,body,'expert_page_hashes')
   }
   path(name){
     ensure(validPath(name))
@@ -260,12 +298,18 @@ export class MemoryLibrary{
     const facts=Object.fromEntries(keys.map(k=>[k,[]]))
     for(const row of records)if(!row.cold)facts[category(row.kind,row.text)].push(row.text)
     facts.state.unshift(...this.active())
-    const presets=this.tasks.personal?.presets()
+    const projects=this.tasks.conversationMemory?.projects()||[]
+    const overview=projects.filter(p=>!p.expert).slice(0,8).map(p=>{
+      const line=p.entries.find(([,kind])=>['当前重点','下一步','阻塞','已完成','决策','记住'].includes(kind))
+      return '- '+p.name+' · '+(line?fieldName(line[1])+' · '+line[2]+' · ':'')+'reference/projects/'+p.id+'.md'
+    })
+    const presets=this.tasks.conversationMemory?.presets(overview)??this.tasks.personal?.presets()
     const m=this.meta
     m.overflow={}
     for(const k of keys){
       const [label,path]=types[k]
-      const base=edits[k]??this.row(path)?.base??('# '+label+'\n')
+      const previous=this.row(path)?.base
+      const base=edits[k]??(previous==null||previous==='# '+label+'\n'?'# '+headings[k]+'\n':previous)
       if(['project','decision','preference','idea'].includes(k)){
         for(const line of base.split('\n')){
           const text=plain(line,480)
@@ -279,14 +323,14 @@ export class MemoryLibrary{
       for(const note of facts[k]){
         if(!note||seen.has(note))continue
         seen.add(note)
-        const line=(auto.length?'':'\n## 自动整理\n')+'- '+note+'\n'
+        const line=(auto.length?'':'\n## Automatic Updates\n')+'- '+note+'\n'
         if(size(body)+size(line)>this.limits[k]){m.overflow[k]=(m.overflow[k]||0)+1;continue}
         auto.push(note)
         body+=line
       }
       this.put(path,base,body,now)
     }
-    publishPages(this,records,now)
+    publishPages(this,records,now,projects)
     return records.filter(r=>!r.cold&&['project','decision','preference','idea'].includes(category(r.kind,r.text)))
   }
   async refresh(core){
@@ -326,6 +370,8 @@ export class MemoryLibrary{
     this.next=now+60000
     try{this.mirror();this.problem=null}
     catch{this.problem='已保存在数据库，Markdown 副本待重试。请检查目录权限或链接。'}
+    this.tasks.support?.syncPages()
+    publishExpertPages(this)
   }
   checkpoint(thread,action){
     this.event('会话 '+plain(thread,80)+' · '+(action==='rotate'?'轮换前':'折叠前')+'已保存进度')
@@ -340,8 +386,10 @@ export class MemoryLibrary{
     for(const k of ['identity','state','reference','profile']){
       const row=this.row(types[k][1])
       // Directory mappings and channel metadata are display only.
-      const text=personal?personal.modelPage(k):row?.body.trim()
-      if(text&&text!=='# '+types[k][0])core.push(text)
+      const generated=row.body.slice(row.base.trimEnd().length)
+      const start=generated.search(/\n## (?:Automatic Updates|自动整理)\n/u)
+      const text=personal?personal.modelPage(k):(row.base+(start<0?'':generated.slice(start))).trim()
+      if(text&&text!=='# '+types[k][0]&&text!=='# '+headings[k])core.push(text)
     }
     if(recall&&personal){
       try{
@@ -364,13 +412,15 @@ export class MemoryLibrary{
   summary(){
     const counts=this.db.prepare("SELECT sum(path LIKE 'sessions/%') logs,sum(path LIKE 'archive/%') archive,sum(path LIKE 'diaries/%') diaries,sum(path LIKE 'reference/projects/%' AND path NOT LIKE '%/INDEX.md') projects,sum(path LIKE 'reference/decisions/%' AND path NOT LIKE '%/INDEX.md') decisions FROM library_docs WHERE scope=?").get(this.scope)
     const {seq,day,weekly,last,detail,overflow}=this.meta
-    return {seq,day,weekly,last,detail,overflow,counts,personal:this.tasks.personal?.report(),reflection:this.tasks.reflectionStatus?.(),problem:this.problem,root:join(this.home,'memory',this.scope,this.meta.tree),
+    return {seq,day,weekly,last,detail,overflow,counts,personal:this.tasks.personal?.report(),reflection:this.tasks.reflectionStatus?.(),
+      review:this.tasks.conversationMemory?.review?.status(),problem:this.problem||this.tasks.conversationMemory?.problem,root:join(this.home,'memory',this.scope,this.meta.tree),
       docs:keys.map(k=>{
         const [label,path]=types[k],r=this.row(path)
         return {id:k,label,path,rev:r.rev,bytes:size(r.body),budget:this.limits[k],at:r.at}
       })}
   }
   command(action,key,o={}){
+    if(['support-index','support-show','support-search'].includes(action))return supportLibrary(this,action,key,o)
     if(action==='list'){this.safeSync();return this.summary()}
     if(action==='logs'||action==='search'){
       const q=action==='search'?plain(o.query,100):''

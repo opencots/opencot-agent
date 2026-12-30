@@ -175,6 +175,7 @@ pub(super) async fn channel(runtime: &HostRuntime, method: &str, params: Value) 
         ensure!(record.session_id.as_str() == session, "wrong channel session");
         return Ok(serde_json::to_value(record)?);
     }
+    let grant = super::authority::channel(&session, false);
     let input = RunStart {
         session_id: SessionId::new(session),
         lane_id: None,
@@ -183,7 +184,7 @@ pub(super) async fn channel(runtime: &HostRuntime, method: &str, params: Value) 
         metadata: Some(json!({"workspaceId":"agent","providerId":params["providerId"],
             "injectedContext": if !paired && msg.conversation_kind == "dm" { params["injectedContext"].clone() } else { Value::Null }})),
     };
-    Ok(serde_json::to_value(runtime.start_run_with_id(input, run).await?)?)
+    Ok(serde_json::to_value(runtime.start_scoped_run(input, run, grant).await?)?)
 }
 
 pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) -> Result<Value> {
@@ -212,6 +213,7 @@ pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) ->
             ensure!(record.session_id.as_str() == session, "wrong session");
             return Ok(serde_json::to_value(record)?);
         }
+        let grant = super::authority::channel(&session, true);
         let input = RunStart {
             session_id: SessionId::new(session),
             lane_id: None,
@@ -226,7 +228,7 @@ pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) ->
                 "injectedContext": params["injectedContext"]})),
         };
         return Ok(serde_json::to_value(
-            runtime.start_run_with_id(input, run).await?,
+            runtime.start_scoped_run(input, run, grant).await?,
         )?);
     }
 
@@ -270,11 +272,8 @@ pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) ->
         .as_str()
         .ok_or_else(|| anyhow!("missing reference"))?;
     let command = decision["text"].as_str().unwrap_or_default().trim();
-    if command == format!("/deny {code}") {
-        runtime.cancel_run(&run)?;
-        return Ok(json!({"status": "denied"}));
-    }
-    ensure!(command == format!("/approve {code}"), "approval mismatch");
+    let deny = command == format!("/deny {code}");
+    ensure!(deny || command == format!("/approve {code}"), "approval mismatch");
     let claimed = runtime
         .pending_approval(&OperationId::new(&op.operation_id), true)
         .map_err(|_| anyhow!("approval unavailable"))?;
@@ -285,6 +284,10 @@ pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) ->
     {
         runtime.cancel_run(&run)?;
         return Ok(json!({"status": "expired"}));
+    }
+    if deny {
+        runtime.cancel_run(&run)?;
+        return Ok(json!({"status": "denied"}));
     }
     if runtime.answer_approval(&claimed, true).await.is_err() {
         // A failed executor or checkpoint can leave the side effect uncertain.

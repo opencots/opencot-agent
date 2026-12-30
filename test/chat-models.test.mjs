@@ -11,6 +11,49 @@ const {parseModelCommand:parse,ChatModels}=await import(new URL('chat-models.mjs
 const {validate,platformURL}=await import(new URL('profile.mjs',cli))
 const {selectModel}=await import(new URL('core.mjs',cli))
 
+test('desktop picks an authorized route for just one shared thread', {skip:process.platform!=='win32'}, async t=>{
+  const {Workbench}=await import(new URL('workbench.mjs',cli))
+  const user={signedIn:true,accountId:'one',models:['luna','sol']}
+  const config=validate({product:'opencot-agent',version:1,workspace:process.cwd(),
+    name:'cloud',model:'luna',auth:'account',accountId:'one',baseUrl:platformURL,
+    catalog:[{name:'local',model:'sol',auth:'none',baseUrl:'http://localhost:1234'}]})
+  const db=new DatabaseSync(':memory:')
+  const models=new ChatModels(db,config,false,{command:async()=>user})
+  t.after(()=>models.close())
+  const tasks={profile:'local',db,folders:{roots:()=>[{id:'base'}],check:()=>process.cwd()}}
+  const wb=new Workbench(tasks,{visible:()=>true,checkVisible(){}},models)
+  const busy=new Set()
+  const scope={instance:wb.instance,workspaceId:'agent',folder:'base',session:'main'}
+  const call=(action,extra={})=>wb.command({config},async()=>({busy:false}),action,{...scope,...extra},busy)
+  const {accountModel,revision}=await call('history')
+  assert.equal(accountModel.desktop,false)
+  assert.deepEqual(models.workbenchModel('agent-main'),{kind:'account',model:'luna',custom:false,unavailable:false})
+  assert.deepEqual(accountModel.choices.map(m=>m.model),['luna','sol'])
+  assert.equal(JSON.stringify(accountModel).includes('accountId'),false)
+  const [a,b]=accountModel.choices
+  const opt={previous:a.id,model:b.id}
+  await assert.rejects(call('select-model',{...opt,model:models.profiles[1].providerId}),/不可用/)
+  await assert.rejects(call('select-model',{...opt,instance:'other'}))
+  busy.add('main')
+  await assert.rejects(call('select-model',opt),/正在回复/)
+  busy.clear()
+  assert.equal((await call('select-model',opt)).accountModel.id,b.id)
+  assert.deepEqual(models.workbenchModel('agent-main'),{kind:'account',model:'sol',custom:true,unavailable:false})
+  assert.deepEqual(models.workbenchModel('agent-other'),{kind:'account',model:'luna',custom:false,unavailable:false})
+  await assert.rejects(call('select-model',opt),/变化/)
+  assert.equal((await call('history',{since:revision})).accountModel.id,b.id)
+  assert.equal((await call('history',{session:'other'})).accountModel.id,a.id)
+  assert.deepEqual(await selectModel({config},await models.route({config},'agent-main')),
+    {providerId:'opencot-account-one',model:'sol'})
+  assert.equal((await call('select-model',{previous:b.id,model:a.id})).accountModel.custom,false)
+  assert.equal(await models.route({config},'agent-main'),undefined)
+  user.models=['luna']
+  await assert.rejects(call('select-model',opt),/不可用/)
+  user.accountId='another'
+  await assert.rejects(call('select-model',opt))
+  assert.deepEqual((await call('history')).accountModel.choices,[])
+})
+
 test('switches are standalone instructions, not quoted text or questions about the feature',()=>{
   for(const text of ['给我切换一个模型','换个模型','请换一下模型','切换模型','换一个模型吧','/model next'])
     assert.equal(parse(text)?.action,'next',text)

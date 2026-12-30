@@ -76,6 +76,7 @@ export class ClientManager{
     }
   }
   row(id){return this.market.clientRow(this.market.row(id))}
+  get identity(){return this.host.computer?.service?'当前 Agent 的 Windows 服务账户':'当前 Agent 的用户账户'}
   exists(id){return !!this.db?.prepare('SELECT 1 FROM adapter_clients WHERE profile=? AND id=?').get(this.profile,id)}
   scope(id){return JSON.stringify([format,this.profile,id])}
   read(id){
@@ -109,7 +110,7 @@ export class ClientManager{
         try{this.market.validate(this.market.show(row),true)}catch{valid=false}
         Object.assign(view,{history,previous:previous&&describe(previous),failed,
           runtime:{node:process.versions.node,protocol:format,platform:process.platform,arch:process.arch,
-            pid:job?.child.pid,identity:'当前普通实例的系统账户',uid:userInfo().uid,
+            pid:job?.child.pid,identity:this.identity,uid:userInfo().uid,
             filesystem:false,subprocess:false,network:'允许联网，仅可运行已独立审查的可信客户端'},
           dependencies:{manifest:matches,source:integrity,plugins:valid,node:compareVersions(process.versions.node,'22.16.0')>=0,
             pairing:this.market.adapters.status(this.market.row(row.id)).bound,heartbeat:live}})
@@ -137,7 +138,7 @@ export class ClientManager{
     const size=Buffer.byteLength(bytes(candidate))
     const review=this.market.token({id,operation:'client',generation:row.generation,candidate,revision:prior?.revision})
     return {id,review,author:row.author,...describe(candidate),size,previous:prior&&describe(prior.current),
-      protocol:format,identity:'当前普通实例的系统账户',permissions:['绑定的单一主人私聊','网络访问','可引起模型费用'],
+      protocol:format,identity:this.identity,permissions:['绑定的单一主人私聊','网络访问','可引起模型费用'],
       restricted:['不授予文件读写或创建子进程权限','不继承模型密钥和用户环境','安装时不执行代码']}
   }
   install(row,opts){
@@ -307,7 +308,7 @@ export class ClientManager{
     }finally{this.market.running.delete(id)}
   }
   async command(op,row,o){
-    check(!this.host.closed&&!this.host.computer?.service,'受管客户端仅限本机普通实例。')
+    check(!this.host.closed,'实例已关闭，无法管理客户端。')
     const {id}=row
     if(op==='health')return this.health(row,true)
     check(!this.market.running.has(id),'请等待当前操作完成。')

@@ -10,12 +10,15 @@ export class NightlyMemory{
     this.closed=false
     owner.db.exec('CREATE TABLE IF NOT EXISTS memory_nights(scope TEXT,day TEXT,note TEXT,at INTEGER,PRIMARY KEY(scope,day))')
   }
+  // The supervisor and project review scheduler share this busy signal.
+  get running(){return !!this.child}
   status(){
-    return {next:this.next,problem:this.problem,busy:!!this.child,last:this.owner.get('SELECT max(at) at FROM memory_nights WHERE scope=?')?.at}
+    return {next:this.next,problem:this.problem,busy:this.running,last:this.owner.get('SELECT max(at) at FROM memory_nights WHERE scope=?')?.at}
   }
   close(){this.closed=true;this.child?.kill()}
   async run(now=Date.now(),manual=false){
-    if(this.closed||this.child||(!manual&&this.next>now))return
+    const memory=this.owner.tasks.conversationMemory
+    if(this.closed||this.running||memory?.syncing||memory?.review?.running||(!manual&&this.next>now))return
     const mem=this.owner,zone=mem.tasks.memory.timer(mem.scope).zone
     const cal=clock(zone),wall=cal.display(now),today=wall.slice(0,10)
     const until=manual?today:earlier(today,wall.slice(11,16)>='02:00'?1:2)

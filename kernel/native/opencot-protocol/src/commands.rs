@@ -2207,6 +2207,8 @@ mod agent_crew_method_tests {
             description: None,
             avatar: None,
             model_id: None,
+            model_ids: None,
+            knowledge_source_ids: None,
             permission_level: None,
             skill_ids: None,
             skill_mode: None,

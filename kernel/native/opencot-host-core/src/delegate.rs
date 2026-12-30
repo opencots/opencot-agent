@@ -161,7 +161,7 @@ impl ToolExecutor for DelegateTool {
 impl DelegateTool {
     async fn relay(
         &self,
-        params: Value,
+        mut params: Value,
         request: &ToolInvocation,
         cancel: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
@@ -174,6 +174,13 @@ impl DelegateTool {
             .lock()
             .await
             .insert(request_id.clone(), sender);
+        // Both discovery and execution belong to a specific live parent.
+        // Only the broker supplies this scope, never the model arguments.
+        let scope = request.scope.as_ref();
+        params["workspaceId"] = json!(scope.and_then(|s| s.workspace_id.as_deref()));
+        params["sessionId"] = json!(scope.and_then(|s| s.session_id.as_deref()));
+        params["runId"] = json!(request.run_id);
+        params["invocationId"] = json!(request.invocation_id);
         let frame = json!({
             "jsonrpc": "2.0",
             "id": request_id,

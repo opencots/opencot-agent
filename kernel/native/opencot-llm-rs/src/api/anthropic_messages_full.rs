@@ -668,8 +668,9 @@ fn apply_usage(message: &mut AssistantMessage, usage: &Value) {
     if let Some(cache_write) = usage.get("cache_creation_input_tokens").and_then(Value::as_u64) {
         message.usage.cache_write = cache_write;
     }
-    message.usage.total_tokens =
-        message.usage.input + message.usage.output + message.usage.cache_read + message.usage.cache_write;
+    message.usage.total_tokens = message.usage.input.saturating_add(message.usage.output)
+        .saturating_add(message.usage.cache_read)
+        .saturating_add(message.usage.cache_write);
 }
 
 fn map_anthropic_stop_reason(reason: &str) -> StopReason {

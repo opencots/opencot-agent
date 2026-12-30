@@ -102,7 +102,7 @@ export function prepareFile(root,tool,args){
 
 // Never pass model input as flags, a path or executable source to a shell.
 // Syntax checking stdin also avoids loading a workspace's Node configuration.
-function checkScript(text,cjs,signal){
+export function checkScript(text,cjs,signal){
   return new Promise((resolve,reject)=>{
     const child=spawn(process.execPath,['--check','--input-type='+(cjs?'commonjs':'module')],{
       shell:false,windowsHide:true,env:{SystemRoot:process.env.SystemRoot},timeout:8000,signal,stdio:['pipe','ignore','pipe']})

@@ -11,6 +11,7 @@
 //! through the same `start_run` path a desktop run does.
 
 pub(crate) mod cron;
+mod occurrence;
 pub(crate) mod store;
 
 use std::sync::Arc;
@@ -71,6 +72,7 @@ async fn tick(handle: &Handle) -> Result<()> {
             .state
             .lock()
             .map_err(|_| anyhow!("host state poisoned"))?;
+        occurrence::reconcile(&state.runtime, now)?;
         store::due_jobs(&state.runtime, now, 100)?
     };
     for job in due {
@@ -87,17 +89,30 @@ async fn tick(handle: &Handle) -> Result<()> {
                 continue;
             }
         };
-        // A failed start is recorded in `job_runs`; advance the schedule either
-        // way so a broken task does not retry on every tick.
-        if let Err(error) = run_job(handle, &job, "schedule").await {
-            tracing::warn!(job_id = %job.id, error = %error, "scheduled job run failed");
-        }
         let state = handle
             .state
             .lock()
             .map_err(|_| anyhow!("host state poisoned"))?;
-        store::mark_ran(&state.runtime, &job.id, now, next)
-            .with_context(|| format!("mark job {} ran", job.id))?;
+        if !occurrence::claim(&state.runtime, &job, now, next)
+            .with_context(|| format!("claim scheduled occurrence {}", job.id))?
+        {
+            tracing::debug!(job_id = %job.id, scheduled_at = job.next_run_at, "skipped stale or claimed occurrence");
+        }
+    }
+    // Include pending rows from a previous process even when no new job is due.
+    let pending = {
+        let state = handle.state.lock().map_err(|_| anyhow!("host state poisoned"))?;
+        occurrence::pending(&state.runtime)?
+    };
+    for id in pending {
+        let dispatch = {
+            let state = handle.state.lock().map_err(|_| anyhow!("host state poisoned"))?;
+            occurrence::take(&state.runtime, id, now_ms())?
+        };
+        let Some((job, run)) = dispatch else { continue };
+        if let Err(error) = run_job(handle, &job, "schedule", Some(run)).await {
+            tracing::warn!(job_id = %job.id, job_run_id=id, error = %error, "scheduled job run failed");
+        }
     }
     Ok(())
 }
@@ -111,20 +126,40 @@ fn text_param(params: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn run_job(handle: &Handle, job: &store::Job, trigger: &str) -> Result<store::JobRun> {
-    let params = job.params.clone();
-    let prompt = text_param(&params, "prompt")
-        .ok_or_else(|| anyhow!("job {} has no prompt", job.id))?;
-    let session_id = resolve_job_session(handle, job, &params)?;
+async fn run_job(
+    handle: &Handle,
+    job: &store::Job,
+    trigger: &str,
+    scheduled: Option<store::JobRun>,
+) -> Result<store::JobRun> {
+    let params = &job.params;
+    let prepared = text_param(params, "prompt")
+        .ok_or_else(|| anyhow!("job {} has no prompt", job.id))
+        .and_then(|prompt| resolve_job_session(handle, job, params).map(|id| (prompt, id)));
+    if let (Some(run), Err(error)) = (&scheduled, &prepared) {
+        let state = handle.state.lock().map_err(|_| anyhow!("host state poisoned"))?;
+        store::finish_run(&state.runtime, run.id, "failed", now_ms(), Some(&error.to_string()))?;
+    }
+    let (prompt, session_id) = prepared?;
     let started_at = now_ms();
     let mut run = {
         let state = handle
             .state
             .lock()
             .map_err(|_| anyhow!("host state poisoned"))?;
-        store::insert_run(&state.runtime, &job.id, trigger, Some(&session_id), started_at)?
+        if let Some(mut run) = scheduled {
+            let changed = state.runtime.execute(
+                "UPDATE job_runs SET session_id=?2 WHERE id=?1 AND status='dispatching' AND finished_at IS NULL",
+                rusqlite::params![run.id, session_id],
+            )?;
+            anyhow::ensure!(changed == 1, "scheduled occurrence no longer available");
+            run.session_id = Some(session_id.clone());
+            run
+        } else {
+            store::insert_run(&state.runtime, &job.id, trigger, Some(&session_id), started_at)?
+        }
     };
-    let model = text_param(&params, "modelId").or_else(|| text_param(&params, "model"));
+    let model = text_param(params, "modelId").or_else(|| text_param(params, "model"));
     let input = RunStart {
         session_id: SessionId::new(session_id),
         lane_id: None,
@@ -132,18 +167,24 @@ async fn run_job(handle: &Handle, job: &store::Job, trigger: &str) -> Result<sto
         model,
         metadata: params.get("metadata").cloned(),
     };
-    match crate::runtime::host::run_job_with_ports(handle.clone(), input).await {
+    let scheduled_run_id = run.run_id.clone().map(RunId::new);
+    match crate::runtime::host::run_job_with_ports(handle.clone(), input, scheduled_run_id).await {
         Ok(record) => {
             {
                 let state = handle
                     .state
                     .lock()
                     .map_err(|_| anyhow!("host state poisoned"))?;
-                store::attach_run_id(&state.runtime, run.id, record.id.as_str())?;
-                store::set_last_run(&state.runtime, &job.id, started_at)?;
+                if run.scheduled_at.is_none() {
+                    store::attach_run_id(&state.runtime, run.id, record.id.as_str())?;
+                    store::set_last_run(&state.runtime, &job.id, started_at)?;
+                } else {
+                    store::set_run_status(&state.runtime, run.id, "running")?;
+                    run.status = "running".to_owned();
+                }
             }
             run.run_id = Some(record.id.as_str().to_owned());
-            spawn_run_monitor(handle.clone(), run.id, record.id.clone());
+            spawn_run_monitor(handle.clone(), run.id, record.id.clone(), run.scheduled_at.is_some());
             Ok(run)
         }
         Err(error) => {
@@ -302,7 +343,7 @@ fn create_job_session(handle: &Handle, job: &store::Job, params: &Value) -> Resu
 /// Poll the durable run row until it reaches a terminal state, then close the
 /// history row. Scheduled runs execute in their own task, so the API can return
 /// as soon as the run is accepted.
-fn spawn_run_monitor(handle: Handle, job_run_id: i64, run_id: RunId) {
+fn spawn_run_monitor(handle: Handle, job_run_id: i64, run_id: RunId, scheduled: bool) {
     tokio::spawn(async move {
         let started = std::time::Instant::now();
         loop {
@@ -311,6 +352,16 @@ fn spawn_run_monitor(handle: Handle, job_run_id: i64, run_id: RunId) {
                 let Ok(state) = handle.state.lock() else {
                     return;
                 };
+                if scheduled {
+                    match occurrence::observe(&state.runtime, job_run_id, now_ms()) {
+                        Ok(true) => return,
+                        Ok(false) => continue,
+                        Err(error) => {
+                            tracing::warn!(job_run_id, %error, "scheduled run monitor deferred to next tick");
+                            return;
+                        }
+                    }
+                }
                 crate::run::repository::RunStore::get(&state.runtime, &run_id)
                     .ok()
                     .flatten()
@@ -388,7 +439,7 @@ pub(crate) async fn run_job_now(
         store::load(&state.runtime, job_id)?
             .ok_or_else(|| anyhow!("job {job_id} not found"))?
     };
-    let run = run_job(handle, &job, trigger).await?;
+    let run = run_job(handle, &job, trigger, None).await?;
     Ok(json!({ "run": run }))
 }
 
@@ -915,6 +966,49 @@ mod tests {
         let runs = store::list_runs(&state.runtime, "due", 10).unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].trigger, "schedule");
+        assert_eq!(runs[0].scheduled_at, Some(now - 1));
+        assert!(runs[0].run_id.is_some());
+    }
+
+    #[tokio::test]
+    async fn tick_drains_committed_work_once_and_manual_runs_remain_independent() {
+        let (_dir, handle) = handle();
+        let now = now_ms();
+        let scheduled_id = {
+            let state = handle.state.lock().unwrap();
+            let conn = &state.runtime;
+            let job = store::Job {
+                id: "restored".into(),
+                cron: "*/5 * * * *".into(),
+                enabled: true,
+                next_run_at: now - 1,
+                last_run_at: None,
+                params: json!({"prompt": "probe", "sessionMode": "new"}),
+                created_at: now - 2,
+                updated_at: now - 2,
+            };
+            store::save(conn, &job).unwrap();
+            assert!(occurrence::claim(conn, &job, now, now + 300_000).unwrap());
+            store::list_runs(conn, &job.id, 1).unwrap()[0].run_id.clone().unwrap()
+        };
+        // Simulate a process exiting between the claim commit and dispatch.
+        tick(&handle).await.unwrap();
+        tick(&handle).await.unwrap();
+        let manual = run_job_now(&handle, "restored", "manual").await.unwrap();
+        assert!(manual["run"].get("scheduledAt").is_none());
+        assert_ne!(manual["run"]["runId"], scheduled_id.as_str());
+        let state = handle.state.lock().unwrap();
+        let history = store::list_runs(&state.runtime, "restored", 10).unwrap();
+        assert_eq!(history.len(), 2);
+        let scheduled = history.iter().find(|run| run.trigger == "schedule").unwrap();
+        assert_eq!(scheduled.run_id.as_ref(), Some(&scheduled_id));
+        let actual_session: String = state.runtime.query_row(
+            "SELECT session_id FROM runs WHERE id=?1",
+            [&scheduled_id],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(scheduled.session_id.as_ref(), Some(&actual_session));
+        assert_eq!(store::load(&state.runtime, "restored").unwrap().unwrap().next_run_at, now + 300_000);
     }
 
     #[tokio::test]
@@ -929,6 +1023,7 @@ mod tests {
                 model: None,
                 metadata: None,
             },
+            None,
         )
         .await
         .expect("the scheduled run is accepted");

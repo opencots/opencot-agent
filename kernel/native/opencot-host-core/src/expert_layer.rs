@@ -646,6 +646,7 @@ mod tests {
 
     fn pin(state: &crate::HostState, id: &str, content_hash: &str) {
         let snapshot = opencot_protocol::agents::AgentCompositionSnapshot {
+            agent_uid: None,
             agent_id: Some(opencot_protocol::ids::AgentId::new("agent.x")),
             agent_content_hash: None,
             model_id: Some("m".into()),

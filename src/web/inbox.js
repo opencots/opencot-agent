@@ -9,6 +9,15 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
   const find=s=>document.querySelector(s)
   const valid=s=>/^(?!probe-)[a-zA-Z0-9_-]{1,64}$/.test(s)
   const loose=s=>s==='main'?'主会话':s==='pet'?'桌宠会话':/^(chat|pet)-[a-f0-9]{32}$/.test(s)?'新会话':s
+  const archivedNow=()=>!!rows.find(s=>s.name===active)?.archived
+  const revision=metadataRev=>Number.isSafeInteger(metadataRev)?{metadataRev,requestId:crypto.randomUUID()}:{}
+  // A pulse, a list and a management operation can finish out of order.
+  // Only preserve versioned presentation fields, never copy busy or unread.
+  function applyMetadata(row,value){
+    if(!row||!Number.isSafeInteger(value?.metadataRev)||value.metadataRev<(row.metadataRev??0))return
+    for(const field of ['metadataRev','title','archived','pinned'])
+      if(value[field]!==undefined)row[field]=value[field]
+  }
   function layout(name,data,center,picker,work){
     channels.close()
     active=name
@@ -34,7 +43,14 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     const list=find('.ib-list')
     if(!list)return
     const flags=find('.ib-flags'),current=rows.find(s=>s.name===active)
-    if(flags&&current&&active!=='main')flags.innerHTML='<button data-ib="pin">'+(current.pinned?'取消置顶':'置顶')+'</button><button data-ib="hide">'+(current.archived?'移回会话':'归档')+'</button>'
+    if(flags&&current&&active!=='main'){
+      const busy=current.busy||current.waiting||inflight.has(active)
+      const controls=current.archived?'<small role="status">已归档 · 仅可查看</small><button data-ib="hide">恢复会话</button>':
+        '<button data-ib="pin">'+(current.pinned?'取消置顶':'置顶')+'</button><button data-ib="hide"'+(busy?' disabled':'')+'>归档</button>'
+      if(flags.innerHTML!==controls)flags.innerHTML=controls
+      const composer=find('#compose')
+      if(composer)composer.hidden=!!current.archived
+    }
     const visible=rows.filter(s=>query?[s.name,s.title||loose(s.name)].join(' ').toLowerCase().includes(query.toLowerCase()):!!s.archived===archived)
     const mark=text=>{
       const i=query?text.toLowerCase().indexOf(query.toLowerCase()):-1
@@ -46,7 +62,7 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
       const title=s.title||loose(s.name)
       const draft=!inflight.has(s.name)&&drafts.get(s.name)
       const subtitle=draft?'[草稿] '+draft.slice(0,56):(s.boundFolder?'['+s.boundFolder+'] ':'')+(s.snippet||(s.name==='main'?'常用对话':s.name===title?'个人会话':s.name))
-      const state=[s.waiting?'待审批':s.busy||inflight.has(s.name)?'正在回复':'',s.alerts?'有通知':s.unread?'未读':''].filter(Boolean).join(' · ')
+      const state=[s.archived?'已归档':'',s.waiting?'待审批':s.busy||inflight.has(s.name)?'正在回复':'',s.alerts?'有通知':s.unread?'未读':''].filter(Boolean).join(' · ')
       const group=s.pinned?'置顶':new Date(s.updated).toDateString()===today?'今天':'更早'
       const label=query||groups.has(group)?'':'<small class="ib-group">'+group+'</small>'
       groups.add(group)
@@ -59,21 +75,33 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     if(list.rendered!==html){list.innerHTML=html;list.rendered=html}
   }
   function fill(sessions){
-    rows=[...sessions]
+    const old=new Map(rows.map(r=>[r.name,r]))
+    rows=sessions.map(r=>{
+      const previous=old.get(r.name)
+      if(previous?.metadataRev>(r.metadataRev??-1))applyMetadata(r,previous)
+      return r
+    })
     if(!rows.some(s=>s.name==='main'))rows.unshift({name:'main'})
     if(!rows.some(s=>s.name===active))rows.splice(1,0,{name:active})
     for(const [name,draft] of drafts)if(draft&&!rows.some(s=>s.name===name))rows.push({name})
+    const current=rows.find(s=>s.name===active)
+    if(last&&current){
+      if(last.metadataRev>(current.metadataRev??-1))applyMetadata(current,last)
+      applyMetadata(last,current)
+      find('#current-name').textContent=last.title||current.title||loose(active)
+    }
+    rows.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned))
     draw()
   }
   function loaded(list,result){
     last=result
     const name=find('#current-name')
-    name.textContent=result.title||loose(active)
+    name.textContent=result.title||list.sessions.find(s=>s.name===active)?.title||loose(active)
     name.title=active
     const space=find('#ib-space')
     const folder=result.folder||(result.folderBound?'基础目录':'个人会话')
     space.textContent=find('.ib-identity b').textContent+' · '+folder+(result.folderBound?' · 会话绑定':'')
-    space.title=result.folderBound?'当前会话使用 '+folder+'。发送「解除工作目录绑定」可跟随实例默认目录。':space.textContent
+    space.title=result.changed?'由工作台登记的会话，工作区固定。':result.folderBound?'当前会话使用 '+folder+'。发送「解除工作目录绑定」可跟随实例默认目录。':space.textContent
     fill(list.sessions,list.channels)
     const item=rows.find(s=>s.name===active)
     if(item&&result.title){item.title=result.title;draw()}
@@ -109,14 +137,24 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
   async function tick(refresh){
     if(channels.visible())return channels.refresh()
     const pane=find('.ib-pane'),snapshot=last
-    if(!pane||snapshot?.newer||remote||document.hidden||tracking||!snapshot)return
+    if(!pane||document.hidden||tracking||!snapshot)return
     tracking=true
     try{
+      if(remote){
+        const list=await api('conversation',{action:'list'})
+        if(!pane.isConnected||last!==snapshot)return
+        const previous=rows.find(row=>row.name===active)
+        const next=list.sessions.find(row=>row.name===active)
+        if(snapshot.busy||next?.busy||next?.updated!==previous?.updated||snapshot.anchored){
+          await refresh(true,{observed:list})
+        }else fill(list.sessions)
+        return
+      }
       const status=await api('conversation',{action:'pulse',session:active})
       if(!pane.isConnected||last!==snapshot)return
-      if(status.rev!==snapshot.rev||status.boot!==snapshot.boot||status.title!==snapshot.title||status.busy!==snapshot.busy){
+      if(!snapshot.newer&&(status.changed!==snapshot.changed||status.rev!==snapshot.rev||status.boot!==snapshot.boot||status.title!==snapshot.title||status.busy!==snapshot.busy||status.metadataRev!==snapshot.metadataRev)){
         await refresh(true)
-      }else if(Date.now()>=listTimer){
+      }else if(Date.now()>=listTimer||status.metadataRev!==snapshot.metadataRev){
         listTimer=Date.now()+10000
         const list=await api('conversation',{action:'list'})
         if(pane.isConnected&&last===snapshot)fill(list.sessions,list.channels)
@@ -161,16 +199,28 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     }
     if(a==='pin'||a==='hide'){
       const row=rows.find(s=>s.name===active)
-      const change={pinned:a==='pin'?!row.pinned:!!row.pinned,archived:a==='hide'?!row.archived:!!row.archived}
-      api('conversation',{action:'flags',session:active,...change}).then(()=>{
-        if(root.isConnected){Object.assign(row,change);rows.sort((a,b)=>Number(b.pinned)-Number(a.pinned));draw()}
-      }).catch(()=>notify('无法更新会话。',true))
+      if(!row||remote||row.name==='main')return
+      const change={pinned:a==='pin'&&!row.pinned,archived:a==='hide'&&!row.archived}
+      b.disabled=true
+      api('conversation',{action:'flags',session:row.name,...change,...revision(row.metadataRev)}).then(result=>{
+        if(!root.isConnected)return
+        const current=rows.find(s=>s.name===row.name)
+        if(!current)return
+        if(Number.isSafeInteger(result.metadataRev))applyMetadata(current,result)
+        else Object.assign(current,change)
+        fill(rows)
+      }).catch(()=>{
+        if(root.isConnected){notify('无法更新会话，请核对最新状态。',true);void syncList().catch(()=>{})}
+      }).finally(()=>{b.disabled=false})
     }
     if(a==='new')open('chat-'+crypto.randomUUID().replaceAll('-',''))
     if(a==='edit'){
       const form=find('.ib-edit')
       form.hidden=!form.hidden
-      if(!form.hidden){form.querySelector('input').value=find('#current-name').textContent;form.querySelector('input').select()}
+      if(!form.hidden){
+        form.metadataRev=rows.find(s=>s.name===active)?.metadataRev
+        form.querySelector('input').value=find('#current-name').textContent;form.querySelector('input').select()
+      }
     }
     if(a==='list')root.classList.toggle('ib-browse')
     if(a==='mine'||a==='channels'||a==='archive'){
@@ -182,16 +232,23 @@ export function inboxView({api,esc,icon,stamp,open,notify,remote,drafts,inflight
     }
   })
   async function rename(form){
+    if(!form.isConnected||remote)return
     const title=form.querySelector('input').value.trim()
     if(!title)return notify('请输入标题。',true)
-    const result=await api('conversation',{session:active,action:'rename',title})
+    let result
+    try{result=await api('conversation',{session:active,action:'rename',title,...revision(form.metadataRev)})}
+    catch(error){
+      if(form.isConnected){form.hidden=true;void syncList().catch(()=>{})}
+      throw error
+    }
     if(!form.isConnected)return
     form.hidden=true
-    find('#current-name').textContent=result.title
     const row=rows.find(s=>s.name===active)
-    if(row)row.title=result.title
-    if(last)last.title=result.title
-    draw()
+    if(Number.isSafeInteger(result.metadataRev))applyMetadata(row,result)
+    else if(row)row.title=result.title
+    if(last&&row)last.title=row.title
+    find('#current-name').textContent=row?.title||result.title
+    fill(rows)
   }
-  return {draw,syncList,current:()=>last,layout,loaded,delta,merge,pick,tick,rename,seen,reset(){channels.reset();seq++;clearTimeout(debounce);hits=[];last=null;rows=[];query=''}}
+  return {draw,syncList,current:()=>last,archivedNow,layout,loaded,delta,merge,pick,tick,rename,seen,reset(){channels.reset();seq++;clearTimeout(debounce);hits=[];last=null;rows=[];query=''}}
 }

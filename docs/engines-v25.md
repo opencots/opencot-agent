@@ -2,6 +2,8 @@
 
 v0.9.30 的多阶段交接与隔离对话见[运行时指南](runtimes-v30.md)。以下保留旧版参数和登记步骤。
 
+v0.9.86 起，单文件只读审查也可以[使用本机已登录的 Codex，由项目专家复核](project-review.md)。这种登记只供审查使用。
+
 v0.9.25 保留 OpenCoT Rust 内核负责身份、任务、审批、模型选择和记忆。普通聊天、定时任务、电脑操作和现有目标保持原有路径。**新建自主目标**时，可以给该目标的执行和修订步骤选一个独立引擎。规划、工具选择和最终复核仍由配置的模型完成。每次尝试计一次预算，失败不会自动改投其他引擎。次数无法估算 CLI 内部的调用量和实际费用。
 
 | 引擎 | 输入及执行范围 | 准备工作 |
@@ -12,6 +14,22 @@ v0.9.25 保留 OpenCoT Rust 内核负责身份、任务、审批、模型选择�
 | Docker | 在本机离线容器中通过标准输入运行核对过的单文件 JavaScript | 本机 Docker Linux 引擎和本地 Node 镜像 |
 
 外部运行时限普通本机实例。Windows 系统服务、远程 Web 和消息渠道均不能登记或解锁。不要登记不受信任的程序。CLI 会以本机用户身份运行，可连接外部服务。独立目录和工具限制无法提供操作系统级隔离。需要离线处理时，选择 Docker，且注意自主目标的规划和复核仍会使用配置的模型。只想在本地运行脚本时，请用「试运行」。
+
+## 项目专用登录与网关
+
+已登录 Codex 的本机用户可单独授权项目代码提案。旧的 `codex-login` 仍只允许审查。新登记使用独立编号，启动后需再次核对程序摘要并解锁。系统服务和普通运行时调用无法使用此授权。CLI 运行于临时目录，使用原生登录、只读模式和临时会话，禁用内置 shell、搜索和额外工具。授权前仍需核对程序和登录的账户，提交预览内的源码会发送给模型服务。
+
+```powershell
+$entry = (Resolve-Path -LiteralPath (Read-Host 'Codex 原生程序完整路径')).Path
+$sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $entry).Hash.ToLowerInvariant()
+@{kind='codex';auth='codex-project';entry=$entry;sha256=$sha;model='default'} |
+  ConvertTo-Json -Compress | opencot-agent runtime register project-codex --confirm
+opencot-agent runtime enable project-codex --confirm
+@{auth='codex-project';sha256=$sha} |
+  ConvertTo-Json -Compress | opencot-agent runtime unlock project-codex --confirm
+```
+
+使用下文的 Claude Code API Key 方式时，如需自有网关，在登记、解锁两次输入中都提供同一 `baseUrl`。仅接受规范的 HTTPS URL 或带端口的 `http://127.0.0.1`，不接受账号密码、查询参数及片段。URL 会保存在登记信息及预览中，请勿放入密钥。网关会收到专用密钥和外发材料，核实接收方后才能解锁。未登记网关时沿用 CLI 默认服务。解锁会使旧预览失效，更换授权后请在下一轮重新核对并保存岗位绑定。
 
 ## 登记本机 CLI
 

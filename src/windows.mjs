@@ -6,17 +6,19 @@ import { readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { load, lockHome, version, routeId, checkKey, fallbackSource } from './profile.mjs'
-import { status } from './ipc.mjs'
+import { joinOrStart, status, request } from './ipc.mjs'
+import { inspectService, guardedRestart } from './service-preflight.mjs'
 
 const executable = fileURLToPath(new URL('../runtime/opencot-service.exe', import.meta.url))
 const hash = input => createHash('sha256').update(input).digest('hex')
-const actions = ['install', 'status', 'start', 'stop', 'restart', 'enable', 'disable', 'uninstall', 'refresh', 'logs']
+const actions = ['install', 'status', 'preflight', 'start', 'stop', 'restart', 'enable', 'disable', 'uninstall', 'refresh', 'logs']
 
 export function profileId(config) {
   return hash(JSON.stringify([routeId(config), config.workspace, config.telegram ?? null]))
 }
 
 export function credentials(config, env) {
+  if (config.desktop) throw Error('Windows 服务不能使用桌面 DEV 登录，请先切换主模型。')
   const backup=fallbackSource(config)
   const fallbackKey=backup?.auth==='stored'?env.OPENCOT_AGENT_FALLBACK_API_KEY?.trim():undefined
   if (backup?.auth==='stored') {
@@ -75,6 +77,14 @@ export async function registration(home) {
   return native(await canonical(home), 'status')
 }
 
+// The caller holds lockHome. Never read the interactive user's vault or
+// inherit credentials from the console's environment after changing routes.
+// The native host validates the deployment, holds the SCM mutex and atomically
+// replaces the encrypted service copy only while the service is stopped.
+export async function refreshModelCredentials(home, payload) {
+  await native(await canonical(home), 'refresh', payload)
+}
+
 async function events(home) {
   const log = await readFile(join(home, 'service.log'), 'utf8').catch(e => {
     if (e.code === 'ENOENT') return ''
@@ -85,25 +95,65 @@ async function events(home) {
 
 export async function manage(home, action) {
   if (!actions.includes(action)) throw new Error('Unknown service action. See --help.')
-  if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Service management requires Windows x64.')
   home = await canonical(home)
+  if(action==='preflight'||action==='restart'){
+    const name=deploymentName(home)
+    const registered=await registration(home)
+    const current=await status(home).catch(()=>({state:'unreachable'}))
+    let lock='held'
+    if(current.state==='stopped'){
+      try{
+        const release=await lockHome(home)
+        release()
+        lock='free'
+      }catch(e){if(e.message.includes('Interrupted restore'))lock='recovery'}
+    }
+    const plan=inspectService(name,registered,current,lock)
+    if(action==='preflight')return plan
+    return guardedRestart(plan,async()=>{
+      const result=await request(home,'service-prepare',{id:current.pid,since:current.since,name})
+      if(result?.state!=='stopping')throw Error('原实例未确认暂停接收工作。')
+    },
+      ()=>invoke(home,'restart'))
+  }
+  if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Service management requires Windows x64.')
   if (action === 'logs') return { events: await events(home) }
   if (action === 'install' || action === 'refresh') {
     await load(home)
     const unlock = await lockHome(home)
     try {
       const payload = credentials(await load(home), process.env)
+      if (action === 'install') await (await import('./runtime-publish.mjs')).seedService(home)
       const registration = await native(home, action, payload)
       if (action === 'refresh') return registration
     } finally { unlock() }
     action = 'start'
   }
-  const registration = await native(home, action)
+  if (action === 'start') {
+    const agent = await joinOrStart(home, async () => {
+      const installed = await registration(home)
+      if (!installed.installed) throw Error('Windows service not installed.')
+      if (installed.state === 'stopped') {
+        const {promoteStopped} = await import('./runtime-launcher.mjs')
+        await promoteStopped(home, deploymentName(home))
+      }
+      return (await invoke(home, action)).agent
+    })
+    const registered = await registration(home)
+    if (!registered.installed || agent.service?.name !== registered.name)
+      throw Error('The running instance is not the registered Windows service.')
+    return {...registered, agent}
+  }
+  return invoke(home, action)
+}
+
+async function invoke(home, action) {
+  const registered = await native(home, action)
   if (action === 'start' || action === 'restart') {
     for (let n = 0; n < 180; n++) {
       const current = await status(home).catch(() => null)
-      if (current?.service?.name === registration.name && current.state === 'ready') {
-        return { ...registration, agent: current }
+      if (current?.service?.name === registered.name && current.state === 'ready') {
+        return { ...registered, agent: current }
       }
       if (n % 8 === 7 && (await native(home, 'status')).state === 'stopped') break
       await wait(250)
@@ -112,7 +162,7 @@ export async function manage(home, action) {
   }
   if (action === 'status') {
     const agent = await status(home).catch(() => ({ state: 'unreachable' }))
-    return { ...registration, agent, lastEvent: (await events(home)).at(-1) }
+    return { ...registered, agent, lastEvent: (await events(home)).at(-1) }
   }
-  return registration
+  return registered
 }

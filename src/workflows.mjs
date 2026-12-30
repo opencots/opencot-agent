@@ -63,7 +63,9 @@ export class Workflows {
     this.running=new Set()
     this.pending=new Map()
     this.resources=tasks.resources??=new Resources()
-    this.closed=!!plugins.computer?.service
+    // Background workflow steps use the current process identity and still
+    // need the owner's one-use approval for every gated action.
+    this.closed=false
     this.db.exec('CREATE TABLE IF NOT EXISTS workflows(id TEXT PRIMARY KEY,profile TEXT,state TEXT,body TEXT,done INTEGER,total INTEGER,used INTEGER,updated INTEGER);'+
       'CREATE INDEX IF NOT EXISTS workflow_queue ON workflows(profile,state,updated)')
     for(const r of this.rows("state IN ('running','queued','approval','receipt','cancelling')")){
@@ -240,7 +242,7 @@ export class Workflows {
   }
   command(op,id,options={}){
     if(op==='show')return this.view(id)
-    ensure(!this.closed&&options.confirm===true,'仅限本机普通实例主人确认。')
+    ensure(!this.closed&&options.confirm===true,'请由本机主人确认工作流操作。')
     if(op==='plan')return this.plan(options.prompt)
     if(op==='create')return this.create(options.spec)
     const r=this.read(id)

@@ -29,13 +29,17 @@ function asset(release, name) {
   return { url: expected, name, size: item.size, digest: item.digest.slice(7) }
 }
 
-export function releaseInfo(data) {
+export function releaseInfo(data, signed = false) {
   const tag = data.tag_name
   if (!/^v/.test(tag) || !stable.test(tag.slice(1)) || data.draft !== false || data.prerelease !== false ||
       data.html_url !== 'https://github.com/' + repo + '/releases/tag/' + tag || !Array.isArray(data.assets)) {
     throw new Error('Expected an official stable GitHub release.')
   }
   const version = tag.slice(1)
+  // Packaged launchers trust the same signed artifacts as the installers.
+  // A legacy tarball + SHA256SUMS alone cannot satisfy this mode.
+  if (signed) return { version, bundle: asset(data, 'agent-release.tgz'),
+    manifest: asset(data, 'agent-release.json') }
   return { version, bundle: asset(data, 'opencot-agent-' + version + '-win32-x64.tgz'),
     checksums: asset(data, 'SHA256SUMS') }
 }
@@ -78,8 +82,23 @@ async function transfer(url, max, signal) {
   throw new Error('Too many redirects.')
 }
 
-export async function latest(signal) {
-  return releaseInfo(JSON.parse(await download(api, 1024 * 1024, signal)))
+export async function latest(signal, signed = false) {
+  return releaseInfo(JSON.parse(await download(api, 1024 * 1024, signal)), signed)
+}
+
+export async function fetchManifest({manifest}, signal, get = download) {
+  if (!manifest || manifest.size > 2048) throw new Error('Missing signed release manifest.')
+  const bytes = await get(manifest.url, manifest.size, signal)
+  if (bytes.length !== manifest.size || hash(bytes) !== manifest.digest) throw new Error('Invalid release manifest.')
+  return JSON.parse(bytes)
+}
+
+// Called only after verifying the manifest signature against the embedded
+// publisher key and binding its digest and version to the release assets.
+export async function fetchSignedRelease({bundle}, signal, get = download) {
+  const data = await get(bundle.url, bundle.size, signal)
+  if (data.length !== bundle.size || hash(data) !== bundle.digest) throw new Error('Package checksum mismatch.')
+  return data
 }
 
 export async function fetchRelease(release, signal, get = download) {
@@ -89,9 +108,7 @@ export async function fetchRelease(release, signal, get = download) {
       !sums.toString().split(/\r?\n/).includes(bundle.digest + '  ' + bundle.name)) {
     throw new Error('Invalid release checksums.')
   }
-  const data = await get(bundle.url, bundle.size, signal)
-  if (data.length !== bundle.size || hash(data) !== bundle.digest) throw new Error('Package checksum mismatch.')
-  return data
+  return fetchSignedRelease(release, signal, get)
 }
 
 export function artifactPath(root, ref) {
@@ -118,7 +135,7 @@ export function unpack(bytes, ref) {
     const length = parseInt(size, 8)
     offset += 512
     if (offset + length > tar.length) throw new Error('Truncated release.')
-    if (!h[345] && /^package\/(package\.json|windows\/Computer\.ps1|src\/[a-z][a-z0-9-]*\.mjs|runtime\/(platform\.json|opencot-host-core\.exe|opencot-desktop\.exe))$/.test(name)) {
+    if (!h[345] && /^package\/(package\.json|windows\/Computer\.ps1|src\/[a-z][a-z0-9-]*\.mjs|runtime\/(platform\.json|opencot-host-core\.exe|opencot-desktop\.exe|opencot-remote\.exe|opencot-remote-LICENSES\.txt))$/.test(name)) {
       const key = name.slice(8)
       if (entries.has(key)) throw new Error('Duplicate runtime file.')
       entries.set(key, tar.subarray(offset, offset + length))

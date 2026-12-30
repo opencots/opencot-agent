@@ -21,7 +21,7 @@ pub(super) async fn start(runtime: &HostRuntime, params: Value) -> Result<Value>
         "local session required"
     );
     let record = runtime
-        .start_run_with_id(input, RunId::new(format!("work-{key}")))
+        .start_scoped_run(input, RunId::new(format!("work-{key}")), super::authority::admit("work.start", &params)?)
         .await?;
     Ok(serde_json::to_value(record)?)
 }

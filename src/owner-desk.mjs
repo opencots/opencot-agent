@@ -38,7 +38,7 @@ export class OwnerDesk {
     // never-started file operation can be staged again, with a fresh review challenge.
     for(const row of this.all("SELECT * FROM owner_review WHERE scope=? AND state IN ('pending','approved')")){
       const state=row.state==='approved'?'uncertain':row.expires<=Date.now()?'expired':
-        fileTool(row.tool)?'deferred':'interrupted'
+        fileTool(row.tool)&&!JSON.parse(row.view).expert?'deferred':'interrupted'
       this.transition(row,state,'restart')
       this.recordStep(row,state)
     }
@@ -276,7 +276,7 @@ export class OwnerDesk {
   // tool invocation, model and any following steps are never replayed.
   async resume(session,id,action,via,challenge){
     const v=this.inspect(id,session),r=this.row(id)
-    ensure(v.state==='deferred'&&challenge===v.challenge&&v.expires>Date.now()&&fileTool(v.tool)&&!this.work.live.has(session),stale)
+    ensure(!v.expert&&v.state==='deferred'&&challenge===v.challenge&&v.expires>Date.now()&&fileTool(v.tool)&&!this.work.live.has(session),stale)
     if(action==='dismiss'){
       this.transition(r,'denied',via);this.recordStep(r,'denied',{decision:'denied'})
       return {ok:true}

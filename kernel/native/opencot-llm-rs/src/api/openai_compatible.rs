@@ -609,26 +609,38 @@ fn finish_tool_calls(state: &mut OpenAiStreamState, output: &mut Vec<StreamEvent
 /// 字段名是 OpenAI 的（`prompt_tokens` / `completion_tokens`），缓存命中在
 /// `prompt_tokens_details.cached_tokens`；Anthropic 风格的端点不从这里来。
 /// 缺的字段保持原值：usage 可能分多片到达，后到的片只补它自己有的部分。
-fn apply_stream_usage(usage: &mut Usage, raw: &Value) {
+pub(super) fn apply_stream_usage(usage: &mut Usage, raw: &Value) {
     let number = |name: &str| raw.get(name).and_then(Value::as_u64);
     let nested = |parent: &str, name: &str| {
         raw.get(parent)
             .and_then(|value| value.get(name))
             .and_then(Value::as_u64)
     };
-    if let Some(prompt) = number("prompt_tokens") {
+    if let Some(prompt) = number("prompt_tokens").or_else(|| number("input_tokens")) {
         usage.input = prompt;
     }
-    if let Some(completion) = number("completion_tokens") {
+    if let Some(completion) = number("completion_tokens").or_else(|| number("output_tokens")) {
         usage.output = completion;
     }
     if let Some(total) = number("total_tokens") {
         usage.total_tokens = total;
     }
-    if let Some(cached) = nested("prompt_tokens_details", "cached_tokens") {
+    if let Some(cached) = nested("prompt_tokens_details", "cached_tokens")
+        .or_else(|| nested("input_tokens_details", "cached_tokens"))
+        .or_else(|| number("prompt_cache_hit_tokens"))
+    {
         usage.cache_read = cached;
     }
-    if let Some(reasoning) = nested("completion_tokens_details", "reasoning_tokens") {
+    if let Some(written) = nested("prompt_tokens_details", "cache_write_tokens")
+        .or_else(|| nested("input_tokens_details", "cache_write_tokens"))
+        .or_else(|| number("cache_creation_input_tokens"))
+        .or_else(|| number("cache_write_input_tokens"))
+    {
+        usage.cache_write = written;
+    }
+    if let Some(reasoning) = nested("completion_tokens_details", "reasoning_tokens")
+        .or_else(|| nested("output_tokens_details", "reasoning_tokens"))
+    {
         usage.reasoning = Some(reasoning);
     }
     // 有的端点把缓存命中直接放在顶层。

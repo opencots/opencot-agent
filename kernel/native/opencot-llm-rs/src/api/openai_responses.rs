@@ -363,6 +363,9 @@ pub fn parse_responses_event(
         }
         "response.completed" => {
             let mut message = state.message.clone();
+            if let Some(usage) = value.pointer("/response/usage").or_else(|| value.get("usage")) {
+                super::openai_compatible::apply_stream_usage(&mut message.usage, usage);
+            }
             if matches!(message.stop_reason, StopReason::Pending) {
                 message.stop_reason = StopReason::Stop;
             }
@@ -568,6 +571,25 @@ mod tests {
         let kinds: Vec<&str> = out.iter().map(|e| e.kind()).collect();
         assert!(kinds.contains(&"start"));
         assert!(kinds.contains(&"text_delta"));
+    }
+
+    #[test]
+    fn budget_reads_response_usage_without_double_counting_cache() {
+        let mut state = ResponsesStreamState::new(&model_with_api("openai-responses"));
+        let event = crate::utils::sse::SseEvent {
+            event: Some("response.completed".into()),
+            id: None,
+            data: json!({"type":"response.completed","response":{"usage":{
+                "input_tokens":1418,"input_tokens_details":{"cached_tokens":1370},
+                "output_tokens":21,"output_tokens_details":{"reasoning_tokens":8},
+                "total_tokens":1439
+            }}}).to_string(),
+        };
+        let out = parse_responses_event(&mut state, &event).unwrap();
+        let Some(StreamEvent::Done { message, .. }) = out.last() else { panic!() };
+        assert_eq!((message.usage.input, message.usage.cache_read), (1418, 1370));
+        assert_eq!((message.usage.output, message.usage.reasoning), (21, Some(8)));
+        assert_eq!(message.usage.total_tokens, 1439);
     }
 
     #[test]

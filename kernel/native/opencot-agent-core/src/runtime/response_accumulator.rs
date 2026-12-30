@@ -33,7 +33,7 @@ impl ResponseAccumulator {
             // Last one wins: a round reports usage once, at the end, and a
             // retried round overwrites the abandoned attempt rather than
             // adding to it.
-            LlmEvent::Usage { usage } => self.usage = usage,
+            LlmEvent::Usage { usage, .. } => self.usage = usage,
             LlmEvent::Completed => {}
         }
     }

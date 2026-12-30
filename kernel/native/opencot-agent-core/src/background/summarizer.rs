@@ -181,11 +181,13 @@ impl BackgroundSummarizer {
             model: model.map(str::to_owned),
             settings: crate::agent::types::AgentRunSettings::default(),
         };
-        let mut stream = self
-            .llm_port
-            .stream(request, cancel.clone())
-            .await
-            .map_err(|error| SummarizerError::Llm(error.to_string()))?;
+        let mut stream = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(SummarizerError::Cancelled),
+            stream = self.llm_port.stream(request, cancel.clone()) => {
+                stream.map_err(|error| SummarizerError::Llm(error.to_string()))?
+            }
+        };
 
         let mut summary = String::new();
         loop {
@@ -207,8 +209,14 @@ impl BackgroundSummarizer {
                     return Err(SummarizerError::Malformed);
                 }
                 Some(crate::agent::types::LlmEvent::Usage { .. }) => {}
-                Some(crate::agent::types::LlmEvent::Completed) | None => break,
+                Some(crate::agent::types::LlmEvent::Completed) => break,
+                // A dropped transport may end after only a partial delta. It
+                // must never become the durable replacement for the history.
+                None => return Err(SummarizerError::Malformed),
             }
+        }
+        if cancel.is_cancelled() {
+            return Err(SummarizerError::Cancelled);
         }
         if summary.trim().is_empty() {
             return Err(SummarizerError::Malformed);

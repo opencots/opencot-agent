@@ -87,6 +87,24 @@ test('stable page cursors across rotations and same-millisecond commands, all co
   assert.doesNotMatch(JSON.stringify(rows),/not-part-of-history/)
 })
 
+test('supervisor challenges are displayed on their originating owner device only',t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close())
+  const inbox=new ConversationIndex({db,profile:'owner'})
+  const desktop='a'.repeat(16),phone='b'.repeat(16)
+  for(const [device,code] of [[desktop,'654321'],[phone,'123456']]){
+    const prompt='确认授权 '+code
+    const delivery=inbox.claim({},randomUUID(),'main',prompt,false,undefined,undefined,undefined,undefined,false,device)
+    inbox.record('main',prompt,{control:'supervisor',reply:'请回复「确认授权 '+code+'」'},'agent-main',delivery)
+  }
+  const view=device=>JSON.stringify(inbox.withPhoneCommands({messages:[]},'main','agent-main',device,undefined,undefined,desktop).messages.map(m=>m.text))
+  assert.match(view(),/654321/)
+  assert.doesNotMatch(view(),/123456/)
+  assert.match(view(phone),/123456/)
+  assert.doesNotMatch(view(phone),/654321/)
+  for(const turn of inbox.commands('main','agent-main'))assert.doesNotMatch(turn.prompt+turn.reply,/123456|654321/)
+  assert.doesNotMatch(inbox.row('main').snippet,/123456|654321/)
+})
+
 test('failed receipt update rolls back both the local pair and its index',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close())
   const inbox=new ConversationIndex({db,profile:'a'}),id=randomUUID()

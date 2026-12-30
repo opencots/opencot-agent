@@ -42,14 +42,22 @@ impl Job {
 
 /// Insert a job, or update the existing row with the same id.
 pub fn save(conn: &Connection, job: &Job) -> Result<()> {
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    // A pending occurrence has not crossed the dispatch boundary. Never run
+    // an old occurrence with a different prompt, project or permission set.
+    tx.execute(
+        "UPDATE job_runs SET status='cancelled', finished_at=?2, error='job changed before dispatch'
+         WHERE job_id=?1 AND scheduled_at IS NOT NULL AND status='pending' AND finished_at IS NULL
+           AND EXISTS (SELECT 1 FROM jobs WHERE id=?1 AND (?3=0 OR cron<>?4 OR params<>?5))",
+        params![job.id, job.updated_at, job.enabled, job.cron, job.params.to_string()],
+    )?;
+    tx.execute(
         "INSERT INTO jobs (id, cron, enabled, next_run_at, last_run_at, params, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(id) DO UPDATE SET
            cron = excluded.cron,
            enabled = excluded.enabled,
            next_run_at = excluded.next_run_at,
-           last_run_at = excluded.last_run_at,
            params = excluded.params,
            updated_at = excluded.updated_at",
         params![
@@ -63,6 +71,7 @@ pub fn save(conn: &Connection, job: &Job) -> Result<()> {
             job.updated_at,
         ],
     )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -145,13 +154,15 @@ pub struct JobRun {
     pub session_id: Option<String>,
     pub run_id: Option<String>,
     pub trigger: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<i64>,
     pub started_at: i64,
     pub finished_at: Option<i64>,
     pub error: Option<String>,
 }
 
 const RUN_COLUMNS: &str =
-    "id, job_id, status, session_id, run_id, trigger, started_at, finished_at, error";
+    "id, job_id, status, session_id, run_id, trigger, started_at, finished_at, error, scheduled_at";
 
 impl JobRun {
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -165,6 +176,7 @@ impl JobRun {
             started_at: row.get(6)?,
             finished_at: row.get(7)?,
             error: row.get(8)?,
+            scheduled_at: row.get(9)?,
         })
     }
 }
@@ -205,7 +217,7 @@ pub fn attach_run_id(conn: &Connection, id: i64, run_id: &str) -> Result<()> {
 
 pub fn set_run_status(conn: &Connection, id: i64, status: &str) -> Result<()> {
     conn.execute(
-        "UPDATE job_runs SET status = ?2 WHERE id = ?1",
+        "UPDATE job_runs SET status = ?2, error = NULL WHERE id = ?1 AND finished_at IS NULL",
         params![id, status],
     )?;
     Ok(())
@@ -219,7 +231,7 @@ pub fn finish_run(
     error: Option<&str>,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE job_runs SET status = ?2, finished_at = ?3, error = ?4 WHERE id = ?1",
+        "UPDATE job_runs SET status = ?2, finished_at = ?3, error = ?4 WHERE id = ?1 AND finished_at IS NULL",
         params![id, status, finished_at, error],
     )?;
     Ok(())

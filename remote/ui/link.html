@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenCoT Agent · 确认手机访问</title>
+<link rel="stylesheet" href="/remote/style.css">
+<script type="module" src="/remote/link.js"></script>
+<main>
+  <header><h1>OpenCoT Agent</h1></header>
+  <section id="auth">
+    <h2>确认这个实例的手机访问</h2>
+    <p>请核对本机显示的入口编号，只确认自己刚刚发起的请求。</p>
+    <p><code id="code"></code></p>
+    <p>请使用与该实例相同的 OpenCoT 账号登录。确认后，该账号可通过专属网址查看和发送此实例的消息。</p>
+    <a href="/login" target="_blank" rel="noopener">登录 OpenCoT ID</a>
+    <button id="confirm" disabled>确认绑定</button>
+    <p role="status" id="result"></p>
+  </section>
+</main>
+</html>

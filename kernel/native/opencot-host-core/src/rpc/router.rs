@@ -84,7 +84,14 @@ pub fn dispatch(state: &mut HostState, request: Value) -> Result<Value> {
         .map(Value::Object)
         .unwrap_or_else(|| json!({}));
 
-    let result = crate::session::service::route(state, method, &params)
+    let hidden = !matches!(method, "session.trash" | "session.restore" | "session.purge")
+        && params["sessionId"].as_str().is_some_and(|id|
+            crate::session::lifecycle::retired(&state.runtime, id).unwrap_or(true));
+    let result = (if hidden {
+        Some(Err(json!({"code":-32004,"message":"Session unavailable in this workspace"})))
+    } else {
+        crate::session::service::route(state, method, &params)
+    })
         .or_else(|| crate::conversation::service::route(state, method, &params))
         .or_else(|| crate::history::service::route(state, method, &params))
         .or_else(|| crate::memory::service::route(state, method, &params))
@@ -214,6 +221,7 @@ fn app_health(protocol_version: i64) -> Value {
 fn host_capabilities() -> Value {
     json!([
             "workspace.open",
+            "workspace.list",
             "agent.initialize",
             "session.snapshot",
             "conversation.sendMessage",

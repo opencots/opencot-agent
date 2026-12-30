@@ -9,6 +9,7 @@ import {skill} from './skill.mjs'
 import {official} from './plugin-store.mjs'
 import {inspect,compareVersions,transform} from './plugin-bundle.mjs'
 import {catalog,loadPackage,parseRef} from './plugin-source.mjs'
+import {expandPackage,readiness,matchListing} from './plugin-compat.mjs'
 
 const ensure=(ok,message='请核对插件状态并重新确认。')=>{if(!ok)throw Error(message)}
 const reviewExpired='确认已过期或内容有变，请重新预览。'
@@ -46,13 +47,27 @@ export class PluginMarket{
   }
   show(row){
     const {meta,ref,source}=pack(row)
-    return {...meta,ref,source,enabled:!!row.enabled,rollback:!!row.previous,
-      ...(meta.kind==='adapter'?{...this.adapters.status(row),client:this.clients.health({...row,digest:meta.digest})}:{})}
+    const adapter=meta.kind==='adapter'?{...this.adapters.status(row),client:this.clients.health({...row,digest:meta.digest})}:{}
+    let available=true,reason
+    if(meta.kind==='adapter'){
+      available=!!(adapter.bound&&adapter.online)
+      reason='请绑定适配器并检查客户端连接。'
+    }else if(meta.kind==='skill'){
+      available=!!(this.host.studio&&this.host.current?.()&&!this.host.closed)
+      reason='请检查模型和实例状态。'
+    }else if(meta.kind==='channel'){
+      const id=meta.requires.channel
+      available=!!(this.host.workers?.get(id)?.state==='ready'&&this.host.destination?.(id))
+      reason='请核对主人私聊绑定和渠道连接。'
+    }
+    const compatibility=readiness(meta,{installed:true,enabled:row.enabled,available,reason,validate:(...args)=>this.validate(...args)})
+    return {...meta,ref,source,enabled:!!row.enabled,rollback:!!row.previous,compatibility,...adapter}
   }
   list(){
     return this.rows().map(row=>{
       try{return this.show(row)}
-      catch{return {id:row.id,name:row.id,kind:'invalid',permissions:[],enabled:false,error:'包校验失败，已禁止执行。'}}
+      catch{return {id:row.id,name:row.id,kind:'invalid',permissions:[],enabled:false,error:'包校验失败，已禁止执行。',
+        compatibility:{state:'blocked',reason:'签名包校验失败。'}}}
     })
   }
   // Registry entries are discovery hints, not installable code. Never follow
@@ -79,27 +94,10 @@ export class PluginMarket{
   // Expand the declared graph into a bounded instruction sequence at review,
   // activation and every invocation. A dependency cannot request model/network.
   validate(meta,active=false){
-    const steps=[]
-    let visits=0
-    const walk=(item,seen)=>{
-      ensure(compareVersions(this.agent,item.requires.agent)>=0,'插件要求 Agent '+item.requires.agent+' 或更高版本。')
-      ensure(!seen.includes(item.id)&&seen.length<=4&&++visits<=32,'依赖存在循环、层数过深或调用过多。')
-      for(const step of item.steps){
-        if(item.kind!=='skill'&&step.startsWith('use:')){
-          const id=step.slice(4),required=item.requires.plugins[id]
-          const row=this.row(id)
-          ensure(row?.current&&(!active||row.enabled),'请先安装并启用依赖 '+id+' '+required+'。')
-          const dep=pack(row).meta
-          ensure(dep.kind==='tool'&&dep.version===required,'依赖必须是指定版本的纯文本工具。')
-          walk(dep,[...seen,item.id])
-        }else{
-          ensure(steps.length<64,'展开后的插件超过 64 步。')
-          steps.push(step)
-        }
-      }
-    }
-    walk(meta,[])
-    return steps
+    return expandPackage(meta,{agent:this.agent,active,resolve:id=>{
+      const row=this.row(id)
+      if(row?.current)return {meta:pack(row).meta,enabled:row.enabled}
+    }})
   }
   check(entry){
     const meta=manifestOf(entry)
@@ -140,10 +138,9 @@ export class PluginMarket{
   stage(entry){
     const {row,meta}=this.check(entry)
     const listing=this.catalog.find(item=>item.ref===entry.source)
-    if(listing)ensure(listing.id===meta.id&&listing.author===meta.author&&listing.digest===meta.digest,
-      '签名包与目录记录不同，请刷新目录并核对作者及版本。')
+    if(listing)matchListing(meta,listing)
     const review=this.token({id:meta.id,operation:'install',generation:row?.generation,entry:structuredClone(entry)})
-    return {...meta,ref:entry.ref,source:entry.source,upgrade:!!row?.current,pinned:!!row,
+    return {...meta,ref:entry.ref,source:entry.source,upgrade:!!row?.current,pinned:!!row,compatibility:readiness(meta),
       previousVersion:row?.current?pack(row).meta.version:null,review}
   }
   mutable(id){
@@ -193,7 +190,7 @@ export class PluginMarket{
     const {id,kind}=meta
     if(kind==='skill'){
       const core=this.host.current()
-      ensure(core&&!core.service&&this.host.studio,'模型技能仅限本机普通实例。')
+      ensure(core&&this.host.studio&&!this.host.closed,'模型技能当前不可用，请检查实例状态。')
       ensure(!this.running.has(id),'技能正在运行。')
       const {name,description,version,example}=meta
       const spec=skill({id,name,description,version,steps,example})
@@ -281,7 +278,8 @@ export class PluginMarket{
   }
   async command(action,id,options={}){
     if(action==='list')return {packages:this.list()}
-    if(action==='catalog')return {packages:this.catalog}
+    if(action==='catalog')return {packages:this.catalog.map(item=>({...item,
+      compatibility:readiness(item,{validate:(...args)=>this.validate(...args)})}))}
     if(action==='updates'||action==='batch-review')return this.updates(action==='batch-review')
     if(action==='review')return this.review(options)
     if(action.startsWith('client-')){

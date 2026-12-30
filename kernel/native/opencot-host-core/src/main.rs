@@ -91,6 +91,51 @@ fn parse(args: &[String]) -> Result<(Mode, Option<PathBuf>), String> {
 
 use opencot_host_core::cloud;
 
+// This is an OS lock, held for the process lifetime. An elapsed timeout can
+// never make a live writer stale. Keep the inode in place across restarts.
+fn writer_guard(db: &std::path::Path) -> Result<Option<std::fs::File>> {
+    if db == std::path::Path::new(":memory:") {
+        return Ok(None);
+    }
+    let parent = db
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent).context("prepare runtime directory")?;
+    let target = match db.canonicalize() {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !db.is_symlink() => parent
+            .canonicalize()?
+            .join(db.file_name().context("missing database filename")?),
+        Err(e) => return Err(e.into()),
+    };
+    let mut name = target.into_os_string();
+    name.push(".host-writer");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(name)
+        .context("open runtime writer guard")?;
+    file.try_lock().context(
+        "runtime is already in use or cannot be locked; connect to the running instance",
+    )?;
+    Ok(Some(file))
+}
+
+#[test]
+fn writer_ownership_survives_database_creation_and_releases_on_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runtime.sqlite");
+    let held = writer_guard(&path).unwrap();
+    std::fs::write(&path, []).unwrap();
+    assert!(writer_guard(&dir.path().join(".").join("runtime.sqlite")).is_err());
+    let other = writer_guard(&dir.path().join("other.sqlite")).unwrap();
+    drop(held);
+    assert!(writer_guard(&path).is_ok());
+    drop(other);
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--cloud") {
@@ -111,6 +156,16 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Mode::Host => {
+            // Set this before creating any worker threads. RPC storage and
+            // the expert catalog must use the same path as the process lock.
+            std::env::set_var("OPENCOT_RUNTIME_DB", &db);
+            let _writer = match writer_guard(&db) {
+                Ok(guard) => guard,
+                Err(error) => {
+                    eprintln!("host failed: {error:#}");
+                    return ExitCode::FAILURE;
+                }
+            };
             init_tracing();
             match opencot_host_core::runtime::stdio::run_async_stdio() {
                 Ok(()) => ExitCode::SUCCESS,
@@ -174,8 +229,7 @@ fn init_tracing() {
 
 /// A copy taken on request, for the "I am about to do something" case.
 fn take_snapshot(db: &std::path::Path) -> Result<()> {
-    let conn = rusqlite::Connection::open(db)
-        .with_context(|| format!("open {}", db.display()))?;
+    let conn = rusqlite::Connection::open(db).with_context(|| format!("open {}", db.display()))?;
     match upgrade::take(&conn, db, "manual")? {
         Some(path) => {
             println!("snapshot: {}", path.display());
@@ -243,8 +297,7 @@ fn delete_snapshot(db: &std::path::Path, snapshot: &std::path::Path) -> Result<(
     if target.extension().and_then(|value| value.to_str()) != Some("sqlite") {
         anyhow::bail!("{} is not a snapshot file", snapshot.display());
     }
-    std::fs::remove_file(&target)
-        .with_context(|| format!("remove {}", target.display()))?;
+    std::fs::remove_file(&target).with_context(|| format!("remove {}", target.display()))?;
     // Report the path the caller passed, not the canonicalised one: the
     // `\\?\` prefix is an implementation detail of Windows path resolution.
     println!(
@@ -257,6 +310,7 @@ fn delete_snapshot(db: &std::path::Path, snapshot: &std::path::Path) -> Result<(
 /// Restore, but only when nobody is using the file — a lock the app also takes
 /// while it reshapes the database.
 fn put_back(db: &std::path::Path, snapshot: &std::path::Path) -> Result<()> {
+    let _writer = writer_guard(db)?;
     let lock_path = db
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

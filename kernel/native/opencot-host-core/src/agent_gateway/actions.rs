@@ -12,9 +12,28 @@ use super::{authorization, errors, operations::PendingOperationStore, AgentGatew
 
 impl AgentGateway {
     pub async fn dispatch_action(&self, input: SessionActionRequest) -> Result<ActionResult> {
+        self.dispatch_terminal_action(input, &Value::Null).await
+    }
+
+    pub(crate) async fn dispatch_terminal_action(
+        &self,
+        input: SessionActionRequest,
+        terminal: &Value,
+    ) -> Result<ActionResult> {
         input
             .validate()
             .map_err(|error| anyhow!(error.to_string()))?;
+        if matches!(
+            input.action,
+            SessionAction::AnswerApproval { .. } | SessionAction::AnswerQuestion { .. }
+        ) {
+            authorization::session(
+                &self.runtime,
+                &input.session_id,
+                input.workspace_id.as_deref(),
+            )?;
+            return answer_pending(self, &input, terminal);
+        }
         // `action_lock` serializes the synchronous setup (authorization +
         // pending-operation begin). It MUST be dropped before any `.await` to
         // avoid `clippy::await_holding_lock`; per-action handlers below hold
@@ -214,35 +233,33 @@ impl AgentGateway {
                     "accepted",
                 )?
             }
-            SessionAction::AnswerApproval {
-                operation_id,
-                approved,
-                reason: _,
-            } => answer_pending(self, &input, operation_id, *approved, None).await?,
-            SessionAction::AnswerQuestion {
-                operation_id,
-                answer,
-            } => answer_pending(self, &input, operation_id, true, Some(answer.clone())).await?,
+            SessionAction::AnswerApproval { .. } | SessionAction::AnswerQuestion { .. } => {
+                unreachable!("handled before recording a new action")
+            }
         };
         Ok(result)
     }
 
-    pub async fn approval_answer(
+    pub(crate) async fn approval_answer(
         &self,
+        terminal: &Value,
         session_id: opencot_protocol::SessionId,
         workspace_id: Option<String>,
         answer: opencot_protocol::ApprovalAnswer,
     ) -> Result<ActionResult> {
-        self.dispatch_action(SessionActionRequest {
-            session_id,
-            workspace_id,
-            operation_id: OperationId::new(format!("answer-{}", answer.operation_id)),
-            action: SessionAction::AnswerApproval {
-                operation_id: answer.operation_id,
-                approved: answer.approved,
-                reason: answer.reason,
+        self.dispatch_terminal_action(
+            SessionActionRequest {
+                session_id,
+                workspace_id,
+                operation_id: OperationId::new(format!("answer-{}", answer.operation_id)),
+                action: SessionAction::AnswerApproval {
+                    operation_id: answer.operation_id,
+                    approved: answer.approved,
+                    reason: answer.reason,
+                },
             },
-        })
+            terminal,
+        )
         .await
     }
 
@@ -265,42 +282,85 @@ impl AgentGateway {
     }
 }
 
-async fn answer_pending(
+/// Claim and receipt share a transaction. Losing decisions never get an
+/// accepted receipt. Reconnecting the winning terminal may read its receipt.
+fn answer_pending(
     gateway: &AgentGateway,
     input: &SessionActionRequest,
-    target_id: &OperationId,
-    approved: bool,
-    answer: Option<Value>,
+    terminal: &Value,
 ) -> Result<ActionResult> {
-    let operation = {
-        let state_handle = gateway.runtime.state();
-        let state = state_handle
-            .lock()
-            .map_err(|_| anyhow!("host state poisoned"))?;
-        PendingOperationStore::get(&state.runtime, target_id.as_str())?
-            .ok_or_else(|| errors::operation_not_pending(target_id.as_str()))?
+    let (target_id, approved, answer) = match &input.action {
+        SessionAction::AnswerApproval {
+            operation_id,
+            approved,
+            ..
+        } => (operation_id, *approved, None),
+        SessionAction::AnswerQuestion {
+            operation_id,
+            answer,
+        } => (operation_id, true, Some(answer.clone())),
+        _ => return Err(errors::permission_denied("not an answer")),
     };
-    if operation.session_id != input.session_id.as_str() {
-        return Err(errors::permission_denied(
-            "operation belongs to another session",
-        ));
-    }
-    let claimed = {
+    let (operation, outer) = {
         let state_handle = gateway.runtime.state();
         let mut state = state_handle
             .lock()
             .map_err(|_| anyhow!("host state poisoned"))?;
-        PendingOperationStore::claim(&mut state.runtime, target_id.as_str())?
+        if answer.is_none() {
+            crate::runtime::approval::authorize(&state, terminal, target_id.as_str())?;
+        }
+        let tx = state
+            .runtime
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let request_json = serde_json::to_value(input)?;
+        let id = input.operation_id.as_str();
+        if let Some(existing) = PendingOperationStore::get(&tx, id)? {
+            if existing.kind != "action" || existing.request_json != request_json {
+                return Err(errors::duplicate_operation(id));
+            }
+            return action_result(&existing);
+        }
+        let operation = PendingOperationStore::get(&tx, target_id.as_str())?
+            .ok_or_else(|| errors::operation_not_pending(target_id.as_str()))?;
+        let kind = if answer.is_none() {
+            "approval"
+        } else {
+            "question"
+        };
+        if operation.kind != kind || operation.session_id != input.session_id.as_str() {
+            return Err(errors::permission_denied("wrong operation kind or session"));
+        }
+        let now = crate::now_ms();
+        if tx.execute(
+            "UPDATE agent_pending_operations SET status='claimed',updated_at=?2
+             WHERE operation_id=?1 AND status='pending'
+             AND EXISTS (SELECT 1 FROM runs r JOIN logical_sessions s ON s.id=r.session_id
+                WHERE r.id=agent_pending_operations.run_id AND r.session_id=agent_pending_operations.session_id
+                AND r.workspace_id IS s.workspace_id AND r.status IN ('running','waiting_approval','waiting_question'))",
+            rusqlite::params![target_id.as_str(),now],
+        )? != 1 {
+            return Err(errors::operation_not_pending(target_id.as_str()));
+        }
+        let receipt = json!({"accepted":true,"operationId":target_id});
+        tx.execute(
+            "INSERT INTO agent_pending_operations
+               (operation_id,session_id,kind,status,request_json,result_json,created_at,updated_at,resolved_at)
+             VALUES (?1,?2,'action','accepted',?3,?4,?5,?5,?5)",
+            rusqlite::params![id, input.session_id.as_str(), request_json.to_string(), receipt.to_string(), now],
+        )?;
+        tx.commit()?;
+        (
+            operation,
+            ActionResult {
+                operation_id: input.operation_id.clone(),
+                status: "accepted".into(),
+                run_id: None,
+                result: Some(receipt),
+            },
+        )
     };
-    let outer = resolve_action(
-        &gateway.runtime,
-        &input.operation_id,
-        json!({"accepted":true,"operationId":target_id}),
-        "accepted",
-    )?;
-    if claimed {
+    {
         let runtime = gateway.runtime.clone();
-        let operation = operation.clone();
         tokio::spawn(async move {
             if operation.kind != "approval" {
                 if let Some(answer) = answer {

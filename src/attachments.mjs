@@ -32,7 +32,7 @@ export function recommend(model,files){
   const accepts=s=>s&&needs.every(t=>s.inputs?.includes(t))
   if(!needs.length||!model||(!model.unavailable&&accepts(model)))return null
   const options=model.choices.filter(accepts)
-  const target=options.find(s=>s.kind==='account'&&s.model==='gpt-6.3-astra')??options[0]
+  const target=options.find(s=>['account','desktop'].includes(s.kind)&&s.model==='gpt-6.3-astra')??options[0]
   const label=needs.map(t=>({video:'视频',audio:'音频',document:'文档',image:'图片'})[t]).join('、')
   return {target,reason:'当前模型无法接收'+label+'。'+(target?'可只切换当前会话，保留附件。':'请检查账号登录和平台模型能力。')}
 }

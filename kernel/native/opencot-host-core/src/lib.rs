@@ -2085,14 +2085,8 @@ pub struct HostState {
     /// broker's definitions rather than in any table. `plugin_tools` knows the
     /// connector half; nothing knows the native half except the broker itself.
     pub tool_broker: std::sync::OnceLock<std::sync::Arc<opencot_tool_broker::ToolBroker>>,
-    /// Whether a client that can answer an approval has attached.
-    ///
-    /// Set by the `approval.attach` RPC — the desktop calls it once its
-    /// approve/deny pane is wired. It is the host's only way to tell "a person
-    /// is reachable" from "headless": the process cannot see a screen, and
-    /// guessing from the environment would make `ask` hooks either always
-    /// refuse or always pass. See `hooks::exec::PreToolDecision::Ask`.
-    pub approval_surface: std::sync::atomic::AtomicBool,
+    /// In-memory capabilities belonging to live, authenticated approval terminals.
+    pub approval_leases: crate::runtime::approval::ApprovalLeases,
     /// Plugin-declared hooks, as last handed over by `hooks.plugins.register`.
     ///
     /// The host trusts the **registration act**, not a file: the desktop only
@@ -2896,7 +2890,7 @@ CREATE TABLE IF NOT EXISTS memory_meta (
             )),
             memory_namespace_migrated: std::sync::atomic::AtomicBool::new(false),
             tool_broker: std::sync::OnceLock::new(),
-            approval_surface: std::sync::atomic::AtomicBool::new(false),
+            approval_leases: Default::default(),
             hook_plugins: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
         })
     }
@@ -3150,7 +3144,16 @@ fn create_session(state: &mut HostState, params: &Value) -> Result<Value, Value>
      * unknown agent, or a session that already belongs to another agent) leaves
      * no half-made session behind.
      */
-    let pin = match param_string(params, "agentId", false)?.as_deref() {
+    let mut alias = param_string(params, "agentId", false)?;
+    if let Some(uid) = params.get("agentUid") {
+        alias = Some(agents::identity::resolve(
+            &state.runtime,
+            workspace_id.as_deref().unwrap_or_default(),
+            uid,
+            alias.as_deref(),
+        )?);
+    }
+    let pin = match alias.as_deref() {
         Some(agent_id) => Some(
             session::composition::plan_pin(
                 &state.runtime,
@@ -3163,14 +3166,29 @@ fn create_session(state: &mut HostState, params: &Value) -> Result<Value, Value>
         ),
         None => None,
     };
-    state.runtime.execute(
+    let tx = state
+        .runtime
+        .transaction()
+        .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
+    tx.execute(
         "INSERT INTO logical_sessions (id, workspace_id, runtime, project_path, title, status, parent_session_id, kind, owner_task_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'idle', ?6, ?7, ?8, ?9, ?9) ON CONFLICT(id) DO UPDATE SET workspace_id=COALESCE(excluded.workspace_id, logical_sessions.workspace_id), runtime=excluded.runtime, project_path=COALESCE(excluded.project_path, logical_sessions.project_path), title=excluded.title, parent_session_id=excluded.parent_session_id, kind=excluded.kind, owner_task_id=excluded.owner_task_id, updated_at=excluded.updated_at",
         params![id, workspace_id, runtime, project_path, title, parent_session_id, kind, owner_task_id, now],
     ).map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
     if let Some(session::composition::PinPlan::Pin(snapshot)) = pin {
-        session::composition::save(&state.runtime, &id, &snapshot, now)
+        session::composition::save(&tx, &id, &snapshot, now)
             .map_err(|error| json!({"code":-32001,"message":error.to_string()}))?;
     }
+    let agent_uid: Option<String> = tx
+        .query_row(
+            "SELECT agent_uid FROM agent_session_compositions WHERE session_id=?",
+            [&id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?
+        .flatten();
+    tx.commit()
+        .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
     let mut writer = session::rollout::RolloutWriter::open(&state.rollout_root, &id)
         .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
     writer
@@ -3184,21 +3202,22 @@ fn create_session(state: &mut HostState, params: &Value) -> Result<Value, Value>
         })
         .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
     Ok(
-        json!({ "session": { "id": id, "workspaceId": workspace_id, "runtime": runtime, "projectPath": project_path, "title": title, "status": "idle", "parentSessionId": parent_session_id, "kind": kind, "ownerTaskId": owner_task_id } }),
+        json!({ "session": { "id": id, "workspaceId": workspace_id, "agentUid": agent_uid, "runtime": runtime, "projectPath": project_path, "title": title, "status": "idle", "parentSessionId": parent_session_id, "kind": kind, "ownerTaskId": owner_task_id } }),
     )
 }
 
 fn list_sessions(state: &mut HostState, params: &Value) -> Result<Value, Value> {
+    let include_deleted = params["includeDeleted"] == true;
     let workspace_id = workspace_id_param(params)?;
     let limit = params
         .get("limit")
         .and_then(Value::as_i64)
         .unwrap_or(50)
-        .clamp(1, 100);
+        .clamp(1, if include_deleted { 5000 } else { 100 });
     let mut stmt = state
         .runtime
         .prepare(
-            "SELECT id, workspace_id, runtime, project_path, title, status, parent_session_id, kind, owner_task_id, created_at, updated_at,
+            "SELECT id, COALESCE(workspace_id,trash.workspace), runtime, project_path, title, status, parent_session_id, kind, owner_task_id, created_at, updated_at,
                     COALESCE(is_pinned, 0) AS is_pinned,
                     -- How many branches this conversation has. The rail shows a
                     -- fork badge from it; asking per row from the renderer would
@@ -3218,16 +3237,25 @@ fn list_sessions(state: &mut HostState, params: &Value) -> Result<Value, Value> 
                     -- conversation that simply stopped.
                     (SELECT p.next_session_id FROM context_checkpoints p
                       WHERE p.session_id = logical_sessions.id AND p.kind = 'rotate'
-                      ORDER BY p.id DESC LIMIT 1) AS continued_by
+                      ORDER BY p.id DESC LIMIT 1) AS continued_by,
+                    (SELECT c.agent_uid FROM agent_session_compositions c
+                      WHERE c.session_id = logical_sessions.id) AS agent_uid,
+                    trash.session_id IS NOT NULL, copies.source, trash.deleted_at
              FROM logical_sessions
-             WHERE (?1 IS NULL OR workspace_id=?1)
+             LEFT JOIN session_recycle trash ON trash.session_id=logical_sessions.id
+             LEFT JOIN session_copies copies ON copies.target=logical_sessions.id
+             WHERE (?1 IS NULL OR COALESCE(workspace_id,trash.workspace)=?1)
+               AND (trash.session_id IS NULL OR (?3 AND trash.purged=0))
              ORDER BY COALESCE(is_pinned, 0) DESC, updated_at DESC, id ASC
              LIMIT ?2",
         )
         .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
     let rows = stmt
-        .query_map(params![workspace_id, limit], |row| {
+        .query_map(params![workspace_id, limit, include_deleted], |row| {
             Ok(json!({
+                "deleted": row.get::<_, bool>(16)?,
+                "branchOf": row.get::<_, Option<String>>(17)?,
+                "deletedAt": row.get::<_, Option<i64>>(18)?,
                 "id": row.get::<_, String>(0)?,
                 "workspaceId": row.get::<_, Option<String>>(1)?,
                 "runtime": row.get::<_, String>(2)?,
@@ -3242,6 +3270,7 @@ fn list_sessions(state: &mut HostState, params: &Value) -> Result<Value, Value> 
                 "isPinned": row.get::<_, i64>(11)? != 0,
                 "branchCount": row.get::<_, i64>(12)?,
                 "agentId": row.get::<_, Option<String>>(13)?,
+                "agentUid": row.get::<_, Option<String>>(15)?,
                 "continuedBy": row.get::<_, Option<String>>(14)?
             }))
         })
@@ -3257,7 +3286,10 @@ fn get_session(state: &mut HostState, params: &Value) -> Result<Value, Value> {
     let workspace_id = workspace_id_param(params)?;
     assert_session_access(state, &id, workspace_id.as_deref())?;
     let session = state.runtime.query_row(
-        "SELECT id, workspace_id, runtime, project_path, title, status, parent_session_id, kind, owner_task_id, created_at, updated_at, settings_json FROM logical_sessions WHERE id = ?1",
+        "SELECT id, workspace_id, runtime, project_path, title, status, parent_session_id, kind, owner_task_id, created_at, updated_at, settings_json,
+         (SELECT agent_uid FROM agent_session_compositions WHERE session_id=?1),
+         (SELECT agent_id FROM agent_session_compositions WHERE session_id=?1)
+         FROM logical_sessions WHERE id = ?1",
         params![id],
         |row| Ok(json!({
             "id": row.get::<_, String>(0)?, "workspaceId": row.get::<_, Option<String>>(1)?,
@@ -3266,6 +3298,8 @@ fn get_session(state: &mut HostState, params: &Value) -> Result<Value, Value> {
             "parentSessionId": row.get::<_, Option<String>>(6)?, "kind": row.get::<_, String>(7)?,
             "ownerTaskId": row.get::<_, Option<String>>(8)?, "createdAt": row.get::<_, i64>(9)?,
             "updatedAt": row.get::<_, i64>(10)?,
+            "agentUid": row.get::<_, Option<String>>(12)?,
+            "agentId": row.get::<_, Option<String>>(13)?,
             // A malformed blob reads as "no preferences", matching every other
             // consumer of this column. The pane needs `allowedTools` back to
             // add to it, and a hand-edited row must not fail a read.
@@ -3275,9 +3309,16 @@ fn get_session(state: &mut HostState, params: &Value) -> Result<Value, Value> {
                 .unwrap_or_else(|| json!({})),
         })),
     ).map_err(|e| json!({"code": if matches!(e, rusqlite::Error::QueryReturnedNoRows) {-32004} else {-32001}, "message": e.to_string()}))?;
+    // Checking a binding before every turn must not load and serialize the
+    // conversation (including attachments) just to read its identity.
+    if params.get("metadataOnly").and_then(Value::as_bool) == Some(true) {
+        return Ok(json!({"session": session}));
+    }
     let transcript = session::store::list_branch_transcript(&state.runtime, &id)
         .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
     let unanswered = session::history::unanswered(&state.runtime, &id)
+        .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
+    let points = session::lifecycle::boundaries(&state.runtime, &id, &transcript)
         .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
     let messages: Vec<Value> = transcript
         .iter()
@@ -3303,6 +3344,8 @@ fn get_session(state: &mut HostState, params: &Value) -> Result<Value, Value> {
                 .unwrap_or_default();
             let mut row = json!({
                 "id": m.id,
+                "branchable": points.get(&m.id).is_some_and(|entry| entry.0),
+                "sourceTurnId": points.get(&m.id).and_then(|entry| entry.1.as_ref()),
                 "turnId": m.turn_id,
                 "role": m.role,
                 "contentJson": m.content_json,
@@ -3327,7 +3370,7 @@ fn get_session(state: &mut HostState, params: &Value) -> Result<Value, Value> {
         .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
     let checkpoints = session::store::list_checkpoints(&state.runtime, &id)
         .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
-    Ok(json!({
+    let mut response = json!({
         "session": session,
         "messages": messages,
         "branchId": branch.branch_id,
@@ -3335,7 +3378,12 @@ fn get_session(state: &mut HostState, params: &Value) -> Result<Value, Value> {
             "checkpointId": c.id, "turnId": c.turn_id,
             "label": c.label, "createdAt": c.created_at,
         })).collect::<Vec<_>>(),
-    }))
+    });
+    if params.get("includeRecovery").and_then(Value::as_bool) == Some(true) {
+        response["recovery"] = agent_gateway::recovery::read_scoped(&state.runtime, params)
+            .map_err(|e| json!({"code": -32001,"message": e.to_string()}))?;
+    }
+    Ok(response)
 }
 
 fn session_info(state: &mut HostState, params: &Value) -> Result<Value, Value> {
@@ -3786,6 +3834,9 @@ fn archive_session(state: &mut HostState, params: &Value) -> Result<Value, Value
     Ok(json!({"sessionId": id, "archived": true}))
 }
 fn delete_session(state: &mut HostState, params: &Value) -> Result<Value, Value> {
+    remove_session(state, params, None)
+}
+fn remove_session(state: &mut HostState, params: &Value, purge: Option<&str>) -> Result<Value, Value> {
     let id = param_string(params, "sessionId", true)?.unwrap();
     let workspace_id = workspace_id_param(params)?;
     // Read before the DELETE: once the row is gone there is nothing left to ask,
@@ -3799,6 +3850,10 @@ fn delete_session(state: &mut HostState, params: &Value) -> Result<Value, Value>
     // cascade has to be explicit. Skipping it would leave messages for a
     // session that no longer exists, and `list_messages` would still hand them
     // to anything that knew the old id.
+    if let Some(owner) = purge {
+        session::lifecycle::purge_records(&tx, &id, owner)
+            .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
+    }
     session::store::delete_session_transcript(&tx, &id)
         .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
     let changed = tx
@@ -3817,6 +3872,12 @@ fn delete_session(state: &mut HostState, params: &Value) -> Result<Value, Value>
         let _ = crate::knowledge::store::delete_session_refs(&conn, &id);
     }
     let p = session::rollout::rollout_path(&state.rollout_root, &id);
+    if purge.is_some() {
+        if let Some(folder) = p.parent().and_then(|dir|dir.file_name()) {
+            let archived = state.rollout_root.join("archived_sessions").join(folder).join("rollout.jsonl");
+            let _ = std::fs::remove_file(archived);
+        }
+    }
     if p.exists() {
         let _ = std::fs::remove_file(&p);
         if let Some(parent) = p.parent() {
@@ -3839,7 +3900,7 @@ fn delete_session(state: &mut HostState, params: &Value) -> Result<Value, Value>
             );
         }
     }
-    Ok(json!({"sessionId": id, "deleted": true}))
+    Ok(json!({"sessionId": id, "deleted": true, "purged": purge.is_some()}))
 }
 
 fn retention_preview(state: &mut HostState, params: &Value) -> Result<Value, Value> {

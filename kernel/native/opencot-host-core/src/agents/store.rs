@@ -24,10 +24,8 @@
 //!
 //! ## Scoped to one workspace
 //!
-//! Agents live under the workspace, so two repositories may both have
-//! `agents/reviewer` and they are different agents. Identity is therefore
-//! `(workspace_id, id)` everywhere, and a session's pin resolves inside the
-//! session's own workspace — never against "the" agent by id alone.
+//! The workspace-local directory id is an alias. The independent identity
+//! registry assigns a permanent uid even when names or templates are equal.
 //!
 //! The free functions take `workspace_id` and `root` as two arguments, which
 //! means they can be handed a mismatched pair. The RPC layer never does: it
@@ -388,12 +386,18 @@ fn read_document(workspace_root: &Path, id: &str) -> Option<(String, String)> {
 /// explicit id, and an id containing `..` or a path separator would put the
 /// directory outside `agents/`. This is the guard that makes [`agent_dir`] safe
 /// for any input.
-fn checked_id(id: &str) -> Result<String> {
+pub(super) fn checked_id(id: &str) -> Result<String> {
     let trimmed = id.trim();
     if trimmed.is_empty() {
         return Err(anyhow!("agent id must not be blank"));
     }
-    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+    if trimmed == "."
+        || trimmed.ends_with('.')
+        || trimmed.contains(':')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
         return Err(anyhow!(
             "agent id {trimmed:?} must not contain a path separator or .."
         ));
@@ -426,24 +430,19 @@ pub fn slug_id(name: &str) -> String {
     }
 }
 
-fn id_taken(workspace_root: &Path, id: &str) -> bool {
-    agent_dir(workspace_root, id).exists()
+fn id_taken(conn: &Connection, workspace: &str, root: &Path, id: &str) -> Result<bool> {
+    Ok(agent_dir(root, id).try_exists()? || super::identity::reserved(conn, workspace, id)?)
 }
 
 /// `base`, then `base-2`, `base-3`, …
-fn unique_id(workspace_root: &Path, base: &str) -> String {
-    if !id_taken(workspace_root, base) {
-        return base.to_string();
+fn unique_id(conn: &Connection, workspace: &str, root: &Path, base: &str) -> Result<String> {
+    let mut candidate = base.to_owned();
+    let mut suffix = 1_u64;
+    while id_taken(conn, workspace, root, &candidate)? {
+        suffix += 1;
+        candidate = format!("{base}-{suffix}");
     }
-    for suffix in 2..1000 {
-        let candidate = format!("{base}-{suffix}");
-        if !id_taken(workspace_root, &candidate) {
-            return candidate;
-        }
-    }
-    // A thousand agents of one name is not a case worth engineering for; the
-    // fallback keeps the create path total rather than failing at a limit.
-    format!("{base}-{}", crate::now_ms())
+    Ok(candidate)
 }
 
 /* ── reading ────────────────────────────────────────────────────────────── */
@@ -550,6 +549,7 @@ fn read_agent(workspace_root: &Path, id: &str, existing: Option<(i64, i64)>) -> 
         (written, written)
     });
     let agent = Agent {
+        agent_uid: String::new(),
         // A row created elsewhere and read here keeps its original timestamps;
         // the file's own mtime drives `updated_at` on the way in (see `reindex`).
         id: AgentId::new(id),
@@ -686,6 +686,7 @@ fn row_timestamps(conn: &Connection, workspace_id: &str, id: &str) -> Option<(i6
 /// Every agent in one workspace, read from disk.
 pub fn list(conn: &Connection, workspace_id: &str, root: &Path) -> Result<Vec<Agent>> {
     let directory = agents_dir(root);
+    super::identity::check_directory(root, None)?;
     let mut agents = Vec::new();
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
@@ -708,6 +709,11 @@ pub fn list(conn: &Connection, workspace_id: &str, root: &Path) -> Result<Vec<Ag
             tracing::warn!(agent_dir = %entry.path().display(), "skipping a directory that cannot be an agent id");
             continue;
         };
+        if super::identity::retired(conn, workspace_id, &id)? {
+            tracing::warn!(agent_id = %id, "skipping a retired agent directory");
+            continue;
+        }
+        super::identity::check_directory(root, Some(&id))?;
         let existing = row_timestamps(conn, workspace_id, &id);
         // An agent created before the usable template still carries the
         // placeholder body. Rewrite it here, where the file is already being
@@ -716,7 +722,7 @@ pub fn list(conn: &Connection, workspace_id: &str, root: &Path) -> Result<Vec<Ag
         if let Err(error) = migrate_legacy_scaffold(root, &id) {
             tracing::warn!(agent_id = %id, error = %error, "could not upgrade a placeholder AGENT.md");
         }
-        let Some(agent) = read_agent(root, &id, existing) else {
+        let Some(mut agent) = read_agent(root, &id, existing) else {
             // A folder without AGENT.md is not an agent. Saying so beats an
             // empty row that the UI would render as a nameless agent.
             tracing::debug!(agent_dir = %entry.path().display(), "skipping a directory with no AGENT.md");
@@ -725,6 +731,7 @@ pub fn list(conn: &Connection, workspace_id: &str, root: &Path) -> Result<Vec<Ag
         if let Err(error) = reindex(conn, workspace_id, &agent, root) {
             tracing::warn!(agent_id = %agent.id, error = %error, "could not refresh the agent index");
         }
+        agent.agent_uid = super::identity::register(conn, workspace_id, &id)?;
         agents.push(agent);
     }
     agents.sort_by(|left, right| {
@@ -743,11 +750,18 @@ pub fn get(
     id: &str,
 ) -> Result<Option<Agent>> {
     let id = checked_id(id)?;
+    super::identity::check_directory(root, Some(&id))?;
+    if super::identity::retired(conn, workspace_id, &id)? {
+        return Ok(None);
+    }
     let existing = row_timestamps(conn, workspace_id, &id);
     if let Err(error) = migrate_legacy_scaffold(root, &id) {
         tracing::warn!(agent_id = %id, error = %error, "could not upgrade a placeholder AGENT.md");
     }
-    let Some(agent) = read_agent(root, &id, existing) else {
+    let Some(mut agent) = read_agent(root, &id, existing) else {
+        if !document_path(root, &id).try_exists()? {
+            super::identity::retire(conn, workspace_id, &id)?;
+        }
         // The directory may be gone; a stale row would then be a phantom.
         conn.execute(
             "DELETE FROM agents WHERE workspace_id = ?1 AND id = ?2",
@@ -758,6 +772,7 @@ pub fn get(
     if let Err(error) = reindex(conn, workspace_id, &agent, root) {
         tracing::warn!(agent_id = %id, error = %error, "could not refresh the agent index");
     }
+    agent.agent_uid = super::identity::register(conn, workspace_id, &id)?;
     Ok(Some(agent))
 }
 
@@ -933,15 +948,16 @@ pub fn create(
     request: &AgentCreateRequest,
     now: i64,
 ) -> Result<Agent> {
+    super::identity::check_directory(root, None)?;
     let id = match request.id.as_ref() {
         Some(explicit) => {
             let id = checked_id(explicit.as_str())?;
-            if id_taken(root, &id) {
+            if id_taken(conn, workspace_id, root, &id)? {
                 return Err(anyhow!("agent {id} already exists"));
             }
             id
         }
-        None => unique_id(root, &slug_id(&request.name)),
+        None => unique_id(conn, workspace_id, root, &slug_id(&request.name))?,
     };
     let body = if request.body.trim().is_empty() {
         scaffold_for(request.name.trim(), request.description.trim())
@@ -976,9 +992,12 @@ pub fn create(
         ),
         &body,
     );
+    fs::create_dir_all(agents_dir(root))?;
+    fs::create_dir(agent_dir(root, &id)).context("reserve agent directory")?;
     write_document(root, &id, &text)?;
-    let agent = read_agent(root, &id, Some((now, now)))
+    let mut agent = read_agent(root, &id, Some((now, now)))
         .ok_or_else(|| anyhow!("agent {id} vanished after write"))?;
+    agent.agent_uid = super::identity::register(conn, workspace_id, &id)?;
     reindex(conn, workspace_id, &agent, root)?;
     Ok(agent)
 }
@@ -996,7 +1015,7 @@ pub fn update(
     _now: i64,
 ) -> Result<Option<Agent>> {
     let id = checked_id(request.agent_id.as_str())?;
-    let Some(current) = read_agent(root, &id, row_timestamps(conn, workspace_id, &id)) else {
+    let Some(current) = get(conn, workspace_id, root, &id)? else {
         return Ok(None);
     };
     // `avatar` is doubly optional: outer `None` = untouched, inner `None` =
@@ -1112,8 +1131,13 @@ pub fn delete(
     id: &str,
 ) -> Result<bool> {
     let id = checked_id(id)?;
-    let existed = agent_dir(root, &id).exists();
+    super::identity::check_directory(root, Some(&id))?;
+    let existed = agent_dir(root, &id).try_exists()?;
+    if existed && !super::identity::reserved(conn, workspace_id, &id)? {
+        super::identity::register(conn, workspace_id, &id)?;
+    }
     remove_dir(root, &id)?;
+    super::identity::retire(conn, workspace_id, &id)?;
     conn.execute(
         "DELETE FROM agents WHERE workspace_id = ?1 AND id = ?2",
         params![workspace_id, id],
@@ -1285,7 +1309,7 @@ fn not_found(workspace_id: &str, id: &str) -> Value {
 
 /// The workspace root for an id, or a JSON-RPC error naming it.
 fn workspace_root(state: &crate::HostState, workspace_id: &str) -> Result<PathBuf, Value> {
-    state
+    let root = state
         .runtime
         .query_row(
             "SELECT root_path FROM workspaces WHERE id = ?1",
@@ -1300,7 +1324,9 @@ fn workspace_root(state: &crate::HostState, workspace_id: &str) -> Result<PathBu
                 "code": -32004,
                 "message": format!("workspace not found: {workspace_id}")
             })
-        })
+        })?;
+    crate::resource::check_registration(&state.runtime, workspace_id, &root)?;
+    Ok(root)
 }
 
 /// `agent.*` RPC surface.
@@ -1312,6 +1338,30 @@ pub fn route(
     method: &str,
     params: &Value,
 ) -> Option<Result<Value, Value>> {
+    let mut resolved;
+    let params = if method.starts_with("agent.") && params.get("agentUid").is_some() {
+        if method == "agent.create" {
+            return Some(Err(invalid_params("agentUid is assigned by the host")));
+        }
+        let workspace = params
+            .get("workspaceId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let id = match super::identity::resolve(
+            &state.runtime,
+            workspace,
+            &params["agentUid"],
+            params["agentId"].as_str(),
+        ) {
+            Ok(id) => id,
+            Err(error) => return Some(Err(error)),
+        };
+        resolved = params.clone();
+        resolved["agentId"] = Value::String(id);
+        &resolved
+    } else {
+        params
+    };
     let result = match method {
         opencot_protocol::commands::AGENT_LIST_METHOD => rpc_list(state, params),
         opencot_protocol::commands::AGENT_GET_METHOD => rpc_get(state, params),
@@ -1364,7 +1414,9 @@ fn rpc_memory_files(state: &mut crate::HostState, params: &Value) -> Result<Valu
         .filter(|value| !value.is_empty())
         .ok_or_else(|| invalid_params("agentId is required"))?;
     let root = workspace_root(state, workspace_id)?;
-    let persona_dir = agent_memory_dir(&root, agent_id);
+    let agent_id = checked_id(agent_id).map_err(invalid_params)?;
+    super::identity::check_directory(&root, Some(&agent_id)).map_err(storage_error)?;
+    let persona_dir = agent_memory_dir(&root, &agent_id);
     Ok(serde_json::json!({
         "agentId": agent_id,
         "personaDir": persona_dir.to_string_lossy(),
@@ -1439,8 +1491,10 @@ fn memory_file_path(
         .map(str::trim)
         .unwrap_or("persona");
     let root = workspace_root(state, workspace_id)?;
+    super::identity::check_directory(&root, Some(&checked_id(agent_id).map_err(invalid_params)?))
+        .map_err(storage_error)?;
     let directory = match layer {
-        "persona" => agent_memory_dir(&root, agent_id),
+        "persona" => agent_memory_dir(&root, &checked_id(agent_id).map_err(invalid_params)?),
         "workspace" => crate::memory_files::memory_dir(&root),
         other => {
             return Err(invalid_params(format!(
@@ -1514,8 +1568,48 @@ fn rpc_create(state: &mut crate::HostState, params: &Value) -> Result<Value, Val
     request.validate().map_err(invalid_params)?;
     let workspace_id = request.workspace_id.as_str().to_string();
     let root = workspace_root(state, &workspace_id)?;
-    let agent = create(&state.runtime, &workspace_id, &root, &request, crate::now_ms())
-        .map_err(storage_error)?;
+    let agent = if let Some(key) = params.get("requestId") {
+        let key = key
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 128)
+            .ok_or_else(|| invalid_params("invalid requestId"))?;
+        let hash = hash_of(&serde_json::to_vec(&request).map_err(invalid_params)?);
+        let tx = state.runtime.transaction().map_err(storage_error)?;
+        let previous: Option<(String,String)> = tx.query_row(
+            "SELECT agent_id,request_hash FROM agent_identities WHERE workspace_id=? AND request_id=?",
+            params![workspace_id,key], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).optional().map_err(storage_error)?;
+        let agent = if let Some((id, original)) = previous {
+            if hash != original {
+                return Err(invalid_params(
+                    "requestId already used with different parameters",
+                ));
+            }
+            get(&tx, &workspace_id, &root, &id)
+                .map_err(storage_error)?
+                .ok_or_else(|| not_found(&workspace_id, &id))?
+        } else {
+            let agent = create(&tx, &workspace_id, &root, &request, crate::now_ms())
+                .map_err(storage_error)?;
+            tx.execute(
+                "UPDATE agent_identities SET request_id=?, request_hash=? WHERE uid=?",
+                params![key, hash, agent.agent_uid],
+            )
+            .map_err(storage_error)?;
+            agent
+        };
+        tx.commit().map_err(storage_error)?;
+        agent
+    } else {
+        create(
+            &state.runtime,
+            &workspace_id,
+            &root,
+            &request,
+            crate::now_ms(),
+        )
+        .map_err(storage_error)?
+    };
     let body = read_body(&root, agent.id.as_str());
     serde_json::to_value(opencot_protocol::commands::AgentGetResponse { agent, body })
         .map_err(storage_error)
@@ -1561,12 +1655,11 @@ fn rpc_delete(state: &mut crate::HostState, params: &Value) -> Result<Value, Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::migrations::apply_runtime_migrations;
 
     fn setup() -> (Connection, tempfile::TempDir) {
         let directory = tempfile::tempdir().expect("tempdir");
-        let conn = Connection::open(directory.path().join("runtime.sqlite")).expect("open");
-        apply_runtime_migrations(&conn).expect("migrate");
+        let state = crate::HostState::open(directory.path().join("runtime.sqlite")).expect("open");
+        let conn = state.runtime;
         (conn, directory)
     }
 
@@ -1921,8 +2014,9 @@ mod tests {
         let one = create(&conn, "ws-a", &first, &create_request("Reviewer"), 1).unwrap();
         let two = create(&conn, "ws-b", &second, &create_request("Reviewer"), 1).unwrap();
 
-        // Same id, different workspaces: the id is only unique inside one.
+        // Same directory alias, distinct identities.
         assert_eq!(one.id, two.id);
+        assert_ne!(one.agent_uid, two.agent_uid);
         assert_eq!(list_in(&conn, &first, "ws-a").len(), 1);
         assert_eq!(list_in(&conn, &second, "ws-b").len(), 1);
         // The directory each one points at is its own tree.
@@ -2046,6 +2140,7 @@ mod tests {
         .expect("workspace row");
         let agent = create(&conn, "ws-1", root, &create_request("WS Reviewer"), 1).unwrap();
         let snapshot = opencot_protocol::agents::AgentCompositionSnapshot {
+            agent_uid: None,
             agent_id: Some(agent.id.clone()),
             agent_content_hash: Some(agent.content_hash.clone()),
             model_id: Some(agent.model_id.clone()),
@@ -2070,6 +2165,7 @@ mod tests {
         let root = root.path();
         let agent = create(&conn, "ws-1", root, &create_request("Reviewer"), 1).unwrap();
         let snapshot = opencot_protocol::agents::AgentCompositionSnapshot {
+            agent_uid: None,
             agent_id: Some(agent.id.clone()),
             agent_content_hash: Some(agent.content_hash.clone()),
             model_id: Some(agent.model_id.clone()),
@@ -2093,6 +2189,7 @@ mod tests {
         let root = root.path();
         let agent = create(&conn, "ws-1", root, &create_request("Reviewer"), 1).unwrap();
         let snapshot = opencot_protocol::agents::AgentCompositionSnapshot {
+            agent_uid: None,
             agent_id: Some(agent.id.clone()),
             agent_content_hash: Some(agent.content_hash.clone()),
             model_id: Some(agent.model_id.clone()),
@@ -2182,6 +2279,7 @@ mod tests {
         let root = root.path();
         let agent = create(&conn, "ws-1", root, &create_request("Reviewer"), 1).unwrap();
         let snapshot = opencot_protocol::agents::AgentCompositionSnapshot {
+            agent_uid: None,
             agent_id: Some(agent.id.clone()),
             agent_content_hash: Some(agent.content_hash.clone()),
             model_id: Some(agent.model_id.clone()),
@@ -2254,6 +2352,7 @@ mod tests {
         update(&conn, "ws-1", root, &request, 2).unwrap();
         let pinned = get(&conn, "ws-1", root, agent.id.as_str()).unwrap().unwrap();
         let snapshot = opencot_protocol::agents::AgentCompositionSnapshot {
+            agent_uid: None,
             agent_id: Some(pinned.id.clone()),
             agent_content_hash: Some(pinned.content_hash.clone()),
             model_id: Some(pinned.model_id.clone()),

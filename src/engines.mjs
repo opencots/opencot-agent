@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: MIT
 import {randomUUID} from 'node:crypto'
 import {ensure} from './work-files.mjs'
-import {checkedFile,executeEngine} from './engine-runner.mjs'
+import {checkedFile,executeEngine,loggedInReview} from './engine-runner.mjs'
 import {changeRoute,dialog} from './runtime-routing.mjs'
 import {benchmark} from './evaluation.mjs'
 
 const bad='请核对引擎类型、模型、可执行文件和完整 SHA-256。'
 const unavailable='执行引擎未启用、已变更或尚未解锁，请在本机核对并重新预览。'
-const view=({id,kind,model,sha256,image,clientSha256,grant})=>({id,kind,model,sha256,image,clientSha256,grant})
+const view=({id,kind,model,sha256,image,clientSha256,grant,baseUrl})=>({id,kind,model,sha256,image,clientSha256,grant,...(baseUrl?{baseUrl}:{})})
+// A custom Claude gateway is pinned to the executable grant and preview. Only
+// the exact HTTPS endpoint or an explicit IPv4 loopback port is allowed.
+export function claudeGateway(value){
+  ensure(typeof value==='string'&&value.length<=256,bad)
+  const url=new URL(value)
+  ensure((url.protocol==='https:'||url.protocol==='http:'&&url.hostname==='127.0.0.1'&&url.port)&&
+    !url.username&&!url.password&&!url.search&&!url.hash&&/^[/A-Za-z0-9._-]+$/.test(url.pathname)&&
+    [url.href,url.href.replace(/\/$/,'')].includes(value),bad)
+  return url.href.replace(/\/$/,'')
+}
 
 export class Engines{
   constructor(tasks){
@@ -15,6 +25,8 @@ export class Engines{
     this.profile=tasks.profile
     this.workspace=tasks.config.workspace
     this.secrets=new Map()
+    this.projectLogins=new Set()
+    this.canUseLogin=()=>!this.closed&&!!tasks.current?.()&&!tasks.current().service
     this.tickets=new Map()
     this.permits=new Map()
     this.controllers=new Set()
@@ -31,6 +43,25 @@ export class Engines{
     const e=this.rows().find(x=>x.id===id&&x.enabled)
     ensure(e&&(e.kind==='docker'||this.secrets.has(e.grant)),unavailable)
     return view(e)
+  }
+  pinProject(id){
+    const e=this.rows().find(x=>x.id===id&&x.enabled)
+    if(e?.auth!=='codex-project')return this.pin(id)
+    ensure(e.kind==='codex'&&this.canUseLogin()&&this.projectLogins.has(e.grant),unavailable)
+    return {...view(e),auth:e.auth}
+  }
+  invokeProject(ref,input,signal,onUsage){
+    if(ref.auth!=='codex-project')return this.invoke(ref,input,signal,onUsage)
+    return this.withLock(signal,async s=>{
+      const pinned=this.pinProject(ref.id)
+      ensure(JSON.stringify(ref)===JSON.stringify(pinned),unavailable)
+      const e=this.rows().find(x=>x.grant===ref.grant)
+      return loggedInReview({...e,input,onUsage},s)
+    },true)
+  }
+  pinReview(id){
+    const e=this.rows().find(x=>x.id===id&&x.enabled)
+    return e?.auth==='codex-login'?{...view(e),auth:e.auth}:this.pin(id)
   }
   verify(ref){
     const e=this.rows().find(x=>x.id===ref.id)
@@ -54,6 +85,7 @@ export class Engines{
   close(){
     this.closed=true
     for(const c of this.controllers)c.abort()
+    this.projectLogins.clear()
     this.secrets.clear()
     this.tickets.clear()
     this.permits.clear()
@@ -67,10 +99,10 @@ export class Engines{
     try{return await action(signal?AbortSignal.any([signal,controller.signal]):controller.signal)}
     finally{this.controllers.delete(controller);if(!parallel)this.exclusive=false}
   }
-  invoke(ref,input,signal){
+  invoke(ref,input,signal,onUsage){
     return this.withLock(signal,async s=>{
       const e=this.verify(ref)
-      return executeEngine(e,this.workspace,input,this.secrets.get(e.grant),s)
+      return executeEngine(e,this.workspace,input,this.secrets.get(e.grant),s,onUsage)
     },true)
   }
   async command(action,id,o={},studio,core){
@@ -78,8 +110,8 @@ export class Engines{
     if(['dialog','turn'].includes(action))return dialog(this,studio,core,action,id,o)
     const rows=this.rows(),row=rows.find(r=>r.id===id)
     if(action==='list')return {stages:['planner','executor','assessor'],engines:rows.map(e=>({...view(e),network:e.kind!=='docker',tools:false,
-      isolation:e.kind==='docker'?'container':'temporary-directory',enabled:e.enabled,ready:e.enabled&&
-      (e.kind==='docker'||this.secrets.has(e.grant))})),native:studio?.plugins.models?.primary?.model}
+      ...(e.auth?{auth:e.auth,reviewOnly:e.auth==='codex-login',projectOnly:e.auth==='codex-project'}:{}),isolation:e.kind==='docker'?'container':'temporary-directory',enabled:e.enabled,ready:e.enabled&&
+      (e.kind==='docker'||this.secrets.has(e.grant)||this.projectLogins.has(e.grant)&&this.canUseLogin())})),native:studio?.plugins.models?.primary?.model}
     if(action==='scores')return {scores:this.db.prepare('SELECT score FROM execution_scores WHERE profile=? ORDER BY rowid DESC LIMIT 30').all(this.profile).map(r=>JSON.parse(r.score))}
     ensure(typeof id==='string'&&/^[a-z][a-z0-9-]{1,39}$/.test(id)&&(id!=='native'||action==='evaluate'),bad)
     if(action==='review'){
@@ -114,6 +146,14 @@ export class Engines{
       const {kind,entry,sha256,model,image,docker,clientSha256}=o
       ensure(!row&&rows.length<8&&['docker','codex','claude'].includes(kind),bad)
       const cfg={kind,entry,sha256,grant:randomUUID()}
+      if(o.baseUrl!==undefined){
+        ensure(kind==='claude'&&o.auth===undefined,bad)
+        cfg.baseUrl=claudeGateway(o.baseUrl)
+      }
+      if(o.auth!==undefined){
+        ensure(kind==='codex'&&['codex-login','codex-project'].includes(o.auth)&&o.apiKey===undefined,bad)
+        cfg.auth=o.auth
+      }
       if(kind==='docker'){
         ensure(typeof image==='string'&&/^sha256:[0-9a-f]{64}$/.test(image),bad)
         checkedFile({kind:'client',entry:docker,sha256:clientSha256},this.workspace)
@@ -137,6 +177,14 @@ export class Engines{
     this.permits.clear()
     for(const key of this.dialogs.keys())if(key.startsWith(id+':'))this.dialogs.delete(key)
     if(action==='unlock'){
+      if(row.auth==='codex-project'){
+        ensure(this.canUseLogin()&&row.enabled&&o.auth===row.auth&&o.apiKey===undefined&&o.sha256===row.sha256,unavailable)
+        checkedFile(row,this.workspace)
+        this.projectLogins.add(row.grant)
+        return {id,unlocked:true,projectOnly:true}
+      }
+      ensure(!row.auth,unavailable)
+      if(row.baseUrl)ensure(o.baseUrl===row.baseUrl,'请在解锁时确认已登记的 Claude 网关。')
       ensure(row.enabled&&row.kind!=='docker'&&typeof o.apiKey==='string'&&/^[!-~]{12,4096}$/.test(o.apiKey),'请先启用并从标准输入提供专用 API Key。')
       checkedFile(row,this.workspace)
       // Switching credentials invalidates outstanding reviews, even for the same model ID.
@@ -149,6 +197,7 @@ export class Engines{
     }
     ensure(['enable','disable','remove'].includes(action),bad)
     if(action==='enable')checkedFile(row,this.workspace)
+    this.projectLogins.delete(row.grant)
     this.secrets.delete(row.grant)
     if(action==='remove')this.db.prepare('DELETE FROM execution_engines WHERE profile=? AND id=?').run(this.profile,id)
     else{

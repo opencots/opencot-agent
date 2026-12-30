@@ -7,7 +7,14 @@ import { lockHome, save, validate, version } from './profile.mjs'
 
 const databases = ['runtime.sqlite', 'memory.sqlite', 'tasks.sqlite', 'telegram.sqlite', 'chat-models.sqlite']
 const files = ['config.json', ...databases]
-const liveFiles = ['config.json', ...databases.flatMap(name => [name, name + '-wal', name + '-shm', name + '-journal'])]
+// A trial runs offline with respect to local request intake. Keep channel
+// cursors and the knowledge index in that transaction, never in a user-initiated
+// time-travel restore. Device login, ACLs and phone enrollment stay in place.
+const upgradeDatabases = [...databases, 'channels.sqlite', 'knowledge.sqlite']
+const upgradeFiles = ['config.json', ...upgradeDatabases]
+const trialScope = 'runtime-v2'
+const liveFiles = scope => ['config.json', ...(scope === trialScope ? upgradeDatabases : databases)
+  .flatMap(name => [name, name + '-wal', name + '-shm', name + '-journal'])]
 const validId = /^\d{13}-[a-f0-9]{16}$/
 const unique = () => Date.now() + '-' + randomUUID().replaceAll('-', '').slice(0, 16)
 const json = async path => JSON.parse(await readFile(path, 'utf8'))
@@ -49,6 +56,18 @@ function check(db) {
   if (result.length !== 1 || result[0].quick_check !== 'ok') throw new Error('Database integrity check failed.')
 }
 
+export async function verifyRuntimeDatabases(home) {
+  for (const name of upgradeDatabases) {
+    const path = join(home, name)
+    if (!await file(path)) {
+      if (['runtime.sqlite','memory.sqlite','tasks.sqlite','chat-models.sqlite','channels.sqlite'].includes(name))
+        throw Error('Required runtime database is unavailable.')
+      continue
+    }
+    await database(path, true, check)
+  }
+}
+
 function directory(home, external) { return external ? resolve(external) : join(home, 'backups') }
 
 async function metadata(root, id) {
@@ -56,8 +75,10 @@ async function metadata(root, id) {
   const path = await folder(join(root, id))
   if (!await file(join(path, 'manifest.json'))) throw new Error('Missing backup manifest.')
   const m = await json(join(path, 'manifest.json'))
+  const allowed = m.scope === trialScope && m.kind === 'upgrade' ? upgradeFiles : files
   if (m.format !== 1 || m.id !== id || m.product !== 'opencot-agent' ||
-      !m.files?.['config.json'] || Object.keys(m.files).some(x => !files.includes(x)) ||
+      (m.scope !== undefined && allowed !== upgradeFiles) ||
+      !m.files?.['config.json'] || Object.keys(m.files).some(x => !allowed.includes(x)) ||
       (await readdir(path)).some(n => n !== 'manifest.json' && !Object.hasOwn(m.files, n))) {
     throw new Error('Invalid backup manifest.')
   }
@@ -100,6 +121,19 @@ export async function verifyBackup(home, id, external) {
   return m
 }
 
+// A restored snapshot is historical, even for a runtime rollback. Its
+// in-flight inverses can never authorize modifying the live worktree.
+function retireChangeJournals(db){
+  const exists=name=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
+  if(exists('project_changes')){
+    const fields=new Set(db.prepare('PRAGMA table_info(project_changes)').all().map(c=>c.name))
+    const wipe=['original','file','root_key'].filter(f=>fields.has(f)).map(f=>','+f+'=NULL').join('')
+    db.exec("UPDATE project_changes SET state='unknown'"+wipe+" WHERE state IN ('applying','verifying','rolling-back')")
+  }
+  if(exists('project_change_single'))db.exec('DELETE FROM project_change_single')
+  if(exists('change_points'))db.exec("DELETE FROM change_points WHERE kind='undoing'")
+}
+
 // The caller holds the profile lock. The SQLite backup API includes committed
 // WAL frames without copying volatile shared-memory or journal files.
 export async function createBackup(home, kind = 'manual', external, runtime = version) {
@@ -114,10 +148,11 @@ export async function createBackup(home, kind = 'manual', external, runtime = ve
   const draft = join(root, '.tmp-' + id)
   await mkdir(draft, { mode: 0o700 })
   const m = { id, format: 1, product: 'opencot-agent', version: runtime, kind,
+    ...(kind === 'upgrade' && { scope: trialScope }),
     profile: await profile(home), created: new Date().toISOString(), files: {} }
   try {
     const { backup } = await import('node:sqlite')
-    for (const name of files) {
+    for (const name of kind === 'upgrade' ? upgradeFiles : files) {
       const source = join(home, name), dest = join(draft, name)
       if (!await file(source)) {
         if (name === 'config.json') throw new Error('Initialize the profile first.')
@@ -128,7 +163,18 @@ export async function createBackup(home, kind = 'manual', external, runtime = ve
         validate(await json(dest))
       } else {
         await database(source, true, db => backup(db, dest))
-        await database(dest, false, db => { db.exec('PRAGMA journal_mode=DELETE'); check(db) })
+        await database(dest, false, db => {
+          db.exec('PRAGMA journal_mode=DELETE')
+          // Short-lived local inverses should not travel with user backups.
+          // An upgrade snapshot is used only to roll back the runtime trial.
+          if(name==='tasks.sqlite'){
+            db.exec('PRAGMA secure_delete=ON')
+            retireChangeJournals(db)
+            if(kind!=='upgrade'&&db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='change_points'").get())
+              db.exec('DELETE FROM change_points')
+          }
+          check(db)
+        })
       }
       m.files[name] = { size: (await file(dest)).size, sha256: await digest(dest) }
     }
@@ -182,6 +228,8 @@ async function quarantine(home, draft, m) {
     if(exists('plans')) db.exec("UPDATE plans SET state='interrupted' WHERE state IN ('running','queued','cancelling')")
     if(exists('facts')) db.exec("UPDATE facts SET state='review' WHERE state='shared'")
     if(exists('reflection_policy')) db.exec("UPDATE reflection_policy SET active=0")
+    if(exists('review_settings')) db.exec("UPDATE review_settings SET enabled=0")
+    db.exec("CREATE TABLE IF NOT EXISTS review_restore_pause(paused INTEGER)")
     if(exists('studio_runs')) db.exec("UPDATE studio_runs SET state='interrupted',reason='已从备份恢复，请核对后继续。' WHERE state IN ('running','queued');"+
       "UPDATE studio_runs SET state='cancelled',reason='已从备份恢复，旧的工具确认已作废。' WHERE state IN ('approval','receipt');"+
       "UPDATE studio_runs SET state='uncertain',reason='备份时工具正在运行，请检查实际结果。' WHERE state='tool_running';"+
@@ -196,11 +244,18 @@ async function quarantine(home, draft, m) {
       "WHERE kind='job' AND json_extract(body,'$.state') NOT IN ('completed','failed','cancelled','paused','uncertain')")
     if(exists('goal_routes')) db.exec("UPDATE goal_routes SET enabled=0")
     if(exists('project_grants'))db.exec("DELETE FROM project_grants;DELETE FROM project_claims;UPDATE owner_projects SET session=NULL,wake=NULL,phase='sleep' WHERE phase!='archived'")
+    // Terminal identity and live observations cannot be transported by a backup.
+    if(exists('board_links'))db.exec('DELETE FROM board_links')
+    if(exists('board_terminals'))db.exec('DELETE FROM board_terminals')
+    if(exists('project_boards'))db.exec("UPDATE project_boards SET body=json_set(body,'$.external',json('[]')),revision=lower(hex(randomblob(16)))")
     if(exists('project_sources'))db.exec("DELETE FROM project_sources;DELETE FROM project_audience;DELETE FROM project_context;DELETE FROM project_decisions WHERE state IN ('pending','conflict')")
     if(exists('tool_learning'))db.exec("DELETE FROM tool_learning;DELETE FROM tool_skills WHERE json_extract(body,'$.active')=0;"+
       "UPDATE tool_skills SET body=json_remove(body,'$.trial')")
     if(exists('skill_processes'))db.exec('DELETE FROM skill_processes')
     if(exists('execution_engines'))db.exec('DELETE FROM execution_engines')
+    if(exists('change_checks'))db.exec('DELETE FROM change_checks')
+    if(exists('change_points'))db.exec('DELETE FROM change_points')
+    if(exists('change_proofs'))db.exec('DELETE FROM change_proofs')
     if(exists('local_mcp'))db.exec('DELETE FROM local_mcp')
     if(exists('external_packages'))db.exec("UPDATE external_packages SET enabled=0,generation=lower(hex(randomblob(16)))")
     if(exists('skill_routines'))db.exec("UPDATE skill_routines SET state='paused' WHERE state='active'")
@@ -219,10 +274,12 @@ async function quarantine(home, draft, m) {
 }
 
 async function undo(home, journal) {
+  const managed = liveFiles(journal.scope)
   if (!validId.test(journal.id) || !Array.isArray(journal.originals) ||
-      !journal.originals.every(n => liveFiles.includes(n))) throw new Error('Invalid recovery record.')
+      (journal.scope !== undefined && journal.scope !== trialScope) ||
+      !journal.originals.every(n => managed.includes(n))) throw new Error('Invalid recovery record.')
   const saved = await folder(join(home, 'before-' + journal.id))
-  for (const name of liveFiles) {
+  for (const name of managed) {
     const old = join(saved, name), current = join(home, name)
     if (await file(old)) {
       if (await file(current)) await unlink(current)
@@ -241,25 +298,31 @@ export async function recover(home) {
 
 export async function restoreBackup(home, id, { external, trial = false } = {}) {
   const m = await verifyBackup(home, id, external)
+  if (trial && m.kind !== 'upgrade') throw new Error('Expected an upgrade snapshot.')
+  const scope = trial ? m.scope : undefined
+  const managed = liveFiles(scope)
+  const names = Object.keys(m.files).filter(name => managed.includes(name))
   const tx = unique(), saved = join(home, 'before-' + tx), draft = join(home, '.restore-' + tx)
   const pending = join(home, 'restore.pending')
   if (await stat(pending)) throw new Error('Run backup recover first.')
   await mkdir(draft, { mode: 0o700 })
   try {
-    for (const [name, meta] of Object.entries(m.files)) {
+    for (const name of names) {
+      const meta = m.files[name]
       const dest = join(draft, name)
       await copyFile(join(directory(home, external), id, name), dest)
       if (await digest(dest) !== meta.sha256) throw new Error('Backup changed during restore.')
     }
+    if(m.files['tasks.sqlite'])await database(join(draft,'tasks.sqlite'),false,retireChangeJournals)
     if (!trial) await quarantine(home, draft, m)
     const originals = []
-    for (const name of liveFiles) if (await file(join(home, name))) originals.push(name)
+    for (const name of managed) if (await file(join(home, name))) originals.push(name)
     await mkdir(saved, { mode: 0o700 })
-    const journal = { id: tx, originals }
+    const journal = { id: tx, originals, scope }
     await save(pending, journal)
     try {
       for (const name of originals) await rename(join(home, name), join(saved, name))
-      for (const name of Object.keys(m.files)) await rename(join(draft, name), join(home, name))
+      for (const name of names) await rename(join(draft, name), join(home, name))
       await unlink(pending)
     } catch (e) { await undo(home, journal); throw e }
     return { restored: id, previous: saved, tasksPaused: !trial }

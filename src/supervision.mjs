@@ -62,7 +62,7 @@ function counts(rows,now){
   return {attention,stale}
 }
 
-function diagnose(item,row,service){
+function diagnose(item,row){
   const {state,kind,stale}=item
   if(state==='uncertain')return '先检查实际结果和外部回执，不自动重放。'
   if(finished.includes(state))return state==='completed'?'查看完成记录。':'已停止后续步骤。'
@@ -73,7 +73,6 @@ function diagnose(item,row,service){
     stale?'检查控制器和屏幕状态，必要时主动接管。':'在电脑操作中核对窗口、动作及回执。'
   if(kind==='fleet')return state==='queued'||state==='offered'?'检查节点在线状态和技能授权。':
     state==='failed'||state==='paused'?'在电脑调度中核对节点结果，必要时重新派发。':'在电脑调度中查看节点进度和待审批项。'
-  if(kind!=='plan'&&service)return '请在本机普通实例管理技能和自主目标。'
   if(state==='approval'||state==='receipt')return '在目标详情逐项核对工具申请或回执，不能用继续代替批准。'
   if(state==='needs_review')return '在目标详情核对复核意见，补充依据后再规划。'
   if(state==='interrupted')return item.canResume?'核对最后一次请求，继续只处理缺失步骤，可能再次计费。':
@@ -89,7 +88,6 @@ export class Supervision{
     this.profile=tasks.profile
     this.tasks=tasks
     this.plugins=plugins
-    this.service=!!plugins.computer?.service
     tasks.workflows??=new Workflows(tasks,plugins)
     this.db.exec('CREATE TABLE IF NOT EXISTS work_transitions(seq INTEGER PRIMARY KEY,profile TEXT,id TEXT,kind TEXT,state TEXT,'+
       'done INTEGER,total INTEGER,used INTEGER,at INTEGER);'+
@@ -102,9 +100,9 @@ export class Supervision{
     }
   }
   tick(now=Date.now()){
-    if(this.service||now<this.nextTick)return
+    if(now<this.nextTick)return
     this.nextTick=now+5000
-    const job=this.plugins.studio.runs.current
+    const job=this.plugins.studio?.runs?.current
     if(!job||job.controller.signal.aborted)return
     const row=this.db.prepare("SELECT updated FROM studio_runs WHERE id=? AND profile=? AND state='running'").get(job.id,this.profile)
     // Never detach a writer. Let it persist the interrupted state in its own
@@ -152,13 +150,13 @@ export class Supervision{
     const stale=stalled(admitted,now)
     let canResume=!flow&&state==='interrupted'&&!pc&&!node
     if(canResume&&!plan){
-      canResume=!this.service&&(budget!==0||!row.outputs.includes(null))&&!(r.approved&&!r.shared)&&!r.toolTicket
+      canResume=(budget!==0||!row.outputs.includes(null))&&!(r.approved&&!r.shared)&&!r.toolTicket
       try{studio.runs.check(kind,r)}catch{canResume=false}
     }
     const reason=clean(row.reason)||(stale?'长时间没有新的进展。':state==='interrupted'?'本轮执行中断。':'')
     const item={id,kind,state,title,done,total,used,at,stale,reason,budget,canResume,revision:ref.seq}
     item.next=admitted.window?.phase==='sleep'?'项目休眠中，唤醒后继续调度。':
-      admitted.window?.due>now?'尚未到项目的最早启动时间。':diagnose(item,row,this.service)
+      admitted.window?.due>now?'尚未到项目的最早启动时间。':diagnose(item,row)
     if(!details)return item
     item.history=this.db.prepare('SELECT at,state,done,total,used FROM work_transitions WHERE profile=? AND id=? AND kind=? ORDER BY seq')
       .all(this.profile,id,kind)
@@ -207,7 +205,7 @@ export class Supervision{
     return {id,state:'queued'}
   }
   context(prompt,session){
-    if(this.service||!session||!/^\s*(?:请|帮我|请帮我)?(?:接着|继续|恢复|resume|continue)(?:上次|之前|刚才|昨天|上一轮)?(?:的)?(?:任务|工作|目标|进度)?[。!！\s]*$/iu.test(prompt))return
+    if(!this.plugins.studio?.runs||!session||!/^\s*(?:请|帮我|请帮我)?(?:接着|继续|恢复|resume|continue)(?:上次|之前|刚才|昨天|上一轮)?(?:的)?(?:任务|工作|目标|进度)?[。!！\s]*$/iu.test(prompt))return
     const row=this.db.prepare("SELECT id FROM studio_runs WHERE profile=? AND kind='goal' AND state!='cancelled' "+
       "AND json_extract(request,'$.originSession')=? ORDER BY updated DESC,rowid DESC LIMIT 1").get(this.profile,session)
     if(!row)return

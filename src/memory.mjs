@@ -25,7 +25,10 @@ export class Memories {
     this.config = config
     db.exec(`CREATE TABLE IF NOT EXISTS maintenance(
       scope TEXT PRIMARY KEY, zone TEXT NOT NULL, clock TEXT NOT NULL,
-      due INTEGER NOT NULL, last INTEGER, error TEXT)`)
+      due INTEGER NOT NULL, last INTEGER, error TEXT);
+      CREATE TABLE IF NOT EXISTS maintenance_slots(
+        scope TEXT PRIMARY KEY, due INTEGER NOT NULL, dispatched INTEGER NOT NULL,
+        probe_after INTEGER NOT NULL, next_due INTEGER NOT NULL)`)
     this.scopes = [namespace(config)]
     if (config.telegram) this.scopes.push(namespace(config, true))
     const zone = localZone()
@@ -72,21 +75,60 @@ export class Memories {
 
   async tick(core, now) {
     for (const scope of this.scopes) {
-      const row = this.db.prepare('SELECT * FROM maintenance WHERE scope=? AND due<=?').get(scope, now)
+      const row = this.db.prepare(`SELECT m.* FROM maintenance m
+        WHERE m.scope=? AND m.due<=? AND NOT EXISTS (
+          SELECT 1 FROM maintenance_slots s WHERE s.scope=m.scope AND s.due=m.due AND s.probe_after>?
+        )`).get(scope, now, now)
       if (!row) continue
+      // A short lease covers receipt polling. Expiry allows a new poll, never
+      // another dispatch. Keep just the current daily slot for each namespace.
+      const probe = now + 60_000
+      const slot = this.db.prepare(`INSERT INTO maintenance_slots(scope,due,dispatched,probe_after,next_due)
+        SELECT scope,due,0,?,? FROM maintenance WHERE scope=? AND due=? AND clock=? AND zone=?
+        ON CONFLICT(scope) DO UPDATE SET due=excluded.due,probe_after=excluded.probe_after,
+          dispatched=CASE WHEN due=excluded.due THEN dispatched ELSE 0 END,
+          next_due=CASE WHEN due=excluded.due THEN next_due ELSE excluded.next_due END
+        WHERE due<>excluded.due OR probe_after<=?
+        RETURNING dispatched,next_due`).get(probe, dailyAfter(now, row.clock, row.zone),
+        scope, row.due, row.clock, row.zone, now)
+      if (!slot) continue
+      // A previous day without a verifiable receipt must not block today's slot.
+      if (slot.next_due <= now) {
+        this.db.prepare('UPDATE maintenance SET due=? WHERE scope=? AND due=?').run(slot.next_due, scope, row.due)
+        continue
+      }
+      let submitted = Boolean(slot.dispatched)
       try {
         const opts = { namespace: scope, limit: 10 }
         const { runs } = await core.call('memory.maintenance.runs', opts)
         // The previous host might have stopped after recording the report.
         const done = runs.some(r => r.trigger === 'agent-daily' && r.startedAt >= row.due && !r.failed)
-        if (!done) {
-          const { report } = await core.call('memory.maintenance.run', { namespace: scope, ...maintenance, trigger: 'agent-daily' })
-          if (report.failed) throw new Error('Maintenance failed.')
+        if (!done && submitted) {
+          this.db.prepare("UPDATE maintenance SET error='Maintenance receipt pending' WHERE scope=? AND due=?")
+            .run(scope, row.due)
+          continue
         }
-        this.db.prepare('UPDATE maintenance SET last=?,due=?,error=NULL WHERE scope=?')
-          .run(now, dailyAfter(now, row.clock, row.zone), scope)
+        if (!done) {
+          // Commit before crossing the RPC boundary. A scheduler which lost
+          // its lease or whose calendar was edited cannot submit stale work.
+          const claim = this.db.prepare(`UPDATE maintenance_slots SET dispatched=1
+            WHERE scope=? AND due=? AND probe_after=? AND dispatched=0
+              AND EXISTS(SELECT 1 FROM maintenance WHERE scope=? AND due=? AND clock=? AND zone=?)`)
+            .run(scope, row.due, probe, scope, row.due, row.clock, row.zone)
+          if (!claim.changes) continue
+          submitted = true
+          const { report } = await core.call('memory.maintenance.run', { namespace: scope, ...maintenance, trigger: 'agent-daily' })
+          if (report.failed) {
+            this.db.prepare("UPDATE maintenance SET error='Maintenance failed',due=? WHERE scope=? AND due=?")
+              .run(slot.next_due, scope, row.due)
+            continue
+          }
+        }
+        this.db.prepare('UPDATE maintenance SET last=?,due=?,error=NULL WHERE scope=? AND due=?')
+          .run(now, slot.next_due, scope, row.due)
       } catch {
-        this.db.prepare("UPDATE maintenance SET error='Maintenance failed',due=? WHERE scope=?").run(now + 60000, scope)
+        this.db.prepare('UPDATE maintenance SET error=? WHERE scope=? AND due=?')
+          .run(submitted ? 'Maintenance receipt pending' : 'Maintenance check failed', scope, row.due)
       }
     }
   }

@@ -30,6 +30,7 @@ const protectedTarget=w=>/password|credential|密码|密钥|验证码|windows se
 export class Computer{
   constructor(studio,runtime=new ComputerRuntime(studio.plugins),service=false){
     this.service=service
+    this.sequence=randomUUID()
     this.studio=studio
     this.runtime=runtime
     this.db=studio.db
@@ -40,6 +41,18 @@ export class Computer{
       "WHERE profile=? AND state IN ('thinking','approval','dispatch','receipt','review','observe')").run(this.profile)
   }
   get active(){return !!(this.job||this.lock)}
+  get executorConnected(){return this.runtime.connection?.executor===true}
+  get windowOnly(){return this.service||this.executorConnected}
+  attachExecutor(){
+    ensure(!this.active&&!this.current&&!this.preview&&!this.runtime.connection,'已有控制器或任务正在使用。')
+    const worker=this.runtime.native(true,()=>this.stop(),false,true)
+    this.sequence=randomUUID()
+    this.windows=null
+    return worker
+  }
+  detachExecutor(){
+    if(this.executorConnected)this.runtime.nativeWorker.close()
+  }
   save(r,state,message){
     r.state=state
     r.updated=Date.now()
@@ -53,7 +66,7 @@ export class Computer{
   }
   list(){
     const runs=this.db.prepare('SELECT state,body FROM computer_runs WHERE profile=? ORDER BY updated DESC,rowid DESC LIMIT 24').all(this.profile)
-    return {...this.runtime.info(),service:this.service,current:this.current?.id,busy:this.active,
+    return {...this.runtime.info(),service:this.service,executorConnected:this.executorConnected,current:this.current?.id,busy:this.active,
       runs:runs.map(({body,state})=>label({...JSON.parse(body),state}))}
   }
   show(id){
@@ -69,9 +82,13 @@ export class Computer{
     this.job?.abort()
     clearTimeout(this.expiration)
     const r=this.current
-    this.pending=this.preview=this.binding=this.frame=this.shared=null
+    this.pending=this.preview=this.binding=this.frame=this.shared=this.windows=null
     this.current=null
     this.context=undefined
+    // Never let a queued action escape after a takeover. A packet already
+    // handed off to the worker is treated as uncertain and never replayed.
+    if(this.executorConnected&&r?.state==='dispatch')this.detachExecutor()
+    this.runtime.releasePreview?.()
     if(!r||terminal.includes(r.state))return
     const uncertain=r.state==='dispatch'||r.state==='uncertain'
     this.save(r,uncertain?'uncertain':cancel?'cancelled':'paused',uncertain?unknown:cancel?'已取消':'已接管，旧授权已失效')
@@ -105,34 +122,57 @@ export class Computer{
     return models.profiles.filter(s=>models.supported(s)).map(s=>({...pin(s),vision:vision(s)}))
       .sort((a,b)=>Number(b.vision)-Number(a.vision))
   }
-  async capture(target,lane,signal){
+  async capture(target,lane,signal,pinTitle=this.binding?.granted){
+    const seq=this.sequence
     const {windows}=await this.runtime.call('windows',{pid:target.pid})
     const w=windows.find(x=>onScreen(x,target))
-    ensure(w&&!protectedTarget(w)&&w.lanes.includes(lane),stale)
+    ensure(seq===this.sequence&&w&&!protectedTarget(w)&&w.lanes.includes(lane)&&(!pinTitle||w.title===target.title),stale)
     signal?.throwIfAborted()
     const time=Date.now()
     const frame=await this.runtime.call('observe',{root:w.id,lane})
-    ensure(frame.root===w.id&&frame.lane===lane&&text(frame.state,512)&&/^[0-9a-f]{64}$/.test(frame.sha256),stale)
+    ensure(seq===this.sequence&&frame.root===w.id&&frame.lane===lane&&text(frame.state,512)&&/^[0-9a-f]{64}$/.test(frame.sha256),stale)
     return {...frame,target:structuredClone(w),time,id:randomUUID()}
   }
   async previewWindow(o){
     const target=this.windows?.find(w=>w.id===o.root)
-    ensure(target&&['visual','semantic'].includes(o.lane),stale)
-    const seq=this.sequence
-    const frame=await this.capture(target,o.lane)
-    const models=await this.models()
-    ensure(seq===this.sequence,stale)
+    return this.takePreview(target,o.lane,false)
+  }
+  releasePreview(){
+    if(this.current)return
+    this.preview=null
     clearTimeout(this.expiration)
-    this.expiration=setTimeout(()=>{this.preview=null},120000).unref()
-    this.preview={frame,models,connection:this.runtime.connection,worker:this.runtime.worker()}
-    const {state,...visible}=frame
-    return {...visible,models}
+    this.runtime.releasePreview?.()
+  }
+  async refreshGrantedPreview(target,lane,worker){
+    ensure(!this.active&&!this.current&&!this.preview&&this.executorConnected&&worker&&
+      worker===this.runtime.nativeWorker&&Number.isSafeInteger(target?.pid)&&target.pid>0,stale)
+    this.lock=true
+    try{return await this.takePreview(target,lane,true)}finally{this.lock=false}
+  }
+  async takePreview(target,lane,granted){
+    ensure(target&&['visual','semantic'].includes(lane)&&!this.current,stale)
+    const seq=this.sequence,connection=this.runtime.connection,worker=this.runtime.worker()
+    this.releasePreview()
+    this.runtime.claimPreview?.()
+    try{
+      const frame=await this.capture(target,lane,undefined,granted)
+      const models=await this.models()
+      ensure(seq===this.sequence&&connection===this.runtime.connection&&worker===this.runtime.worker(),stale)
+      this.preview={frame,models,connection,worker,granted}
+      this.expiration=setTimeout(()=>this.releasePreview(),120000).unref()
+      const {state,...visible}=frame
+      return {...visible,models}
+    }catch(error){
+      this.releasePreview()
+      throw error
+    }
   }
   begin(core,id,o){
     const p=this.preview
     ensure(!this.current&&!this.job&&p&&o.confirm===true&&o.ticket===p.frame.id&&shareable(p.frame)&&
       p.connection===this.runtime.connection&&p.worker===this.runtime.worker(),stale)
     const {target,lane}=p.frame
+    if(p.granted)ensure(!id&&!o.auto&&!o.automatic&&!o.tools&&!o.files,stale)
     const routing=o.roles===undefined?undefined:bindRoles(o.roles,p.models)
     if(routing)ensure(routing.executor.model===o.model&&routing.executor.providerId===o.providerId,
       '接收模型必须与执行模型一致。')
@@ -143,8 +183,8 @@ export class Computer{
       ensure(['paused','uncertain'].includes(r.state)&&r.calls+stepBudget(r)<=r.limit,'任务已结束或预算已用完。')
       ensure(r.state!=='uncertain'||o.checked===true,'请先人工检查上次动作是否生效。')
       ensure(r.lane===lane&&r.target.app===target.app&&r.model.providerId===o.providerId&&r.model.model===o.model,stale)
-      r.files=!!r.files&&!this.service&&o.files===true
-      if(this.service||o.tools!==true)r.tools=[]
+      r.files=!!r.files&&!this.windowOnly&&o.files===true
+      if(this.windowOnly||o.tools!==true)r.tools=[]
       r.target=target
       r.feedback='主人已核对当前状态，重新规划。切勿重复已发生的操作。'
     }else{
@@ -163,13 +203,14 @@ export class Computer{
       delete r.assessed
       delete r.step
     }
-    r.clipboard=!this.service&&process.platform==='win32'&&lane==='visual'
+    r.windowOnly=this.windowOnly
+    r.clipboard=!this.windowOnly&&process.platform==='win32'&&lane==='visual'
     r.auto=o.auto===true
     this.preview=null
     clearTimeout(this.expiration)
     this.current=r
     this.context=o.guidance?{steps:o.guidance,material:o.material}:undefined
-    this.binding={worker:p.worker,connection:p.connection}
+    this.binding={worker:p.worker,connection:p.connection,granted:p.granted}
     this.shared=[]
     delete r.answer
     delete r.checks
@@ -217,6 +258,7 @@ export class Computer{
   }
   pause(r,reason){
     this.pending=this.current=this.frame=this.binding=this.shared=this.context=null
+    this.releasePreview()
     this.save(r,r.calls+stepBudget(r)>r.limit?'exhausted':'paused',reason)
   }
   run(core,r,frame,execute){
@@ -235,6 +277,7 @@ export class Computer{
         if(r.state==='dispatch'){
           this.save(r,'uncertain',unknown)
           this.current=this.pending=this.frame=this.binding=this.shared=this.context=null
+          this.releasePreview()
         }else this.pause(r,[modelChanged,invalid].includes(error.message)?error.message:'已暂停，请核对控制器、窗口、模型和已有记录后再继续。')
       }finally{this.job=null}
     })
@@ -335,7 +378,7 @@ export class Computer{
       event(r,'开始派发',{kind:op.kind,key,paramsHash:digest(JSON.stringify(prepared.review))})
       this.save(r,'dispatch')
       if(prepared.clipboard){
-        ensure(!this.service&&r.clipboard&&frame.lane==='visual')
+        ensure(!this.windowOnly&&r.clipboard&&frame.lane==='visual')
         await this.runtime.clipboard(action.text,signal)
         this.check(r,signal)
         event(r,'已写入剪贴板，等待输入相同文本',{key})
@@ -381,9 +424,9 @@ export class Computer{
   async command(core,action,id,o={}){
     if(action==='list')return this.list()
     if(this.runtime.connection?.backend==='virtual')ensure(!o.tools&&!o.files&&action!=='open'&&action!=='focus','专用桌面只允许操作内置工作区。')
-    if(this.service){
+    if(this.windowOnly){
       ensure(!['virtual','launch','launch-noca','install','remove','open','focus'].includes(action),'请在登录用户会话中启动桌面桥接，应用请手动打开。')
-      ensure(!o.tools&&!o.files,'系统服务连接仅允许指定窗口的操作。')
+      ensure(!o.tools&&!o.files,'系统服务或用户执行器连接仅允许指定窗口的操作。')
     }
     if(action==='linked')return {linked:!!this.runtime.connection&&!!id&&this.bridge===id}
     if(action==='show')return this.show(id)
@@ -419,6 +462,7 @@ export class Computer{
       if(['approve','share','accept','replan'].includes(action)){
         const r=this.current,p=this.pending
         ensure(r&&r.id===id&&p&&p.ticket===o.ticket&&o.confirm===true,stale)
+        if(this.binding?.granted)ensure(!o.automatic,stale)
         if(p.expires<Date.now()){this.stop();throw Error('确认已过期。请重新选择目标窗口。')}
         this.check(r,new AbortController().signal)
         if(action==='accept'){
@@ -484,7 +528,9 @@ export class Computer{
         return {focused:true}
       }
       if(action==='windows'){
+        const seq=this.sequence
         const result=await this.runtime.call('windows',{pid:o.pid})
+        ensure(seq===this.sequence,stale)
         this.windows=result.windows
         return result
       }

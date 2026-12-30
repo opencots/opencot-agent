@@ -45,9 +45,23 @@ fn resolve_agent_namespace(
     state: &HostState,
     params: &Value,
 ) -> Result<Option<String>, Value> {
-    let Some(agent_id) = optional_str(params, "agentId") else {
+    let alias = optional_str(params, "agentId");
+    let workspace = optional_str(params, "workspaceId");
+    if let Some(uid) = params.get("agentUid") {
+        let scope = workspace
+            .as_deref()
+            .ok_or_else(|| invalid("workspaceId is required"))?;
+        let id = crate::agents::identity::resolve(&state.runtime, scope, uid, alias.as_deref())?;
+        return Ok(Some(agent_namespace(scope, &id)));
+    }
+    let Some(agent_id) = alias else {
         return Ok(None);
     };
+    // A caller naming a workspace never falls through to another workspace
+    // just because that other workspace now has the only surviving alias.
+    if let Some(scope) = workspace {
+        return Ok(Some(agent_namespace(&scope, &agent_id)));
+    }
     let workspaces: Vec<String> = {
         let mut statement = state
             .runtime
@@ -66,7 +80,7 @@ fn resolve_agent_namespace(
     // build it, and this is the one call the host cannot improve on.
     if let Some(namespace) = optional_str(params, "namespace") {
         let scoped = workspaces.iter().any(|workspace| {
-            namespace.starts_with(&format!("agent_{workspace}_"))
+            namespace == agent_namespace(workspace, &agent_id)
         });
         if scoped {
             return Ok(None);
@@ -74,25 +88,12 @@ fn resolve_agent_namespace(
     }
 
     match workspaces.len() {
-        // An agent the host does not know (deleted, or a name from another
-        // machine). If the caller said which workspace, that is still a
-        // complete identity; otherwise its own namespace is the best answer
-        // available.
-        0 => Ok(optional_str(params, "workspaceId")
-            .map(|workspace| agent_namespace(&workspace, &agent_id))),
+        0 => Ok(None),
         1 => Ok(Some(agent_namespace(&workspaces[0], &agent_id))),
-        _ => {
-            let named = optional_str(params, "workspaceId");
-            match named {
-                Some(workspace) if workspaces.contains(&workspace) => {
-                    Ok(Some(agent_namespace(&workspace, &agent_id)))
-                }
-                _ => Err(invalid(format!(
-                    "agent {agent_id} exists in {} workspaces; name the one you mean",
-                    workspaces.len()
-                ))),
-            }
-        }
+        _ => Err(invalid(format!(
+            "agent {agent_id} exists in {} workspaces; name the one you mean",
+            workspaces.len()
+        ))),
     }
 }
 

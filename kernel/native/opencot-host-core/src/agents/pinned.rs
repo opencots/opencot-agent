@@ -741,6 +741,7 @@ mod tests {
     /// Pin a session the way `agentSession.create` does.
     fn pin(state: &HostState, session_id: &str, model: &str, skills: &[&str]) {
         let snapshot = AgentCompositionSnapshot {
+            agent_uid: None,
             agent_id: Some(opencot_protocol::ids::AgentId::new("agent.reviewer")),
             agent_content_hash: Some("sha256:abc".into()),
             model_id: Some(model.into()),
@@ -1023,6 +1024,7 @@ mod tests {
         }
 
         let snapshot = AgentCompositionSnapshot {
+            agent_uid: None,
             agent_id: Some(opencot_protocol::ids::AgentId::new("agent.reviewer")),
             agent_content_hash: None,
             model_id: Some("deepseek-chat".into()),

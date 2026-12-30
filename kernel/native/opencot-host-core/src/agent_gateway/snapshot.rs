@@ -112,16 +112,11 @@ pub fn build(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     messages.extend(deltas);
-    let last_cursor: u64 = state
-        .runtime
-        .query_row(
-            "SELECT COALESCE(MAX(session_seq), 0) FROM agent_events WHERE session_id=?1",
-            [session_id.as_str()],
-            |row| row.get::<_, i64>(0),
-        )?
-        .try_into()?;
+    let recovery = super::recovery::projection(&state.runtime, session_id.as_str())?;
+    let last_cursor = recovery["cursor"].as_u64().ok_or_else(|| anyhow!("invalid recovery cursor"))?;
     let revision = last_cursor.max(1);
     let snapshot = SessionSnapshot {
+        recovery,
         session,
         runs,
         messages,

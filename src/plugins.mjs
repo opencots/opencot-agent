@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {canSleep,ToolWorker} from './tool-worker.mjs'
 import { Setup } from './setup.mjs'
 import { Pairing,server } from './wechat.mjs'
 import { prepareExtension } from './connections.mjs'
@@ -22,18 +23,26 @@ const valid=value=>typeof value==='string'&&value.length<=512&&value.trim()&&!/[
 const required=(ok,msg='插件参数无效。')=>{if(!ok)throw Error(msg)}
 const error='渠道进程不可用，请检查配置和网络。'
 
+function checkedWorker(home,meta){
+  const dir=location(home,meta)
+  const path=join(dir,'plugin.mjs')
+  verify(path,meta.sha256)
+  verify(join(dir,'worker.mjs'),meta.worker)
+  return {dir,path}
+}
+
 class Process {
   constructor(home,meta,config,cursor,notify,exited){
-    const dir=location(home,meta)
-    const path=join(dir,'plugin.mjs')
-    verify(path,meta.sha256)
-    verify(join(dir,'worker.mjs'),meta.worker)
+    const started=performance.now()
+    const {dir,path}=checkedWorker(home,meta)
     const env={}
     for(const k of ['SystemRoot','TMP','TEMP','TMPDIR','ProgramFiles','ProgramFiles(x86)','LANG'])if(process.env[k])env[k]=process.env[k]
     this.child=fork(path,[],{cwd:dir,env,windowsHide:true,execArgv:meta.id==='browser'?[]:
       ['--permission','--allow-fs-read='+dir],stdio:['ignore','ignore','ignore','ipc']})
     this.state='starting'
     const pending=new Map()
+    this.diagnostics={residency:meta.kind==='channel'?'channel':meta.id==='computer'?'controller':'unreviewed',
+      lastWake:'activation',coldStartMs:null,get inFlight(){return pending.size},wakes:1}
     this.closed=once(this.child,'close').catch(()=>{})
     const deadline=setTimeout(()=>this.stop(),45000)
     this.ready=Promise.withResolvers()
@@ -48,6 +57,7 @@ class Process {
     this.child.on('message',async packet=>{
       try{
         if(packet.type==='ready'){
+          this.diagnostics.coldStartMs??=Math.round(performance.now()-started)
           this.state='ready'
           clearTimeout(deadline)
           this.ready.resolve(true)
@@ -126,11 +136,13 @@ export class Plugins {
     this.tasks.dispatch.mark(id,'cancelled')
     this.settled(row.seq,'cancelled')
   }
-  get active(){return this.setup.busy||this.jobs.size>0||this.locks.size>0||!!this.db.prepare("SELECT 1 FROM mail WHERE state IN ('running','sending')").get()}
+  get active(){return [...this.workers.values()].some(w=>w instanceof ToolWorker&&w.pending>0)||this.setup.busy||this.jobs.size>0||this.locks.size>0||!!this.db.prepare("SELECT 1 FROM mail WHERE state IN ('running','sending')").get()}
   summary(){
     return this.db.prepare('SELECT id,enabled,binding,profile FROM installed WHERE meta IS NOT NULL').all().map(r=>{
       const stats=this.db.prepare("SELECT count(*) AS pending,coalesce(sum(state='uncertain'),0) AS review FROM mail WHERE binding=? AND state IN ('queued','running','reply','sending','uncertain')").get(r.binding)
-      return {id:r.id,state:!r.enabled?'disabled':r.profile!==this.tasks.profile||this.conflicts.has(r.id)?'blocked':this.workers.get(r.id)?.state??'offline',...stats}
+      const worker=this.workers.get(r.id)
+      return {id:r.id,...(worker?.diagnostics?{diagnostics:worker.diagnostics}:{}),
+        ...(worker instanceof ToolWorker?{activation:'on-demand',sleeping:worker.sleeping}:{}),state:!r.enabled?'disabled':r.profile!==this.tasks.profile||this.conflicts.has(r.id)?'blocked':this.workers.get(r.id)?.state??'offline',...stats}
     })
   }
   binding(id){
@@ -181,7 +193,7 @@ export class Plugins {
   query(text){
     if(!/^(?:\/plugins|(?:你|现在|目前|你现在)?(?:支持|能接入|有哪些|有什么|可以接入|能用)(?:哪些|什么|的)?(?:消息|聊天|通信)?(?:渠道|平台|插件|软件|通道|工具))(?:[？?！!。吗呢 ]*)$/i.test(text.trim()))return
     const label={disabled:'停用',blocked:'配置变化',offline:'离线',starting:'连接中',ready:'可用',available:'可安装'}
-    return ['Telegram · '+(this.telegram()?'已绑定':'内置，待绑定'),...this.list().map(p=>p.name+' · '+label[p.state]),
+    return ['Telegram · '+(this.telegram()?'已绑定':'内置，待绑定'),...this.list().map(p=>p.name+' · '+(p.sleeping?'按需启动':label[p.state])),
       ...(this.studio?.list().map(s=>s.name+' · '+(s.enabled?'已启用技能':s.installed?'已停用技能':'可安装技能'))||[]),
       ...(this.market?.list().map(p=>p.name+' · '+(p.enabled?'已启用':'已停用')+(p.kind==='adapter'?' · 独立渠道':' · /plugin '+p.id))||[]),
       '在本机控制台的「插件与渠道」配置官方适配器，在「插件市场」安装独立插件。'].join('\n')
@@ -330,6 +342,15 @@ export class Plugins {
     }
     let release
     try{
+      const meta=JSON.parse(row.meta)
+      if(meta.id===id&&canSleep(meta,official.get(id))){
+        checkedWorker(this.home,meta)
+        this.conflicts.delete(id)
+        const worker=new ToolWorker(exit=>new Process(this.home,meta,{},'',async()=>{throw Error('Invalid tool event')},exit))
+        worker.binding={channel:id}
+        this.workers.set(id,worker)
+        return
+      }
       const {owner,groups,...config}=row.config?this.vault.open(row.config,row.binding):{}
       release=reserveAccount(this.home,id,config)
       this.conflicts.delete(id)
@@ -378,7 +399,7 @@ export class Plugins {
     const core=this.current()
     if(this.closed||!core)return
     for(const [id,worker] of this.workers){
-      if(worker.state!=='ready'||!worker.binding.id||this.locks.has(id))continue
+      if(worker instanceof ToolWorker||worker.state!=='ready'||!worker.binding.id||this.locks.has(id))continue
       const jobs=this.jobs.get(id)||new Map()
       const now=Date.now(),binding=worker.binding.id
       let rows

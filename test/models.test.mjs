@@ -10,9 +10,126 @@ const { Identity,loginAddress }=await import(new URL('cloud.mjs',root))
 const { Models }=await import(new URL('models.mjs',root))
 const { platformURL,checkKey,validateSource,load }=await import(new URL('profile.mjs',root))
 const { selectModel }=await import(new URL('core.mjs',root))
-const { credentials }=await import(new URL('windows.mjs',root))
+const { credentials,profileId }=await import(new URL('windows.mjs',root))
 const win=process.platform==='win32'
 const token='oct_LOCAL_TEST_VALUE_NOT_A_CREDENTIAL'
+
+test('stopped service uses its own verified account model IDs and fails closed after logout or account change',{skip:!win},async t=>{
+  let picker
+  t.after(()=>picker?.close())
+  const {home,run,init}=await sandbox(t)
+  const {openChatModels}=await import(new URL('chat-models.mjs',root))
+  await run(init)
+  const interactive={signedIn:true,accountId:'ownerA',models:['first','only-user']}
+  let reads=0
+  const manager=new Models(home,{command:async()=>{reads++;return interactive}},{
+    registration:async()=>({installed:true,state:'stopped'}),refresh:async()=>{},
+  })
+  const seed={action:'add',name:'account1',kind:'account',model:'first'}
+  await assert.rejects(manager.command(seed),/请确认/)
+  await manager.command({...seed,confirm:true})
+  await manager.command({action:'use',name:'account1'})
+  const model={action:'add',kind:'account',name:'account2',model:'only-service'}
+  await assert.rejects(manager.command(model),/请先启动 Windows 服务/)
+  const config=await manager.profile()
+  const file=join(home,'runtime.agent-service.sqlite')
+  await writeFile(file,'fixture')
+  const service={signedIn:true,accountId:'ownerA',models:['first','only-service','bad id'],access:'unused-private-token'}
+  picker=await openChatModels(home,config,true,{home,command:async()=>service})
+  await picker.refresh(true)
+  const catalog=await manager.command({action:'list'})
+  assert.deepEqual(catalog.serviceModels,['first','only-service'])
+  interactive.accountId='ownerB'
+  await assert.rejects(manager.command({...model,model:'only-user'}),/请选择当前账号/)
+  const added=await manager.command(model)
+  assert.equal(added.profiles.find(p=>p.name==='account2').accountId,'ownerA')
+  assert.equal(reads,1)
+  const bytes=await readFile(join(home,'chat-models.sqlite'))
+  for(const item of ['ownerA','ownerB',service.access])assert.ok(!bytes.includes(Buffer.from(item)))
+  await writeFile(file,'updated fixture')
+  assert.deepEqual((await manager.command({action:'list'})).serviceModels,[])
+  await picker.refresh(true)
+  assert.deepEqual((await manager.command({action:'list'})).serviceModels,['first','only-service'])
+  service.accountId='ownerB'
+  await picker.refresh(true)
+  assert.deepEqual((await manager.command({action:'list'})).serviceModels,[])
+  service.accountId='ownerA'
+  await picker.refresh(true)
+  service.signedIn=false
+  await picker.refresh(true)
+  await assert.rejects(manager.command({...model,name:'afterLogout'}),/请先启动 Windows 服务/)
+  assert.deepEqual((await manager.command({action:'list'})).serviceModels,[])
+  assert.equal(reads,1)
+})
+
+test('stopped service edits retain registration, guard route changes and roll back a failed credential refresh',async t=>{
+  const {home,run,init}=await sandbox(t)
+  await run(init)
+  const file=join(home,'config.json')
+  const old=JSON.parse(await readFile(file,'utf8'))
+  await writeFile(file,JSON.stringify({...old,custom:{untouched:true}}))
+  const seen=[]
+  const state={installed:true,state:'running'}
+  let fail=false
+  const manager=new Models(home,undefined,{
+    registration:async()=>state,
+    async refresh(path,payload){
+      assert.equal(path,home)
+      assert.equal(profileId(await load(home)),payload.profile)
+      if(fail)throw Error('a native error that should not reach the UI')
+      seen.push(payload)
+    }
+  })
+  t.after(()=>manager.close())
+  const add={action:'add',kind:'token',model:'another',name:'platform',auth:'env'}
+  await assert.rejects(manager.command(add),/停止/)
+  state.state='stopped'
+  const added=await manager.command(add)
+  assert.equal(added.profiles.length,2)
+  assert.equal(seen.length,0)
+  const activate={action:'use',name:'platform',revision:added.revision}
+  await assert.rejects(manager.command(activate),/服务主模型凭据/)
+  await assert.rejects(manager.command({...activate,serviceKey:'wrong-type'}),/Token/)
+  await assert.rejects(manager.command({...activate,serviceKey:token,serviceFallbackKey:'extra'}),/备用模型凭据/)
+  assert.equal(seen.length,0)
+  const original=JSON.parse(await readFile(file,'utf8'))
+  fail=true
+  await assert.rejects(manager.command({...activate,serviceKey:token}),/已恢复原配置/)
+  assert.deepEqual(JSON.parse(await readFile(file,'utf8')),original)
+  fail=false
+  const active=await manager.command({...activate,serviceKey:token})
+  assert.equal(active.active,'platform')
+  assert.equal(seen[0].key,token)
+  assert.ok(!JSON.stringify(active).includes(token))
+  await assert.rejects(manager.command({...activate,serviceKey:token}),/已变化/)
+  const backup={action:'fallback',name:'default',serviceKey:token}
+  await assert.rejects(manager.command(backup),/确认/)
+  await manager.command({...backup,confirm:true})
+  assert.equal(seen.length,2)
+  assert.notEqual(seen[0].profile,seen[1].profile)
+  assert.equal((await load(home)).fallback,'default')
+  if(win){
+    const byok='local-test-fixture-user-key'
+    const fallbackKey='local-test-fixture-service-key'
+    await manager.command({action:'add',kind:'byok',model:'backup',name:'private',baseUrl:init[2],auth:'stored',key:byok})
+    assert.equal(seen.length,2)
+    const enable={...backup,name:'private',confirm:true}
+    await assert.rejects(manager.command(enable),/备用模型凭据/)
+    await manager.command({...enable,serviceFallbackKey:fallbackKey})
+    assert.equal(seen.at(-1).fallbackKey,fallbackKey)
+    const metadata=await readFile(file,'utf8')
+    for(const key of [byok,fallbackKey,token])assert.ok(!metadata.includes(key))
+  }
+  await manager.command({action:'fallback',name:'off',serviceKey:token})
+  assert.equal(seen.at(-1).profile,seen[0].profile)
+  const cleared=await manager.command({action:'use',name:'default'})
+  assert.equal(cleared.fallback,null)
+  assert.equal(seen.at(-1).key,undefined)
+  const writes=seen.length
+  await manager.command({action:'remove',name:'platform'})
+  assert.equal(seen.length,writes)
+  assert.deepEqual((await load(home)).custom,{untouched:true})
+})
 
 test('P8: reject mixed credentials and model identity overrides before any request',async t=>{
   const base={model:'m',auth:'env',baseUrl:platformURL}

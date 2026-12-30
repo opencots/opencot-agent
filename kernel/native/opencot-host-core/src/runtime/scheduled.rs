@@ -35,6 +35,7 @@ pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) ->
         return Ok(json!({"next":next}));
     }
 
+    let grant = super::authority::admit(method, &params)?;
     let key = params["key"]
         .as_str()
         .ok_or_else(|| anyhow!("missing dispatch key"))?;
@@ -75,6 +76,6 @@ pub(super) async fn route(runtime: &HostRuntime, method: &str, params: Value) ->
         })),
     };
     Ok(serde_json::to_value(
-        runtime.start_run_with_id(input, run).await?,
+        runtime.start_scoped_run(input, run, grant).await?,
     )?)
 }

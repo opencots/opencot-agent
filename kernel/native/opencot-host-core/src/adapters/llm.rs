@@ -640,8 +640,24 @@ impl AccountPort {
     }
 }
 
+fn budget_group(parts: &[&str], cache_is_additive: bool) -> opencot_agent_core::ports::BudgetGroup {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"opencot/budget/v1");
+    for part in parts {
+        digest.update((part.len() as u64).to_le_bytes());
+        digest.update(part.as_bytes());
+    }
+    opencot_agent_core::ports::BudgetGroup { provider_model: digest.finalize().into(), cache_is_additive }
+}
+
 #[async_trait]
 impl LlmPort for AccountPort {
+    fn budget_group(&self, _model: Option<&str>) -> Option<opencot_agent_core::ports::BudgetGroup> {
+        // The cloud account is stable across short-lived access-token refreshes.
+        Some(budget_group(&["opencot-account", &self.account, &self.raw], false))
+    }
+
     async fn stream(
         &self,
         mut request: LlmRequest,
@@ -658,7 +674,13 @@ impl LlmPort for AccountPort {
             ));
         }
         let account = self.account.clone();
-        let bearer = tokio::task::spawn_blocking(move || crate::cloud::model_access(&account))
+        let model_id = self.raw.clone();
+        let (bearer, headers) = tokio::task::spawn_blocking(move || {
+            crate::cloud::model_access(&account).map(|token| {
+                let fields = crate::cloud::usage_headers(&account, &model_id, &token);
+                (token, fields)
+            })
+        })
             .await
             .ok()
             .and_then(Result::ok)
@@ -674,16 +696,17 @@ impl LlmPort for AccountPort {
             model.input.push(opencot_llm_rs::types::InputCapability::Image);
         }
         request.model = Some(self.raw.clone());
-        LlmRsPort::new(model)
-            .with_api_key(bearer)
-            .stream(request, cancel)
-            .await
+        let mut port = LlmRsPort::new(model).with_api_key(bearer).with_headers(headers);
+        port.billing_account = Some(self.account.clone());
+        port.stream(request, cancel).await
     }
 }
 
 #[derive(Debug)]
 pub struct LlmRsPort {
     model: Model,
+    // Set exclusively by AccountPort after authenticating the pinned owner.
+    billing_account: Option<String>,
     api_key: Option<String>,
     headers: BTreeMap<String, String>,
     timeout: Option<Duration>,
@@ -699,6 +722,7 @@ impl LlmRsPort {
             .any(|capability| matches!(capability, opencot_llm_rs::types::InputCapability::Image));
         Self {
             headers: model.headers.clone().unwrap_or_default(),
+            billing_account: None,
             model,
             api_key: None,
             timeout: None,
@@ -764,6 +788,22 @@ fn take_agent_files(messages: &mut [AgentMessage], endpoint: &str) -> AgentResul
 
 #[async_trait]
 impl LlmPort for LlmRsPort {
+    fn budget_group(&self, model: Option<&str>) -> Option<opencot_agent_core::ports::BudgetGroup> {
+        // BYOK providers have no cloud account ID. A key or endpoint change starts
+        // a fresh window. The one-way composite key never appears on events.
+        Some(budget_group(
+            &[
+                "provider",
+                self.model.provider.as_str(),
+                &self.model.api,
+                &self.model.base_url,
+                self.api_key.as_deref().unwrap_or_default(),
+                model.unwrap_or(&self.model.id),
+            ],
+            self.model.api.starts_with("anthropic"),
+        ))
+    }
+
     async fn stream(
         &self,
         mut request: LlmRequest,
@@ -869,14 +909,28 @@ impl LlmPort for LlmRsPort {
         let provider = model.provider.to_string();
         let model_id = model.id.clone();
         let api_key = self.api_key.clone();
-        let mapped = stream.flat_map(move |item| {
-            futures_util::stream::iter(map_stream_events(
-                item,
-                &provider,
-                &model_id,
-                api_key.as_deref(),
-            ))
-        });
+        let billing = self.billing_account.clone();
+        let mapped = stream.then(move |item| {
+            let identity = match (&item, &billing, &api_key) {
+                (Ok(StreamEvent::Done { message, .. }), Some(account), Some(token)) =>
+                    message.response_id.as_ref().map(|id|
+                        (account.clone(), token.clone(), model_id.clone(), id.clone())),
+                _ => None,
+            };
+            let mut events = map_stream_events(item, &provider, &model_id, api_key.as_deref());
+            async move {
+                if let (Some((account, token, model, id)),
+                    Some(Ok(LlmEvent::Usage { usage, account_debit }))) =
+                    (identity, events.first_mut())
+                {
+                    let counts = *usage;
+                    *account_debit = tokio::task::spawn_blocking(move ||
+                        crate::cloud::account_debit(&token, &account, &model, &id, counts)
+                    ).await.ok().flatten();
+                }
+                futures_util::stream::iter(events)
+            }
+        }).flatten();
         Ok(Box::pin(mapped))
     }
 }
@@ -1202,10 +1256,11 @@ fn map_stream_events(
             };
             // Providers that report nothing get no usage event at all, rather
             // than a row of zeroes the UI would have to explain.
-            let reported = usage.input > 0 || usage.output > 0 || usage.total > 0;
+            let reported = usage.input > 0 || usage.output > 0 || usage.total > 0
+                || usage.cache_read > 0 || usage.cache_write > 0;
             let mut events = Vec::with_capacity(2);
             if reported {
-                events.push(Ok(LlmEvent::Usage { usage }));
+                events.push(Ok(LlmEvent::Usage { usage, account_debit: None }));
             }
             events.push(Ok(LlmEvent::Completed));
             events
@@ -1278,6 +1333,20 @@ mod tests {
         let body=opencot_llm_rs::api::openai_compatible::build_chat_completion_request(&provider_request).unwrap();
         assert_eq!(body["opencot_files"][0]["data"],"YWJj");
         assert!(!body["messages"].to_string().contains("YWJj"));
+    }
+
+    #[test]
+    fn budget_route_isolates_account_credentials_and_model_overrides() {
+        let account = |model| AccountPort::select(Some(model), None).unwrap().unwrap()
+            .budget_group(None).unwrap().provider_model;
+        assert_ne!(account("opencot-account-a/m"), account("opencot-account-b/m"));
+        assert_ne!(account("opencot-account-a/m"), account("opencot-account-a/n"));
+        let port = |key| LlmRsPort::new(Model::test("test", "m", "openai-completions"))
+            .with_api_key(key);
+        let key = port("a").budget_group(None).unwrap().provider_model;
+        assert_eq!(key, port("a").budget_group(Some("m")).unwrap().provider_model);
+        assert_ne!(key, port("a").budget_group(Some("n")).unwrap().provider_model);
+        assert_ne!(key, port("b").budget_group(None).unwrap().provider_model);
     }
 
     #[test]

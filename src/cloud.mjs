@@ -37,6 +37,14 @@ function accountView(data) {
 // credential encryption, rotation and fixed-origin wallet requests.
 function invoke(home, service, args, input, onURL, signal, options={}) {
   const env={OPENCOT_CLOUD_LOGIN:service?'agent-service':'agent',OPENCOT_RUNTIME_DB:join(home,'runtime.sqlite'),OPENCOT_HOME:home}
+  if (options.desktop!==undefined) {
+    const pin=options.desktop
+    const status=args.length===1&&args[0]==='status'
+    const balance=args[0]==='wallet'&&args[1]==='account'&&args[2]===pin
+    if (service||process.platform!=='win32'||onURL||input!=null||
+        !(status&&(pin==='@discover'||id(pin))||balance&&id(pin))) throw unavailable()
+    env.OPENCOT_AGENT_DESKTOP_ACCOUNT=pin
+  }
   if (onURL) {
     if (options.site) env.OPENCOT_AGENT_LOGIN_SITE=options.site
     if (options.port) env.OPENCOT_AGENT_RETURN_PORT=String(options.port)
@@ -63,20 +71,23 @@ function invoke(home, service, args, input, onURL, signal, options={}) {
       } catch { child.kill();reject(unavailable()) }
     })
     child.once('close',code=>{
-      if (code!==0 || !result || result.error || (onURL && !sent)) return reject(unavailable())
+      if (code!==0 || !result || result.error || (onURL && !sent) ||
+          options.desktop!==undefined&&args[0]==='wallet'&&result.desktop!==true) return reject(unavailable())
       resolve(result)
     })
   })
 }
 
 export function wallet(home,source,{before,service=false,key}={}) {
-  const kind=sourceKind(source)
+  const kind=source.auth==='account'?'account':sourceKind(source)
+  if (source.desktop && (service||!id(source.accountId)||kind!=='account')) throw unavailable()
   if (kind==='byok') throw new Error('BYOK 由所选服务商计费，请在服务商处查看余额。')
   if (before!=null && (typeof before!=='string'||!/^[\w.:-]{1,160}$/.test(before))) throw new Error('无效的账单游标。')
   const stored=source.auth==='stored' && !service
   const slot=kind==='account'?source.accountId:stored?source.providerId:'-'
   if (slot==='-') checkKey(source,key)
-  return invoke(home,service,['wallet',kind,slot,...(before?[before]:[])],slot==='-'?key:undefined)
+  return invoke(home,service,['wallet',kind,slot,...(before?[before]:[])],slot==='-'?key:undefined,
+    undefined,undefined,source.desktop?{desktop:source.accountId}:{})
 }
 
 export class Identity {
@@ -88,6 +99,19 @@ export class Identity {
   close() {
     this.flow?.controller.abort()
     this.flow=null
+  }
+  // Desktop access is an explicit inference source, never the agent's
+  // login, owning device, or a way to manage a desktop session.
+  async desktop(pin) {
+    if (this.service||process.platform!=='win32'||!(id(pin)||pin==='@discover')) throw unavailable()
+    const raw=await this.run(this.home,false,['status'],undefined,undefined,undefined,{desktop:pin})
+    if (raw.signedIn!==false&&raw.desktop!==true) throw Error('当前内核未确认桌面 DEV 登录来源，请升级完整运行时。')
+    const result=accountView(raw)
+    if (!result.signedIn||pin!=='@discover'&&result.accountId!==pin) return {signedIn:false}
+    const models=Array.isArray(result.models)?result.models.filter(m=>typeof m==='string'&&/^[a-zA-Z0-9_.:/-]{1,128}$/.test(m)).slice(0,256):undefined
+    const inputs=Object.fromEntries((models??[]).map(m=>[m,Array.isArray(result.inputs?.[m])?
+      result.inputs[m].filter(v=>['text','image','document','audio','video'].includes(v)):['text']]))
+    return {signedIn:true,accountId:result.accountId,models,inputs}
   }
   async command(action,target,options={}) {
     if (action==='poll') {

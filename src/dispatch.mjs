@@ -5,6 +5,7 @@ import {answer} from './core.mjs'
 import {ToolSkills} from './skill-tools.mjs'
 import {Projects} from './projects.mjs'
 import {createHash,randomUUID} from 'node:crypto'
+import {currentActor,withActor} from './runtime-authority.mjs'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const check = (ok,message='请刷新调度中心，核对最新状态。') => { if (!ok) throw Error(message) }
@@ -64,7 +65,7 @@ export class Dispatch {
     const id=desc.id||this.note(desc), row=this.row(id)
     check(row)
     const promise=new Promise((resolve,reject)=>{
-      this.pending.push({id,fn,resolve,reject,lane:row.lane,priority:row.priority,since:now()})
+      this.pending.push({id,fn,actor:currentActor(),resolve,reject,lane:row.lane,priority:row.priority,since:now()})
     })
     queueMicrotask(()=>this.drain())
     return promise
@@ -94,7 +95,9 @@ export class Dispatch {
         this.db.prepare("UPDATE dispatch_log SET run=?,target=?,changed=? WHERE id=?").run(run,target,now(),id)
       }}
     this.active.set(lane,ticket)
-    Promise.resolve().then(()=>fn(ticket)).then(resolve,reject).finally(()=>{
+    // A different device's completion may be the callback draining this queue.
+    // Preserve the admitting principal, including the absence of a principal.
+    Promise.resolve().then(()=>withActor(best.actor,()=>fn(ticket))).then(resolve,reject).finally(()=>{
       this.active.delete(lane)
       this.drain()
     })

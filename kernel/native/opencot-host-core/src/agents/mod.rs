@@ -8,9 +8,10 @@
 //! next run actually uses — recording a pin and obeying it are two different
 //! things, and only the second one makes it an identity.
 //!
-//! Identity is `(workspace_id, id)`: two repositories may both have
-//! `agents/reviewer` and they are different agents.
+//! A permanent uid identifies the agent. Its workspace and local directory
+//! alias are the compatibility lookup for older clients.
 
+pub mod identity;
 pub mod pinned;
 pub mod store;
 

@@ -11,6 +11,7 @@ pub mod errors;
 pub mod operations;
 pub mod plugin_scope;
 pub mod session;
+pub(crate) mod recovery;
 pub mod snapshot;
 pub mod subscription;
 

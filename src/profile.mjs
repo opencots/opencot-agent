@@ -1,6 +1,6 @@
 import {firstFolder} from './folders.mjs'
 import { availableHome, bootstrapEntry, claimBot, workspaceBoundary } from './instances.mjs'
-import { mkdir, readFile, realpath, stat, writeFile, rename, readdir, unlink } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat, lstat, writeFile, rename, readdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, relative, isAbsolute, sep } from 'node:path'
 import { randomUUID, createHash, randomBytes } from 'node:crypto'
@@ -24,9 +24,19 @@ export async function lockHome(home, recover = false, archive = false) {
   // An OS-backed lock is released even if the supervisor is killed. The file
   // contains no runtime data and never opens the kernel's own SQLite database.
   const { DatabaseSync } = await import('node:sqlite')
-  const db = new DatabaseSync(join(home, 'instance.lock.sqlite'))
+  const lock = join(home, 'instance.lock.sqlite')
+  // A second profile must not acquire its own lock while sharing the first
+  // profile's writable SQLite files. Verify before any kernel can be spawned.
+  const regular = async path => {
+    const data = await lstat(path).catch(e => { if(e.code!=='ENOENT')throw e })
+    if (data && (!data.isFile() || data.nlink !== 1)) throw Error('Refusing a linked Agent database or instance lock.')
+  }
+  await Promise.all(['','-wal','-journal','-shm'].map(suffix=>regular(lock+suffix)))
+  const db = new DatabaseSync(lock)
   try {
     db.exec('BEGIN EXCLUSIVE')
+    await Promise.all(['runtime','tasks','memory','chat-models','channels','knowledge','telegram']
+      .flatMap(name=>['','-wal','-journal','-shm'].map(suffix=>regular(join(home,name+'.sqlite'+suffix)))))
     if(!archive) availableHome(home)
     if (!recover) await stat(join(home, 'restore.pending')).then(() => {
       throw new Error('Interrupted restore. Run opencot-agent backup recover before starting.')
@@ -34,17 +44,17 @@ export async function lockHome(home, recover = false, archive = false) {
     return () => db.close()
   } catch (e) {
     db.close()
-    if (e.errcode === 5) throw new Error('Instance busy. Stop it before reconfiguring or starting another service.')
+    if (e.errcode === 5) throw Object.assign(new Error('Instance busy. Stop it before reconfiguring or starting another service.'), {code:'INSTANCE_BUSY'})
     throw e
   }
 }
 
 export const platformURL='https://dev.opencot.ai/v1'
-export const sourceKind = src=>src.auth==='account'?'account':src.baseUrl===platformURL?'token':'byok'
+export const sourceKind = src=>src.auth==='account'?(src.desktop?'desktop':'account'):src.baseUrl===platformURL?'token':'byok'
 
 export function checkKey(src,key) {
   if (typeof key!=='string'||!key.trim()||/[\r\n\0]/.test(key)||key.length>16384) throw new Error('Set OPENCOT_AGENT_API_KEY or enter one API key.')
-  if (sourceKind(src)==='account' || (sourceKind(src)==='token'?!/^oct_[!-~]+$/.test(key):key.trim().startsWith('oct_'))) {
+  if (src.auth==='account' || (sourceKind(src)==='token'?!/^oct_[!-~]+$/.test(key):key.trim().startsWith('oct_'))) {
     throw new Error('OpenCoT 独立 Token 仅可用于 https://dev.opencot.ai/v1，该地址不接受第三方密钥。')
   }
 }
@@ -64,12 +74,17 @@ export function validateSource(config) {
   const source={name:config.name??'default',baseUrl,model:config.model,auth:config.auth}
   if (typeof source.name!=='string'||!/^[A-Za-z0-9_-]{1,40}$/.test(source.name)||source.name==='off') throw new Error('模型配置名称需为 1 至 40 个英文字母、数字、短横线或下划线。')
   const parts=[baseUrl,source.model,source.auth]
+  if (config.desktop!==undefined && (config.desktop!==true || source.auth!=='account')) throw new Error('桌面 DEV 登录仅限明确绑定的账号模型。')
   if (url.hostname.replace(/\.$/,'')==='dev.opencot.ai' || source.auth==='account') {
     if (baseUrl!==platformURL || source.auth==='none'||!/^[a-zA-Z0-9_.:/-]{1,128}$/.test(source.model)) throw new Error('Invalid OpenCoT endpoint, authentication or model.')
     if (source.auth==='account') {
       if (typeof config.accountId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(config.accountId)) throw new Error('Sign in to OpenCoT ID first.')
       source.accountId=config.accountId
       parts.push(config.accountId)
+      if (config.desktop) {
+        source.desktop=true
+        parts.push('desktop-dev')
+      }
     }
   }
   if (config.slot!==undefined) {
@@ -89,6 +104,7 @@ export function allSources(config) {
 
 export function fallbackSource(config) {
   if (!config.fallback) return
+  if (config.desktop) throw new Error('桌面 DEV 账号模型不能自动转发到备用模型。')
   const backup=allSources(config).slice(1).find(s=>s.name===config.fallback)
   if (!backup || sourceKind(config)==='byok' || sourceKind(backup)!=='byok' || backup.auth==='env') {
     throw new Error('备用模型需使用已保存的 BYOK 密钥或本地免密模型，主模型需使用平台账号或独立 Token。')

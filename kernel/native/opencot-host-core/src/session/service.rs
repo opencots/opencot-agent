@@ -83,6 +83,8 @@ pub(crate) fn route(
     params: &Value,
 ) -> Option<Result<Value, Value>> {
     match method {
+        "session.split" | "session.trash" | "session.restore" | "session.purge" =>
+            Some(super::lifecycle::change(state, method, params)),
         "session.create" => Some(crate::create_session(state, params)),
         "session.list" => Some(crate::list_sessions(state, params)),
         "session.get" => Some(crate::get_session(state, params)),
@@ -268,10 +270,10 @@ pub(crate) mod branching {
             .map(|index| index + 1)
             .or_else(|| {
                 at_turn
-                    .and_then(|turn| transcript.iter().position(|m| m.turn_id == turn))
+                    .and_then(|turn| transcript.iter().rposition(|m| m.turn_id == turn))
                     .map(|index| index + 1)
             });
-        if at_message.is_some() && cut.is_none() {
+        if (at_message.is_some() || at_turn.is_some()) && cut.is_none() {
             return Err(serde_json::json!({
                 "code": -32602,
                 "message": "atMessageId is not in the source transcript",
@@ -289,6 +291,7 @@ pub(crate) mod branching {
         }
 
         let title = optional(params, "title").unwrap_or_else(|| format!("Copy of {}", source.2));
+        let tx = state.runtime.unchecked_transaction().map_err(storage_error)?;
         state
             .runtime
             .execute(
@@ -351,6 +354,11 @@ pub(crate) mod branching {
         if let Some(last) = previous_turn.as_deref() {
             store::complete_turn(&state.runtime, last, now).map_err(storage_error)?;
         }
+        if let Some(last) = kept.last() {
+            crate::session::active_work::fork_at(&tx, &source_id, &target_id, &last.id, now)
+                .map_err(storage_error)?;
+        }
+        tx.commit().map_err(storage_error)?;
 
         Ok(serde_json::json!({
             "sessionId": target_id,

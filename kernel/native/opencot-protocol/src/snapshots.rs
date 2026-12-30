@@ -26,6 +26,9 @@ pub struct SessionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_id: Option<String>,
     pub pending_operations: Vec<Value>,
+    /// Current activity, with the same session event cursor as the transcript.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub recovery: Value,
     pub last_cursor: u64,
     pub revision: u64,
 }

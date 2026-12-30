@@ -4,6 +4,8 @@
 // Modified 2026-12-21 by OpenCoT Agent contributors for Telegram owner routing.
 // Modified 2026-12-21 by OpenCoT Agent contributors for standalone scheduled turns.
 
+pub mod approval;
+pub(crate) mod authority;
 pub mod cancellation;
 pub mod host;
 pub mod intent_admin;

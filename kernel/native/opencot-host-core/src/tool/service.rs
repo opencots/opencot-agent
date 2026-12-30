@@ -108,6 +108,18 @@ fn catalog(state: &mut HostState, params: &Value) -> Result<Value, Value> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    let resolved = params
+        .get("agentUid")
+        .map(|uid| {
+            crate::agents::identity::resolve(
+                &state.runtime,
+                workspace_id.unwrap_or_default(),
+                uid,
+                agent_id,
+            )
+        })
+        .transpose()?;
+    let agent_id = resolved.as_deref().or(agent_id);
     let session_id = params
         .get("sessionId")
         .and_then(Value::as_str)
@@ -238,15 +250,25 @@ fn agent_policy(
                 |row| row.get(0),
             )
             .ok(),
-        None => state
-            .runtime
-            .query_row(
-                "SELECT w.root_path FROM agents a JOIN workspaces w ON w.id = a.workspace_id
-                 WHERE a.id = ?1 LIMIT 1",
-                [agent_id],
-                |row| row.get(0),
-            )
-            .ok(),
+        None => {
+            let mut query = state
+                .runtime
+                .prepare(
+                    "SELECT w.root_path FROM agents a JOIN workspaces w ON w.id=a.workspace_id
+                 WHERE a.id=?1 LIMIT 2",
+                )
+                .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
+            let mut roots = query
+                .query_map([agent_id], |r| r.get::<_, String>(0))
+                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+                .map_err(|e| json!({"code":-32001,"message":e.to_string()}))?;
+            if roots.len() > 1 {
+                return Err(
+                    json!({"code":-32602,"message":"ambiguous agentId; workspaceId is required"}),
+                );
+            }
+            roots.pop()
+        }
     };
     Ok(match root {
         Some(root) => crate::agents::read_tool_policy(std::path::Path::new(&root), agent_id),

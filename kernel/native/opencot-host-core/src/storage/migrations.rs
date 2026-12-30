@@ -38,7 +38,8 @@ const INITIAL_SCHEMA_VERSION: i64 = 1;
 /// Additive: `CREATE TABLE IF NOT EXISTS`, no predecessor to copy from and no
 /// destructive step to run once, so it lives in the always-run batch exactly
 /// like `context_checkpoints` above.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 26;
+/// v27 adds permanent agent identities and workspace registration.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 27;
 /// The version whose one-time cleanup ran. Kept separate from
 /// [`RUNTIME_SCHEMA_VERSION`] so bumping the baseline later cannot silently
 /// re-arm a destructive step: the gate asks about this literal.
@@ -256,6 +257,25 @@ pub fn apply_runtime_migrations(conn: &Connection) -> Result<i64> {
     }
     conn.execute_batch(
         r#"
+        CREATE TABLE IF NOT EXISTS context_budget_samples (
+            id INTEGER PRIMARY KEY,
+            route BLOB NOT NULL CHECK(length(route) = 32),
+            kind TEXT NOT NULL CHECK(kind IN ('text','tools','image','attachment')),
+            raw INTEGER NOT NULL, baseline INTEGER NOT NULL,
+            calibrated INTEGER NOT NULL, actual INTEGER NOT NULL,
+            over_limit INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS context_budget_samples_route
+            ON context_budget_samples(route, kind, id);
+        CREATE TABLE IF NOT EXISTS session_copies (
+            request_id TEXT PRIMARY KEY, target TEXT UNIQUE NOT NULL, source TEXT NOT NULL,
+            through_message TEXT NOT NULL, workspace TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS session_copy_turns (turn_id TEXT PRIMARY KEY, source_turn TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS session_recycle (
+            session_id TEXT PRIMARY KEY, workspace TEXT NOT NULL, previous TEXT NOT NULL,
+            deleted_at INTEGER NOT NULL, purged INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE IF NOT EXISTS agent_events (
           event_id TEXT PRIMARY KEY,
           session_id TEXT NOT NULL,
@@ -1058,10 +1078,25 @@ pub fn apply_runtime_migrations(conn: &Connection) -> Result<i64> {
           ON llm_models(model_id);
 
         -- ── Agents + agent session composition ──
-        -- An agent lives under its workspace (`<workspace>/agents/<id>/`), so
-        -- its identity is `(workspace_id, id)`: two repositories may both have
-        -- `agents/reviewer` and they are different agents.
-        --
+        -- A workspace claim belongs to this database. Never infer ownership
+        -- from a shared directory name or a client-provided workspace id.
+        CREATE TABLE IF NOT EXISTS workspace_claims (
+          workspace_id TEXT PRIMARY KEY,
+          registration_id TEXT NOT NULL UNIQUE
+        );
+        -- The directory alias stays reserved even after deletion. This keeps
+        -- old slug-only references from following a new agent.
+        CREATE TABLE IF NOT EXISTS agent_identities (
+          uid TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL,
+          agent_id TEXT NOT NULL,
+          retired_at INTEGER,
+          request_id TEXT,
+          request_hash TEXT,
+          UNIQUE (workspace_id, agent_id),
+          UNIQUE (workspace_id, request_id)
+        );
+
         -- This row is an **index over the files**, not the truth. Every read
         -- parses `AGENT.md` and rewrites the row from it, so a `git pull` or a
         -- hand edit shows up on the next request. It exists because callers
@@ -1363,6 +1398,21 @@ pub fn apply_runtime_migrations(conn: &Connection) -> Result<i64> {
     // that batch still converges.
     conn.execute_batch(crate::skill_store::SKILL_SCHEMA_SQL)
         .context("apply skill store schema")?;
+    // Serialize the shape check with ALTER when two schedulers first open the
+    // same pre-upgrade database. Manual and older runs retain a NULL due time.
+    {
+        let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        ensure_column(&tx, "job_runs", "scheduled_at", "INTEGER")?;
+        tx.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_job_runs_occurrence
+               ON job_runs(job_id, scheduled_at) WHERE scheduled_at IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_job_runs_unfinished
+               ON job_runs(status, id) WHERE scheduled_at IS NOT NULL AND finished_at IS NULL;
+             CREATE INDEX IF NOT EXISTS idx_effect_ledger_run_status
+               ON effect_ledger(run_id, status);",
+        )?;
+        tx.commit()?;
+    }
     // v14 → v15: `plugin_packages.origin`. The plugin registry predates the
     // origin column and every row in it was written by our own installer, so
     // 'user' is the accurate backfill — a row that says 'user' is removable,
@@ -1486,6 +1536,7 @@ pub fn apply_runtime_migrations(conn: &Connection) -> Result<i64> {
         ensure_column(conn, "agents", "skill_mode", "TEXT NOT NULL DEFAULT 'pinned'")?;
     }
     if table_exists(conn, "agent_session_compositions")? {
+        ensure_column(conn, "agent_session_compositions", "agent_uid", "TEXT")?;
         // Pinned alongside the list, so a session that started on `auto` keeps
         // saying so after the agent is narrowed.
         ensure_column(

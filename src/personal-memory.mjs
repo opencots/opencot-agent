@@ -37,10 +37,12 @@ export class PersonalMemory{
       CREATE TABLE IF NOT EXISTS memory_handoffs(scope TEXT,lane TEXT,at INTEGER,body TEXT,PRIMARY KEY(scope,lane));
       CREATE TABLE IF NOT EXISTS memory_imports(scope TEXT PRIMARY KEY,report TEXT);
       CREATE TABLE IF NOT EXISTS memory_deleted(scope TEXT,digest TEXT,PRIMARY KEY(scope,digest));`)
+    if(tasks.workbench)this.db.exec("CREATE INDEX IF NOT EXISTS memory_remote_runs ON chat_delivery(run) WHERE id GLOB 'remote:*'")
     this.recall=new MemoryRecall(this)
     this.night=new NightlyMemory(this)
     tasks.personal=this
-    this.onAccount()
+    // First publish includes the account, existing facts and prior handoffs.
+    this.lib.sync()
   }
   get(sql,...args){return this.db.prepare(sql).get(this.scope,...args)}
   all(sql,...args){return this.db.prepare(sql).all(this.scope,...args)}
@@ -72,21 +74,8 @@ export class PersonalMemory{
     this.lib.safeSync()
   }
   presets(){
-    const {owner,agent}=this.names()
-    const channels=this.desk.destinations().map(([id])=>id).filter(id=>/^[a-z0-9-]{1,40}$/i.test(id))
-    const link=this.tasks.config.accountId?'已关联 OpenCoT ID':'本机单主人'
-    const labels=channels.join('、')||'尚无已确认的主人私聊'
-    const name=owner
-    return {
-      identity:'## 我是谁\n- 我是 OpenCoT 个人智能体「'+agent+'」，所在实例为「'+this.desk.label+'」。\n\n## 工作原则\n- 尊重隐私，核实结果，遇到错误及时纠正。敏感操作遵守运行时审批。\n\n## 沟通与成长\n- 简洁直接，按主人的语言和工作习惯交流。区分已确认事实与待核对的想法。',
-      state:'## 当前工作\n- 在此记录进行中的任务、阻塞和下一步。自动进度与会话交接见下方及 sessions/。',
-      reference:'## Active IDs\n- Owner: '+name+'\n- 主人关系：'+link+'\n- 平台身份：'+agent+'\n- 可用主人私聊：'+labels+'\n\n## 信任边界\n- 仅供识别称呼。授权取决于运行时登记与消息来源，修改本文不会改变权限。\n\n## 配置与索引\n- 账号与模型、主人设置、渠道绑定以实例配置为准。\n- 主人画像 users/owner/profile.md · 工作偏好 reference/preferences.md\n- 项目 reference/projects/INDEX.md · 决策 reference/decisions/INDEX.md · 想法 reference/ideas.md',
-      profile:'## 基本资料\n- 称呼：'+name+'\n- 关联方式：'+link+'\n- 首选渠道：'+(this.desk.profile().channel||'本机主会话')+'\n\n## 沟通\n- 语言、回复风格与特别要求以本人确认的记录为准。\n\n## 个人偏好与备注\n- 个人偏好见已确认记录。思考方式见 thinking-patterns.md。',
-      decision:'## 已定事项\n按主题记录决定、理由和来源。详细页面见 decisions/INDEX.md。',
-      project:'## 项目进度\n按项目维护目标、状态和下一步。详细页面见 projects/INDEX.md。',
-      preference:'## 工作约定\n已确认的协作方式记录在此。个人习惯见 users/owner/profile.md。',
-      idea:'## 待探索\n想法只供讨论，不作为决定或已安排的任务。'
-    }
+    return this.tasks.conversationMemory?.presets([])??Object.fromEntries(Object.keys(kinds)
+      .filter(k=>!['pattern','correction'].includes(k)).map(k=>[k,'']))
   }
   add(signal,source,{review=false,at=Date.now(),historical=false,replace}={}){
     let {kind,subject,value}=signal
@@ -239,7 +228,7 @@ export class PersonalMemory{
     const row=this.lib.command('show',page)
     const manual=row.base.trimEnd()
     const generated=row.body.slice(manual.length)
-    const split=generated.indexOf('\n## 自动整理\n')
+    const split=generated.search(/\n## (?:Automatic Updates|自动整理)\n/u)
     const publicBody=manual+(split<0?'':generated.slice(split))
     return publicBody.split('\n').filter(x=>!x.startsWith('- 主人称呼：')).join('\n').trim()
   }

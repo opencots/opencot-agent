@@ -54,7 +54,7 @@ Page custom ProfilePage ProfileLeave
 !define MUI_FINISHPAGE_RUN_FUNCTION Launch
 !define MUI_FINISHPAGE_RUN_TEXT "启动 OpenCoT Agent 并打开控制台"
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "即将关闭托盘，停止本程序启动的普通实例并移除程序文件。配置、登录凭据、会话、任务和备份仍保留在原数据目录。已注册的 Windows 服务需要先从托盘移除。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "仅移除此安装的程序、托盘、快捷方式和登录启动项。Windows 服务和已独立运行的后台实例会继续运行，手机入口也会保留。若要停止远程访问，请先关闭入口或停止实例。配置、凭据、会话、任务和备份保留在原数据目录。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
@@ -418,7 +418,21 @@ Section "主程序和开始菜单快捷方式" Core
   WriteRegStr HKCU "${ARP}" "URLInfoAbout" "https://github.com/opencots/opencot-agent"
   WriteRegDWORD HKCU "${ARP}" "NoModify" 1
   WriteRegDWORD HKCU "${ARP}" "NoRepair" 1
+  ; Agent can preview desktop packages but must not replace the desktop handler.
+  WriteRegStr HKCU "Software\Classes\OpenCoT.Agent.COT" "" "OpenCoT 应用包"
+  WriteRegStr HKCU "Software\Classes\OpenCoT.Agent.COT\DefaultIcon" "" '"${APP}",0'
+  WriteRegStr HKCU "Software\Classes\OpenCoT.Agent.COT\shell\open\command" "" '"${APP}" --open-cot "%1"'
+  WriteRegStr HKCU "Software\Classes\.cot\OpenWithProgids" "OpenCoT.Agent.COT" ""
+  ReadRegStr $0 HKCR ".cot" ""
+  ${If} $0 == ""
+    WriteRegStr HKCU "Software\Classes\.cot" "" "OpenCoT.Agent.COT"
+  ${EndIf}
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   CreateShortCut "$SMPROGRAMS\${LINK}" "${APP}"
+  ExecWait '"$INSTDIR\app\node.exe" "$INSTDIR\app\src\runtime-publish.mjs"' $0
+  ${If} $0 != 0
+    MessageBox MB_ICONEXCLAMATION|MB_OK "运行时更新分发未完成。请检查磁盘空间和目录权限后重试。" /SD IDOK
+  ${EndIf}
   ${If} $Previous != ""
     StrCpy $R9 "$INSTDIR\previous"
     Delete "$R9\Uninstall.old"
@@ -589,9 +603,6 @@ Section "Uninstall"
   ClearErrors
   ExecWait '"${APP}" --prepare-remove' $1
   IfErrors busy
-  ${If} $1 == 3
-    !insertmacro Fail "该实例已注册 Windows 服务。请重新打开 OpenCoT Agent，在托盘菜单移除 Windows 服务后再次卸载。"
-  ${EndIf}
   ${If} $1 != 0
     busy:
     !insertmacro Fail "程序正在使用中，请先停止实例再重试。"
@@ -613,6 +624,13 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${LINK}"
   StrCpy $R9 "$INSTDIR\app"
   !insertmacro CleanTree
+  ReadRegStr $0 HKCU "Software\Classes\.cot" ""
+  ${If} $0 == "OpenCoT.Agent.COT"
+    DeleteRegValue HKCU "Software\Classes\.cot" ""
+  ${EndIf}
+  DeleteRegValue HKCU "Software\Classes\.cot\OpenWithProgids" "OpenCoT.Agent.COT"
+  DeleteRegKey HKCU "Software\Classes\OpenCoT.Agent.COT"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   DeleteRegKey HKCU "${ARP}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

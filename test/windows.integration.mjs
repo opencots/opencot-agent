@@ -13,6 +13,52 @@ import { candidate, fixture } from './release-fixture.mjs'
 import { artifactPath } from '../src/release.mjs'
 import { version } from '../src/profile.mjs'
 
+test('stopped SCM model changes preserve registration and separate service and user keys', {
+  skip: process.platform !== 'win32' || process.env.OPENCOT_TEST_SCM !== '1',
+}, async t => {
+  const { home, run, init, calls }=await sandbox(t)
+  const service=action=>run(['service',action])
+  await run(init)
+  const userKey='fixture-model-windows-user'
+  const key='fixture-model-windows-service'
+  assert.equal((await service('status')).installed,false)
+  try {
+    const current=await service('install')
+    await run(['models','use','default'],{fail:true})
+    await service('stop')
+    await run(['models','add','other','--base-url',init[2],'--model','service-test','--key-stdin'],{input:userKey})
+    await run(['models','use','other'],{key,fail:true})
+    assert.equal((await run(['models','list'])).active,'default')
+    await run(['models','use','other','--service'],{key})
+    const started=await service('start')
+    assert.equal(started.name,current.name)
+    assert.equal(started.account,current.account)
+    assert.equal(started.autoStart,current.autoStart)
+    await run(['chat','service model'])
+    assert.equal(calls.at(-1).auth,'Bearer '+key)
+    assert.equal(calls.at(-1).model,'service-test')
+    await service('stop')
+    const token='oct_LOCAL_TEST_VALUE_NOT_A_CREDENTIAL'
+    await run(['models','add','oct','--kind','token','--model','platform','--auth','env'])
+    await run(['models','use','oct','--service'],{key:token})
+    await run(['models','fallback','other','--confirm','--service'],{key:token,fallbackKey:key})
+    assert.equal((await run(['models','list'])).fallback,'other')
+    await run(['models','fallback','off','--service'],{key:token})
+    await run(['models','use','other','--service'],{key})
+    assert.equal((await service('start')).agent.state,'ready')
+    assert.equal((await service('status')).name,deploymentName(home))
+    for(const file of [join(home,'config.json'),join(process.env.ProgramFiles,current.name,'credentials.bin')]){
+      const bytes=await readFile(file)
+      for(const secret of [userKey,key,token])assert.ok(!bytes.includes(Buffer.from(secret)))
+    }
+  } finally {
+    await service('uninstall')
+  }
+  await run(['start'])
+  await run(['chat','user model'])
+  assert.equal(calls.at(-1).auth,'Bearer '+userKey)
+})
+
 test('Windows service lifecycle, credentials, session 0 recovery and cleanup', {
   skip: process.platform !== 'win32' || process.env.OPENCOT_TEST_SCM !== '1',
 }, async t => {

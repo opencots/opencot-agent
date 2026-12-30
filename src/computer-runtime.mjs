@@ -37,8 +37,9 @@ export class ComputerRuntime{
     this.base=join(plugins.home,'computer')
     this.archive=join(this.base,sha+'.zip')
   }
-  native(relay=false,onClose,virtual=false){
+  native(relay=false,onClose,virtual=false,executor=false){
     if(relay)windows()
+    ensure(!executor||relay&&!virtual)
     ensure(!this.connection&&!this.nativeWorker&&!this.child,'请先断开已有控制器。')
     const close=()=>{
       if(this.nativeWorker!==worker)return
@@ -47,13 +48,23 @@ export class ComputerRuntime{
       this.releaseDesktop()
       onClose?.()
     }
-    if(!virtual)this.release=reserveDesktop()
+    // Logged-in executors may be attached to many agents at once. An
+    // interactive lease starts at preview and ends with the task/preview.
+    if(!virtual&&!executor)this.release=reserveDesktop()
     let worker
     try{worker=relay?new DesktopRelay(close):new NativeDesktop(close,virtual)}
     catch(e){this.releaseDesktop();throw e}
     this.nativeWorker=worker
-    this.connection={backend:relay?'native-bridge':virtual?'virtual':'native'}
+    this.connection={backend:relay?'native-bridge':virtual?'virtual':'native',...(executor&&{executor:true})}
     return worker
+  }
+  claimPreview(){
+    if(!this.connection?.executor)return
+    ensure(!this.release,'已有窗口正在使用桌面。')
+    this.release=reserveDesktop()
+  }
+  releasePreview(){
+    if(this.connection?.executor)this.releaseDesktop()
   }
   async launch(onClose,virtual=false){
     const worker=this.native(false,onClose,virtual)
@@ -84,6 +95,7 @@ export class ComputerRuntime{
   async call(op,args={}){
     const w=this.worker(),connection=this.connection
     ensure(connection,'请先连接电脑控制器。')
+    if(connection.executor&&['observe','act'].includes(op))ensure(this.release,'请先确认目标窗口。')
     const result=w===this.nativeWorker?await w.call(op,args):await w.request('computer',{...args,op,connection})
     ensure(this.connection===connection&&w===this.worker(),'控制器连接已变化。')
     return result

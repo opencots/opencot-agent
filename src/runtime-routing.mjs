@@ -29,7 +29,7 @@ export function bindEngines(pool,options,offline=false){
 export function verifyEngines(pool,r,files=false){
   const done=new Set()
   for(const ref of external(r)){
-    ensure(pool,'外部引擎需要本机普通实例。')
+    ensure(pool,'外部引擎不可用，请检查本机实例状态。')
     const e=pool.verify(ref)
     if(files&&!done.has(e.id)){
       checkedFile(e,pool.workspace)

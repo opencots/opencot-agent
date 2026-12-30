@@ -17,25 +17,28 @@ const allowed = {
   operator: ['overview','logout','task.run','task.pause','task.resume'],
   owner: ['overview','logout','instance','policies','verify','memory','audit',
     'fleet.list','fleet.show','fleet.frame','fleet.attachment','fleet.decide','fleet.pause','fleet.cancel','fleet.group',
-    'conversation.list','conversation.history','conversation.send','notes.list','notes.add',
+    'conversation.list','conversation.history','conversation.send','conversation.receipt','notes.list','notes.add',
     'power.start','power.stop','backup.enable','backup.disable','backup.create',
-    'update.enable','update.disable','update.check','task.show','task.history',
+    'task.show','task.history',
     'task.run','task.pause','task.resume','task.add','task.edit','task.cancel'],
 }
 const operations = new Set([
-  ...['list','add','create','remove','use','pick','accept','dismiss'].map(x=>'folders.'+x),
+  'agent-center.list','agent-center.detail','agent-center.console','agent-center.manager','agent-center.start','agent-center.stop',
+  'update.enable','update.disable','update.check','update.policy','update.select',
+  'update.online-enable','update.online-disable','update.local-apply','update.local-rollback',
+  ...['list','add','create','remove','use','pick','accept','dismiss','manage','agent-create','agent-rename','agent-delete'].map(x=>'folders.'+x),
   ...['show','plan','create','approve','pause','resume','cancel','revise'].map(x=>'dispatch.flow-'+x),
   ...['list','show','enable','disable','test','adopt','rollback','forget','preview','start'].map(x=>'dispatch.tool-skill-'+x),
   'dispatch.project',...['list','scores','enable','disable','remove','review','run','evaluate','pause','route','switch','dialog','turn'].map(x=>'runtime.'+x),
   ...['health','review','install','start','stop','rollback','remove','demo'].map(x=>'plugin.external-client-'+x),
   'mcp.list','mcp.enable','mcp.disable','mcp.review','mcp.call','mcp.remove','plugin.external-queue','plugin.external-retry',
-  'conversation.source','conversation.search','conversation.flags','conversation.receipt','conversation.progress','conversation.cancel','conversation.pulse','conversation.rename','conversation.seen',
+  'conversation.source','conversation.search','conversation.flags','conversation.progress','conversation.cancel','conversation.pulse','conversation.rename','conversation.seen',
   ...['learning','workflow','offer','ignoreFlow','trial','adoptTrial','routine','stopRoutine','feedback'].map(x=>'studio.'+x),
   ...['catalog','updates','batch-review','batch-apply','list','review','install','enable','disable','rollback','uninstall','run','send'].map(x=>'plugin.external-'+x),
   ...['list','show','result','post','share','cancel','revoke','retry','resume'].map(a=>'dispatch.'+a),
-  ...['list','show','edit','history','version','rollback','logs','search','sync','policy','backfill','night'].map(a=>'library.'+a),
+  ...['list','show','edit','history','version','rollback','logs','search','sync','policy','backfill','night','support-index','support-show','support-search'].map(a=>'library.'+a),
   ...['learn','save','history','enable','disable','import','export','rollback','run','retry','schedule','unschedule','grant','revoke','join','leave','write','models','material','result'].map(a=>'fleet.'+a),
-  ...['list','windows','preview','start','resume','show','view','approve','accept','share','replan','stop','cancel','install','launch','virtual','launch-noca','remove','disconnect','open','focus'].map(x=>'computer.'+x),
+  ...['list','windows','preview','start','resume','show','view','approve','accept','share','replan','stop','cancel','install','launch','virtual','launch-noca','remove','disconnect','open','focus','executor-enable','executor-disable','grant-phone','revoke-phone'].map(x=>'computer.'+x),
   ...['list','goal','tracks','follow','hold','unhold','end','diagnose','improve','compare','adopt','mute','inbox','attention','snooze','dismiss','approve','share','lesson','files','preview','submit','write','draft','models','enqueue','show','resume','cancel','save','run','team','reflect','auto','pause','install','enable','disable','rollback','remove'].map(x=>'studio.'+x),
   ...['status','approve','deny','forward','cancel','run','inbox','inspect','read','policy','defer','resume','dismiss'].map(x=>'work.'+x),
   ...['inbox','history','reply','setup-state','setup-act','pair','poll','bind','refresh','attachment','inject','search','list','install','update','configure','enable','disable','uninstall','probe','tool','rollback','queue','retry'].map(x=>'plugin.'+x),
@@ -43,11 +46,18 @@ const operations = new Set([
   ...['list','add','show','cancel','resume'].map(x=>'plan.'+x),
   ...['status','policy','compact','rotate'].map(x=>'thread.'+x),...allowed.owner, 'login','configure','devices','grant','revoke',
   'cloud.login','cloud.status','cloud.logout','cloud.poll','cloud.cancel','cloud.bind','cloud.revoke','cloud.wallet',
-  'models.list','models.add','models.use','models.fallback','models.remove','models.discover','models.wallet'])
+  'models.list','models.add','models.use','models.fallback','models.remove','models.discover','models.wallet',
+  'publicremote.devices','publicremote.approve','publicremote.revoke','publicremote.reminders',
+  'publicremote.project','publicremote.projects',
+  'publicremote.enable','publicremote.disable','publicremote.prepare','publicremote.finish'])
 export const permitted = (role, op) => roles.includes(role) && allowed[role].includes(op)
 
 export function operation(route, body) {
-  const key = ['folders','runtime','mcp','dispatch','library','fleet','computer','studio','work','plugin','fact','plan','thread','power','backup','task','update','conversation','notes','cloud','models'].includes(route) ?
+  if(route==='agent-center'){
+    const op=typeof body?.action==='string'&&'agent-center.'+body.action
+    return operations.has(op)?op:'unknown'
+  }
+  const key = ['folders','runtime','mcp','dispatch','library','fleet','computer','studio','work','plugin','fact','plan','thread','power','backup','task','update','conversation','notes','cloud','models','publicremote'].includes(route) ?
     route + '.' + (typeof body.action === 'string' ? body.action : '') : route
   return operations.has(key) ? key : 'unknown'
 }
@@ -64,6 +74,17 @@ function safeFile(path) {
 
 // Separate from application snapshots: restoring an old backup must never
 // restore access credentials, remove revocations or roll back the audit log.
+export function activeDeviceCount(home){
+  const path=join(home,'web-access.sqlite')
+  for(const suffix of ['','-journal','-wal','-shm'])safeFile(path+suffix)
+  if(!lstatSync(path,{throwIfNoEntry:false}))return 0
+  const db=new DatabaseSync(path,{readOnly:true})
+  try{
+    db.exec('PRAGMA trusted_schema=OFF')
+    return db.prepare('SELECT count(*) n FROM devices WHERE revoked IS NULL AND expires>?').get(Date.now()).n
+  }finally{db.close()}
+}
+
 export class AccessStore {
   constructor(home, initialized = true) {
     if (!initialized) {

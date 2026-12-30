@@ -5,6 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {sandbox} from './fixture.mjs'
 import {Dispatch} from '../src/dispatch.mjs'
+import {currentActor,withActor} from '../src/runtime-authority.mjs'
 import {request} from '../src/ipc.mjs'
 import {operation,permitted} from '../src/web-access.mjs'
 
@@ -15,6 +16,20 @@ function fixture(t){
   return {tasks,d:new Dispatch(tasks,1)}
 }
 const confirm={confirm:true}
+test('a waiting phone message never inherits the owner that freed its lane',async t=>{
+  const {d}=fixture(t),hold=Promise.withResolvers()
+  const owner={kind:'owner'},paired={kind:'paired'}
+  const run=(key,fn)=>d.run({source:'remote',lane:'same-session',key},fn)
+  const first=withActor(owner,()=>run(1,()=>hold.promise))
+  await delay(1)
+  const second=withActor(paired,()=>run(2,()=>currentActor()))
+  const third=run(3,()=>currentActor())
+  await delay(1)
+  hold.resolve()
+  await first
+  assert.equal(await second,paired)
+  assert.equal(await third,undefined)
+})
 test('admission keeps per-session FIFO, promotes priority in another lane and reserves an urgent slot',async t=>{
   const {d}=fixture(t), order=[],hold=Promise.withResolvers()
   const push=(lane,key,priority)=>d.run({lane,key,priority,source:'plugin'},async ticket=>{

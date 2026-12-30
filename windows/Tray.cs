@@ -180,19 +180,18 @@ namespace OpenCoT {
             }
         }
 
-        static int Prepare(bool uninstall) {
+        static int Prepare() {
             if (!CloseUI(ManagerChannel)) return 2;
             var entries = InstanceLauncher.List();
-            if (uninstall) foreach (var item in entries) if (item.service) return 3;
             foreach (var item in entries) {
                 if (item.archived) continue;
-                int code = PrepareOne(item.home, uninstall);
+                int code = PrepareOne(item.home);
                 if (code != 0) return code;
             }
             return 0;
         }
         // Keep unrelated npm instances and independent SCM deployments intact.
-        static int PrepareOne(string home, bool uninstall) {
+        static int PrepareOne(string home) {
             var channel = ChannelFor(home);
             Signal("quit", channel);
             using (var gate = new Mutex(false, channel)) {
@@ -200,7 +199,9 @@ namespace OpenCoT {
                 catch (AbandonedMutexException) { }
                 try {
                     Instance state = Run("inspect", null, home);
-                    if (state.installed) return uninstall ? 3 : 0;
+                    // The native status check validates both the SCM account and
+                    // the Program Files image. Neither belongs to this UI tree.
+                    if (state.installed) return 0;
                     if (state.pid > 0) using (var worker = Process.GetProcessById(state.pid)) {
                         if (String.Equals(worker.MainModule.FileName, Node, StringComparison.OrdinalIgnoreCase)) {
                             Run("stop", null, home);
@@ -212,12 +213,43 @@ namespace OpenCoT {
             }
         }
 
+        // Desktop extensions contain JavaScript. Preview metadata without
+        // extracting or passing an untrusted file to the background service.
+        internal static string CotSummary(string path) {
+            var info = new FileInfo(path);
+            if (!String.Equals(info.Extension,".cot",StringComparison.OrdinalIgnoreCase) || info.Length > 64*1024*1024)
+                throw new InvalidDataException("请选择不超过 64 MiB 的 .cot 文件。");
+            using (var file = info.OpenRead())
+            using (var zip = new System.IO.Compression.ZipArchive(file, System.IO.Compression.ZipArchiveMode.Read)) {
+                var entry = zip.GetEntry("extension/package.json");
+                if (entry == null || entry.Length > 1024*1024) throw new InvalidDataException("COT 应用清单无效。");
+                using (var reader = new StreamReader(entry.Open(), Encoding.UTF8)) {
+                    var buffer = new char[1024*1024+1];
+                    int n = reader.ReadBlock(buffer,0,buffer.Length);
+                    if (n == buffer.Length) throw new InvalidDataException("COT 应用清单过大。");
+                    var m = new JavaScriptSerializer().DeserializeObject(new string(buffer,0,n)) as System.Collections.IDictionary;
+                    var c = m == null ? null : m["contributes"] as System.Collections.IDictionary;
+                    if (c == null || !(c["opencot"] is System.Collections.IDictionary))
+                        throw new InvalidDataException("此文件没有 COT 应用声明。");
+                    foreach (string key in new[]{"publisher","name","version"})
+                        if (!(m[key] is string) || !Regex.IsMatch((string)m[key],@"\A[\p{L}\p{N}._+-]{1,128}\z"))
+                            throw new InvalidDataException("应用发布者、名称或版本无效。");
+                    return m["publisher"] + "." + m["name"] + "  " + m["version"];
+                }
+            }
+        }
+
         [STAThread]
         public static int Main(string[] args) {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             string act = args.Length == 0 ? "--open" : args[0];
             try {
+                if (act == "--open-cot" && args.Length == 2) {
+                    MessageBox.Show(CotSummary(args[1]) + "\n\n这是 OpenCoT 桌面应用包。请使用 OpenCoT 桌面版打开并确认安装。\nAgent 仅预览清单，未执行应用代码。",
+                        "OpenCoT Agent · COT 应用包", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return 0;
+                }
                 if (DataRoot.Length < 4) throw new InvalidOperationException("请选择独立数据目录。");
                 if ((act == "--manager" && args.Length == 1) ||
                     (args.Length == 0 && File.Exists(Path.Combine(DataRoot,"instances.json"))))
@@ -245,9 +277,9 @@ namespace OpenCoT {
                 if (act == "--service-action" && args.Length == 4 && args[2] == Identity &&
                     args[3] == Convert.ToBase64String(Encoding.UTF8.GetBytes(Home))) return ControlService(args[1]);
                 if (args.Length > 1) throw new ArgumentException("无效参数。");
-                if (act == "--prepare-update" || act == "--prepare-remove") return Prepare(act == "--prepare-remove");
+                if (act == "--prepare-update" || act == "--prepare-remove") return Prepare();
                 if (act == "--quit") { Signal("quit"); return 0; }
-                if (act != "--open" && act != "--startup" && act != "--install-service" && act != "--chat" && act != "--pet" && act != "--start" && act != "--stop" && act != "--manage-service")
+                if (act != "--open" && act != "--startup" && act != "--install-service" && act != "--chat" && act != "--pet" && act != "--start" && act != "--stop" && act != "--manage-service" && !(act.StartsWith("--",StringComparison.Ordinal) && Tray.Page(act.Substring(2))))
                     throw new ArgumentException("请使用原 Windows 用户确认服务管理。");
                 using (var gate = new Mutex(false, Channel)) {
                     bool owned;
@@ -276,7 +308,12 @@ namespace OpenCoT {
         readonly EventWaitHandle install = new EventWaitHandle(false, EventResetMode.AutoReset, Agent.Channel + "install");
         readonly ToolStripItem status, toggle, petToggle;
         readonly PetController pet;
-        readonly string[] actions = { "chat","pet","start","stop","manage" };
+        static readonly string[] actions = { "chat","pet","start","stop","manage",
+            "page-agents","page-workbench","page-conversation","page-models","page-library",
+            "page-memory","page-security","page-maintenance","page-settings","page-experts" };
+        internal static bool Page(string command) {
+            return command.StartsWith("page-",StringComparison.Ordinal) && Array.IndexOf(actions,command)>=0;
+        }
         readonly EventWaitHandle[] requests;
         bool petStarted;
         Process console;
@@ -441,7 +478,7 @@ namespace OpenCoT {
                     }
                 }
                 if (cmd == "pet") { pet.Toggle(); return; }
-                if (cmd == "console" || cmd == "login" || cmd.StartsWith("chat ",StringComparison.Ordinal)) { await Browser(cmd=="console"?"open":cmd); return; }
+                if (cmd == "console" || cmd == "login" || Page(cmd) || cmd.StartsWith("chat ",StringComparison.Ordinal)) { await Browser(cmd=="console"?"open":cmd); return; }
                 if (cmd == "check") {
                     var update = await Run("check");
                     if (!update.available) Agent.Show("已是最新版本。当前安装版本 v" + Application.ProductVersion);

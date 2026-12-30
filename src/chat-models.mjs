@@ -70,7 +70,7 @@ function matches(profiles,target) {
 
 // Account routes use model IDs, never model-supplied URLs or credentials.
 // Derive short names for the picker without consuming local profile slots.
-export function accountSources(info,configured=[]) {
+export function accountSources(info,configured=[],desktop=false) {
   if (!info?.signedIn || !Array.isArray(info.models)) return []
   const names=new Set(configured.map(s=>s.name.toLowerCase()))
   const providers=new Set(configured.map(s=>s.providerId))
@@ -78,7 +78,7 @@ export function accountSources(info,configured=[]) {
   for (const model of new Set(info.models.slice(0,256))) {
     let source
     try {
-      source=validateSource({name:'cloud',model,auth:'account',accountId:info.accountId,baseUrl:platformURL})
+      source=validateSource({name:'cloud',model,auth:'account',accountId:info.accountId,baseUrl:platformURL,...(desktop?{desktop:true}:{})})
     } catch { continue }
     if (providers.has(source.providerId)) continue
     const alias=/^gpt-[\d.]+-([a-z]+)$/i.exec(model)?.[1]
@@ -99,6 +99,37 @@ export function accountSources(info,configured=[]) {
 export async function openChatModels(home,config,service,identity) {
   const {DatabaseSync}=await import('node:sqlite')
   return new ChatModels(new DatabaseSync(join(home,'chat-models.sqlite')),config,service,identity)
+}
+
+// A stopped service cannot query its Windows identity. Keep only the list of
+// model IDs last confirmed for the pinned provider. This never authorizes
+// inference: refresh() still checks the live service identity and entitlement.
+function serviceStamp(home) {
+  if (!home) return
+  const info=statSync(join(home,'runtime.agent-service.sqlite'),{throwIfNoEntry:false,bigint:true})
+  if(info?.isFile())return [info.ino,info.mtimeNs,info.size].join('/')
+}
+
+export async function serviceModelList(home,config) {
+  if (process.platform!=='win32'||!config) return
+  if (config.desktop) return
+  const candidates=account(config)?[config]:allSources(config).filter(s=>account(s)&&!s.desktop)
+  if (!candidates.length) return
+  let db
+  try {
+    const stamp=serviceStamp(home)
+    const path=join(home,'chat-models.sqlite')
+    if (!stamp||!statSync(path,{throwIfNoEntry:false})?.isFile()) return
+    const {DatabaseSync}=await import('node:sqlite')
+    db=new DatabaseSync(path,{readOnly:true})
+    db.exec('PRAGMA trusted_schema=OFF')
+    const row=db.prepare('SELECT provider, models FROM service_model_list WHERE stamp=?').get(stamp)
+    const source=candidates.find(s=>s.providerId===row?.provider)
+    if (!source) return
+    const info={signedIn:true,accountId:source.accountId,models:JSON.parse(row.models)}
+    return {...info,models:accountSources(info).map(s=>s.model)}
+  } catch { /* Older runtimes did not keep this optional model list. */ }
+  finally {db?.close()}
 }
 
 export class ChatModels {
@@ -136,7 +167,10 @@ export class ChatModels {
     this.db=db
     this.identity=identity
     this.scope=revision(config)+(service?':service':':user')
-    this.configured=allSources(config)
+    if (service&&config.desktop) throw Error('Windows 服务不能使用桌面 DEV 登录。')
+    // A dormant desktop profile must never borrow the Agent login, even
+    // when the two accounts happen to have the same ID and model name.
+    this.configured=allSources(config).filter(s=>!account(s)||!!s.desktop===!!config.desktop)
     this.profiles=this.configured
     this.primary=this.profiles[0]
     this.service=service
@@ -146,6 +180,7 @@ export class ChatModels {
         session TEXT PRIMARY KEY, scope TEXT NOT NULL, name TEXT NOT NULL, provider TEXT NOT NULL,
         delivery TEXT, receipt TEXT
       )`)
+    if (service) db.exec('CREATE TABLE IF NOT EXISTS service_model_list(slot INTEGER PRIMARY KEY CHECK(slot=1),provider TEXT,stamp TEXT,models TEXT)')
   }
   close(){ this.db.close() }
   async refresh(force=false) {
@@ -164,21 +199,48 @@ export class ChatModels {
     }
     if (!force && this.#stamp===stamp && Date.now()<this.#expires) return
     this.#refreshing=(async()=>{
-      let info
+      let info,owner
+      const desktop=this.primary.desktop
       try {
-        info=file && stamp===undefined?{signedIn:false}:await this.identity.command('status')
+        if (desktop) {
+          // Authorization for pairing and existing project sessions remains
+          // with the Agent identity. The desktop account is only a payer.
+          if (file&&stamp!==undefined) {
+            try {owner=await this.identity.command('status')} catch {}
+          } else owner={signedIn:false}
+          info=await this.identity.desktop(this.primary.accountId)
+          if (info?.signedIn&&info.accountId!==this.primary.accountId) info={signedIn:false}
+        } else {
+          info=file && stamp===undefined?{signedIn:false}:await this.identity.command('status')
+          owner=info
+        }
       } catch { info=null }
       this.problem=!info || (info.signedIn&&!Array.isArray(info.models))?'暂时无法获取账户模型列表。':
-        !info.signedIn && this.configured.some(account)?'请重新登录 OpenCoT ID。':''
+        !info.signedIn && this.configured.some(account)?desktop?'请在桌面 DEV 版登录原绑定账号。':'请重新登录 OpenCoT ID。':''
       const primary=account(this.primary)
       const matches=info?.signedIn&&(!primary||this.primary.accountId===info.accountId)
-      const name=info?.displayName
+      if (this.service && primary) {
+        try {
+          const stamp=serviceStamp(this.identity.home)
+          if (!matches || !stamp || !Array.isArray(info.models)) {
+            this.db.exec('DELETE FROM service_model_list')
+          } else {
+            const ids=JSON.stringify(accountSources(info).map(s=>s.model))
+            this.db.prepare(`INSERT INTO service_model_list VALUES(1,?,?,?)
+              ON CONFLICT(slot) DO UPDATE SET provider=excluded.provider,stamp=excluded.stamp,models=excluded.models
+              WHERE provider<>excluded.provider OR stamp<>excluded.stamp OR models<>excluded.models`)
+              .run(this.primary.providerId,stamp,ids)
+          }
+        } catch { /* A cache failure must not prevent live conversation. */ }
+      }
+      const name=owner?.displayName
       this.ownerName=matches&&typeof name==='string'&&/^[^@<>\p{C}]{1,32}$/u.test(name)?name.trim():''
       this.loginNeeded=primary&&!!info&&!matches
       this.accountOffline=primary&&!info
-      this.onAccount?.()
+      // A transient transport failure must not be interpreted as a logout.
+      this.onAccount?.(owner ? owner.signedIn ? owner.accountId : null : undefined)
       this.#inputs=info?.inputs??{}
-      const discovered=accountSources(info,this.configured)
+      const discovered=accountSources(info,this.configured,desktop)
       this.#allowed=new Set(discovered.map(s=>s.providerId))
       for (const s of this.configured) {
         if (account(s)&&info?.signedIn&&info.accountId===s.accountId&&Array.isArray(info.models)&&info.models.includes(s.model)) {
@@ -187,13 +249,14 @@ export class ChatModels {
       }
       this.profiles=[...this.configured,...discovered]
       this.#stamp=stamp
-      this.#expires=Date.now()+(this.problem?5000:60000)
+      this.#expires=Date.now()+(this.problem?5000:desktop?30000:60000)
     })()
     try { await this.#refreshing } finally { this.#refreshing=undefined }
   }
   // Never try the primary environment key on an unrelated endpoint.
   supported(s) {
-    if (account(s)) return this.#allowed.has(s.providerId) && (!this.service || (account(this.primary)&&s.accountId===this.primary.accountId))
+    if (account(s)) return !!s.desktop===!!this.primary.desktop&&this.#allowed.has(s.providerId) &&
+      (!this.service || (account(this.primary)&&s.accountId===this.primary.accountId))
     if (s===this.primary) return true
     if (s.auth==='none') return true
     if (s.auth==='env') return false
@@ -212,7 +275,38 @@ export class ChatModels {
     return {name:source?.name,model:source?.model,inputs:this.inputs(source),custom,unavailable:!!unavailable,primary:this.primary.model,
       problem:this.problem||undefined,choices:this.profiles.filter(s=>this.supported(s)).map(s=>({name:s.name,model:s.model,kind:sourceKind(s),inputs:this.inputs(s)}))}
   }
+  // The desktop workbench may only switch within the same signed-in
+  // account. Changes of payer or endpoint still require console confirmation.
+  accountPicker(session) {
+    const {source,custom,unavailable}=this.current(session)
+    const active=source??this.primary
+    if (!account(active)) return
+    const choices=this.profiles.filter((s,i,all)=>account(s)&&s.accountId===active.accountId&&this.supported(s)
+      &&all.findIndex(p=>p.providerId===s.providerId)===i)
+      .map(s=>({id:s.providerId,model:s.model,primary:s===this.primary}))
+    return {id:unavailable?'':active.providerId,custom,choices,desktop:!!active.desktop}
+  }
+  // Display metadata only. Do not export endpoint URLs, account IDs, keys or
+  // the inactive provider catalog into a chat window.
+  workbenchModel(session) {
+    const {source,custom,unavailable}=this.current(session)
+    return {model:source?.model,kind:source&&sourceKind(source),custom,unavailable:!!unavailable}
+  }
+  selectAccount(session,id) {
+    const picker=this.accountPicker(session)
+    const choice=picker?.choices.find(s=>s.id===id)
+    const target=choice&&this.profiles.find(s=>s.providerId===choice.id)
+    if (!target) throw Error('该账号模型已不可用，请刷新后重试。')
+    this.#pending.delete(session)
+    this.#saveSelection(session,target,choice.primary)
+    return this.accountPicker(session)
+  }
+  #saveSelection(session,target,reset,delivery,reply) {
+    this.db.prepare('INSERT OR REPLACE INTO chat_models(session,scope,name,provider,delivery,receipt) VALUES(?,?,?,?,?,?)')
+      .run(session,this.scope,reset?'':target.name,reset?'':target.providerId,delivery??null,delivery?reply:null)
+  }
   async prepare(core,source) {
+    if (account(source)&&(source.desktop||this.primary.desktop)&&!this.supported(source)) throw Error('桌面 DEV 账号或模型已不可用。')
     if (source===this.primary) return core.config
     if (account(source)) return source
     if (this.service && source.auth==='stored') return {...source,auth:'env',providerId:source.providerId+'-svc'}
@@ -248,7 +342,7 @@ export class ChatModels {
     if (cmd.action!=='cancel') await this.refresh(true)
     const {source,custom,unavailable}=this.current(session)
     const choices=this.profiles.filter(s=>this.supported(s))
-    const list=()=>[...choices.map(s=>label(s)+'（'+({account:'账户',token:'独立 Token',byok:'BYOK'})[sourceKind(s)]+'）'+(s===source?' ✓ 当前':'')),
+    const list=()=>[...choices.map(s=>label(s)+'（'+({account:'账户',desktop:'桌面 DEV 账号',token:'独立 Token',byok:'BYOK'})[sourceKind(s)]+'）'+(s===source?' ✓ 当前':'')),
       this.problem].filter(Boolean).join('\n')
     if (cmd.action==='list') return '当前会话可选模型（'+choices.length+' 个）\n'+list()+
       (choices.length?'\n说“切换到 '+(choices.find(s=>s!==source)??choices[0]).name+'”即可选择。':'')+
@@ -285,8 +379,7 @@ export class ChatModels {
       await this.prepare(core,target)
     } catch {return '模型凭据或服务暂不可用。当前会话未切换，请检查本机配置。'}
     const reply=(reset?'此会话已恢复跟随主模型 ':'此会话已切换到 ')+label(target)+'。从下一条消息生效。'
-    this.db.prepare('INSERT OR REPLACE INTO chat_models(session,scope,name,provider,delivery,receipt) VALUES(?,?,?,?,?,?)')
-      .run(session,this.scope,reset?'':target.name,reset?'':target.providerId,delivery??null,delivery?reply:null)
+    this.#saveSelection(session,target,reset,delivery,reply)
     return reply
   }
 }

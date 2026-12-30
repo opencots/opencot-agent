@@ -139,7 +139,7 @@ async function attempt(studio,core,row,job,i,part,save,check){
     check()
     ensure(r.calls.length<r.limit-(part.reserve||0),exhausted)
     const engines=studio.plugins.engines
-    ensure(engines,'请在本机普通实例核对运行时。')
+    ensure(engines,'请在本机核对执行引擎。')
     engines.verify(ref)
     const entry={step:i,stage,phase:part.phase,role:part.role,name:ref.id,model:ref.model,fallback:false,
       status:'started',engine:ref.kind,sha256:ref.sha256,grant:ref.grant}

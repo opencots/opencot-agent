@@ -116,7 +116,13 @@ pub enum LlmEvent {
     /// every producer and consumer of the stream keeps compiling, and so the
     /// numbers can be emitted the moment the provider reports them instead of
     /// being reconstructed later from a merged message.
-    Usage { usage: LlmUsage },
+    Usage {
+        usage: LlmUsage,
+        // Only the host's fixed-origin account adapter may attach this.
+        // Never accept receipts from deserialized events or model metadata.
+        #[serde(skip)]
+        account_debit: Option<Value>,
+    },
     Completed,
 }
 

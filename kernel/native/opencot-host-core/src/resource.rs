@@ -50,6 +50,7 @@ fn is_binary_extension(path: &Path) -> bool {
 pub fn route(state: &mut HostState, method: &str, params: &Value) -> Option<Result<Value, Value>> {
     let result = match method {
         "workspace.open" => workspace_open(state, params),
+        "workspace.list" => workspace_list(state),
         "resource.list" => resource_list(state, params),
         "resource.open" => resource_open(state, params),
         "resource.reconcile" => resource_reconcile(state, params),
@@ -188,39 +189,90 @@ fn workspace_metadata_root_path(root: &Path) -> String {
     root.to_string_lossy().replace('\\', "/")
 }
 
+// Lock a stable sibling: atomic replacement of workspace.json changes its inode.
+fn registration_lock(root: &Path) -> Result<fs::File, Value> {
+    let dir = root.join(WORKSPACE_METADATA_DIRECTORY);
+    fs::create_dir_all(&dir).map_err(|e| storage(e).unwrap_err())?;
+    if normalize_path(&dir)? != dir {
+        return Err(invalid("workspace metadata directory cannot be redirected").unwrap_err());
+    }
+    let lock = dir.join("workspace.lock");
+    if lock.is_symlink() || workspace_metadata_path(root).is_symlink() {
+        return Err(invalid("workspace registration cannot be a symbolic link").unwrap_err());
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)
+        .map_err(|e| storage(e).unwrap_err())?;
+    file.try_lock().map_err(|_| {
+        conflict_with_details(
+            "工作区正在由另一个进程登记，请稍后重试",
+            json!({"reason":"workspace_busy"}),
+        )
+        .unwrap_err()
+    })?;
+    Ok(file)
+}
+
+fn read_metadata(root: &Path) -> Result<Value, Value> {
+    match fs::read_to_string(workspace_metadata_path(root)) {
+        Ok(contents) => serde_json::from_str::<Value>(&contents)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| storage("invalid .opencot/workspace.json").unwrap_err()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(storage(e).unwrap_err()),
+    }
+}
+
+fn registration_conflict() -> Value {
+    conflict_with_details(
+        "工作区已由其他实例管理或登记信息不一致，请使用原实例打开，或选择其他目录。",
+        json!({"reason":"workspace_ownership"}),
+    )
+    .unwrap_err()
+}
+
+pub(crate) fn check_registration(
+    conn: &rusqlite::Connection,
+    workspace: &str,
+    root: &Path,
+) -> Result<(), Value> {
+    let registration: Option<String> = conn
+        .query_row(
+            "SELECT registration_id FROM workspace_claims WHERE workspace_id=?1",
+            [workspace],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| storage(e).unwrap_err())?;
+    if registration.is_some() {
+        let dir = root.join(WORKSPACE_METADATA_DIRECTORY);
+        if normalize_path(&dir)? != dir || workspace_metadata_path(root).is_symlink() {
+            return Err(registration_conflict());
+        }
+    }
+    let metadata = read_metadata(root)?;
+    if metadata.get("registrationId") != registration.map(Value::String).as_ref()
+        || metadata.get("id").is_some_and(|id| id != workspace)
+    {
+        return Err(registration_conflict());
+    }
+    Ok(())
+}
+
 fn ensure_workspace_metadata(
     root: &Path,
     workspace_id: &str,
     name: &str,
     now: i64,
+    registration: &str,
+    mut metadata: Value,
 ) -> Result<(), Value> {
     let path = workspace_metadata_path(root);
-    let directory = path
-        .parent()
-        .ok_or_else(|| storage("workspace metadata has no parent directory").unwrap_err())?;
-    fs::create_dir_all(directory).map_err(|error| {
-        storage(format!(
-            "cannot create workspace metadata directory {}: {error}",
-            directory.display()
-        ))
-        .unwrap_err()
-    })?;
-
-    let mut metadata = match fs::read_to_string(&path) {
-        Ok(contents) => serde_json::from_str::<Value>(&contents)
-            .ok()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({})),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
-        Err(error) => {
-            return Err(storage(format!(
-                "cannot read workspace metadata {}: {error}",
-                path.display()
-            ))
-            .unwrap_err())
-        }
-    };
-
+    metadata["registrationId"] = json!(registration);
     let object = metadata
         .as_object_mut()
         .ok_or_else(|| storage("workspace metadata must be a JSON object").unwrap_err())?;
@@ -601,7 +653,7 @@ fn workspace_row(
     state: &HostState,
     workspace_id: &WorkspaceId,
 ) -> Result<(String, PathBuf), Value> {
-    state
+    let row: (String, PathBuf) = state
         .runtime
         .query_row(
             "SELECT id, root_path FROM workspaces WHERE id=?1",
@@ -610,7 +662,9 @@ fn workspace_row(
         )
         .optional()
         .map_err(|error| storage(error).unwrap_err())?
-        .ok_or_else(|| not_found(format!("workspace {} not found", workspace_id)).unwrap_err())
+        .ok_or_else(|| not_found(format!("workspace {} not found", workspace_id)).unwrap_err())?;
+    check_registration(&state.runtime, &row.0, &row.1)?;
+    Ok(row)
 }
 
 fn resource_path(state: &HostState, resource: &ResourceState) -> Result<(PathBuf, PathBuf), Value> {
@@ -767,43 +821,95 @@ fn workspace_open(state: &mut HostState, params: &Value) -> Result<Value, Value>
         .optional()
         .map_err(|error| storage(error).unwrap_err())?;
 
-    if let Some((existing_id, existing_root)) = existing_by_root {
-        state
-            .runtime
-            .execute(
-                "UPDATE workspaces SET name=?1, updated_at=?2 WHERE id=?3",
-                params![name, now, existing_id],
-            )
-            .map_err(|error| storage(error).unwrap_err())?;
-        ensure_workspace_metadata(&root, &existing_id, &name, now)?;
-        return Ok(json!({
-            "workspace": {
-                "id": existing_id,
-                "name": name,
-                "rootPath": existing_root,
-                "uri": file_uri(&root)
-            }
-        }));
+    let _lock = registration_lock(&root)?;
+    let metadata = read_metadata(&root)?;
+    // A pre-registration workspace is upgraded only by a database already
+    // tracking its canonical path. A foreign client knowing its old id is
+    // insufficient evidence of ownership.
+    if existing_by_root.is_none() && metadata.get("id").is_some() {
+        return Err(registration_conflict());
     }
-
-    let workspace_id = requested_workspace_id.unwrap_or_else(|| Uuid::new_v4().to_string());
-    ensure_workspace_metadata(&root, &workspace_id, &name, now)?;
-    state
+    // A requested id is a hint on first open. Inside the owning database
+    // the canonical root keeps its existing id, including across renames.
+    let workspace_id = existing_by_root
+        .as_ref()
+        .map(|(id, _)| id.clone())
+        .or(requested_workspace_id)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    if metadata.get("id").is_some_and(|v| v != &workspace_id) {
+        return Err(registration_conflict());
+    }
+    let tx = state
         .runtime
-        .execute(
+        .transaction()
+        .map_err(|e| storage(e).unwrap_err())?;
+    let claim: Option<String> = tx
+        .query_row(
+            "SELECT registration_id FROM workspace_claims WHERE workspace_id=?1",
+            [&workspace_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| storage(e).unwrap_err())?;
+    let registration = match (claim, metadata.get("registrationId")) {
+        (Some(own), Some(on_disk)) if on_disk == &own && existing_by_root.is_some() => own,
+        // Recovery after the database commit but before the metadata rename.
+        (Some(own), None) if existing_by_root.is_some() => own,
+        (None, None) => Uuid::new_v4().to_string(),
+        _ => return Err(registration_conflict()),
+    };
+    if existing_by_root.is_some() {
+        tx.execute(
+            "UPDATE workspaces SET name=?1, updated_at=?2 WHERE id=?3",
+            params![name, now, workspace_id],
+        )
+        .map_err(|e| storage(e).unwrap_err())?;
+    } else {
+        tx.execute(
             "INSERT INTO workspaces (id,name,root_path,created_at,updated_at)
-             VALUES (?1,?2,?3,?4,?4)",
+            VALUES (?1,?2,?3,?4,?4)",
             params![workspace_id, name, root_path, now],
         )
-        .map_err(|error| storage(error).unwrap_err())?;
-    Ok(json!({
-        "workspace": {
-            "id": workspace_id,
-            "name": name,
-            "rootPath": root_path,
-            "uri": file_uri(&root)
-        }
-    }))
+        .map_err(|_| registration_conflict())?;
+    }
+    tx.execute(
+        "INSERT INTO workspace_claims(workspace_id,registration_id) VALUES (?1,?2)
+                ON CONFLICT(workspace_id) DO NOTHING",
+        params![workspace_id, registration],
+    )
+    .map_err(|e| storage(e).unwrap_err())?;
+    crate::agents::identity::migrate(&tx, &workspace_id, &root)
+        .map_err(|e| storage(e).unwrap_err())?;
+    // Persist the claim before publishing its token. The sibling lock is
+    // held through both operations so a failed write can be retried.
+    tx.commit().map_err(|e| storage(e).unwrap_err())?;
+    ensure_workspace_metadata(&root, &workspace_id, &name, now, &registration, metadata)?;
+    Ok(json!({"workspace": {
+        "id": workspace_id, "name": name, "rootPath": root_path, "uri": file_uri(&root)
+    }}))
+}
+
+fn workspace_list(state: &HostState) -> Result<Value, Value> {
+    let mut stmt = state
+        .runtime
+        .prepare(
+            "SELECT w.id,w.name,w.root_path FROM workspaces w JOIN workspace_claims c
+         ON c.workspace_id=w.id ORDER BY w.updated_at DESC, w.id",
+        )
+        .map_err(|e| storage(e).unwrap_err())?;
+    let rows = stmt
+        .query_map([], |row| {
+            let path: String = row.get(2)?;
+            Ok(
+                json!({"id":row.get::<_,String>(0)?, "name":row.get::<_,String>(1)?,
+                  "rootPath":path, "uri":file_uri(Path::new(&path))}),
+            )
+        })
+        .map_err(|e| storage(e).unwrap_err())?;
+    let workspaces = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| storage(e).unwrap_err())?;
+    Ok(json!({"workspaces":workspaces}))
 }
 
 fn resource_list(state: &mut HostState, params: &Value) -> Result<Value, Value> {

@@ -8,18 +8,28 @@ import { DatabaseSync } from 'node:sqlite'
 import { evaluate, health } from '../src/health.mjs'
 import { dailyBackup, listBackups } from '../src/backup.mjs'
 import { mailbox } from '../src/mailbox.mjs'
+import { request } from '../src/ipc.mjs'
 import { sandbox } from './fixture.mjs'
 
 test('WAL backup restores sessions, notes and task history without overwriting project files', async t => {
   const { run, home, init, calls } = await sandbox(t)
   await run(init)
   await run(['start'])
+  const reviewEnabled = async () => (await request(home, 'library', { action: 'skill-status' })).review.enabled
+  assert.equal(await reviewEnabled(), true)
   await run(['chat', 'before-backup'])
   const task = await run(['task', 'add', '--message', 'saved result', '--every', '1h'])
   await run(['task', 'run', task.id])
   await wait(1100)
   await run(['memory', 'add', 'before-note'])
+  const live=new DatabaseSync(join(home,'tasks.sqlite'))
+  try{
+    live.prepare("INSERT INTO change_points VALUES('profile','id','project','pending',?,'local only')").run(Date.now()+60000)
+    live.exec("INSERT INTO project_changes(profile,id,state) VALUES('profile','id','verifying')")
+  }finally{live.close()}
   const item = await run(['backup', 'create'])
+  const copy=new DatabaseSync(join(item.path,'tasks.sqlite'),{readOnly:true})
+  try{assert.equal(copy.prepare('SELECT count(*) AS n FROM change_points').get().n,0)}finally{copy.close()}
   assert.ok(item.files.includes('runtime.sqlite'))
   assert.ok(!item.files.includes('control.json'))
   assert.equal((await run(['backup', 'verify', item.id])).verified, item.id)
@@ -32,10 +42,13 @@ test('WAL backup restores sessions, notes and task history without overwriting p
   await writeFile(path, 'current document')
   await run(['stop'])
   const result = await run(['backup', 'restore', item.id, '--confirm'])
+  const restored=new DatabaseSync(join(home,'tasks.sqlite'),{readOnly:true})
+  try{assert.equal(restored.prepare("SELECT state FROM project_changes WHERE id='id'").get().state,'unknown')}finally{restored.close()}
   assert.equal(result.restored, item.id)
   assert.ok((await readFile(join(result.previous, 'config.json'))).length)
   assert.equal(await readFile(path, 'utf8'), 'current document')
   await run(['start'])
+  assert.equal(await reviewEnabled(), false)
   const notes = JSON.stringify(await run(['memory', 'list']))
   assert.match(notes, /before-note/)
   assert.doesNotMatch(notes, /after-note/)

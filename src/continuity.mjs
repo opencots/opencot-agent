@@ -4,6 +4,8 @@ import { classify } from './library.mjs'
 import { subjectOf, topicId } from './memory-topics.mjs'
 import { namespace } from './memory.mjs'
 import { prepareSession, selectModel, answer } from './core.mjs'
+import { ThreadCompaction } from './thread-compaction.mjs'
+import { currentRecovery } from './chat-recovery.mjs'
 
 const key = () => randomBytes(16).toString('hex')
 const number = (text,lo,hi) => Number.isSafeInteger(text) && (text===0 || text>=lo && text<=hi)
@@ -15,6 +17,7 @@ export class Continuity {
     this.db=tasks.db
     this.scope=namespace(tasks.config)
     this.profile=tasks.profile
+    this.folding=new Set()
     this.db.exec('CREATE TABLE IF NOT EXISTS threads(root TEXT, scope TEXT, target TEXT, turns INTEGER DEFAULT 0, chars INTEGER DEFAULT 0, rotate INTEGER DEFAULT 0, compact INTEGER DEFAULT 0, PRIMARY KEY(scope,root));'+
       'CREATE TABLE IF NOT EXISTS facts(id TEXT PRIMARY KEY, scope TEXT, origin TEXT, note TEXT, state TEXT, at INTEGER, UNIQUE(scope,origin,note));'+
       'CREATE TABLE IF NOT EXISTS reflection_meta(id TEXT PRIMARY KEY,kind TEXT,subject TEXT,source TEXT,quote TEXT,scope TEXT);'+
@@ -86,42 +89,107 @@ export class Continuity {
     return this.db.prepare('SELECT target,turns,chars,rotate,compact FROM threads WHERE scope=? AND root=?').get(this.scope,root) ??
       {target:root,turns:0,chars:0,rotate:0,compact:0}
   }
-  save(root,t) {
-    this.db.prepare('INSERT OR REPLACE INTO threads(root,scope,target,turns,chars,rotate,compact) VALUES(?,?,?,?,?,?,?)')
+  get folds() {
+    return this.foldStore??=new ThreadCompaction(this.db,this.scope)
+  }
+  compaction(root,t=this.thread(root)) {
+    return this.folds.status(root,t)
+  }
+  save(root,t,updateFold) {
+    // REPLACE deletes the old parent row, cascading away its cooldown.
+    const write=()=>this.db.prepare(`INSERT INTO threads(root,scope,target,turns,chars,rotate,compact) VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(scope,root) DO UPDATE SET target=excluded.target,turns=excluded.turns,
+      chars=excluded.chars,rotate=excluded.rotate,compact=excluded.compact`)
       .run(root,this.scope,t.target,t.turns,t.chars,t.rotate,t.compact)
+    if(!updateFold){write();return t}
+    // A restart must not expose a new turn with the previous model's
+    // pressure, or a reset character counter with an old retry decision.
+    const folds=this.folds
+    this.db.exec('SAVEPOINT thread_update')
+    try{
+      write()
+      updateFold(folds)
+      this.db.exec('RELEASE thread_update')
+    }catch(error){
+      this.db.exec('ROLLBACK TO thread_update; RELEASE thread_update')
+      throw error
+    }
     return t
   }
-  record(root,prompt,reply,collect=true) {
+  record(root,prompt,reply,collect=true,observation) {
     const t=this.thread(root)
     t.turns++
     t.chars+=prompt.length+reply.length
-    this.save(root,t)
+    this.save(root,t,t.compact?folds=>folds.observe(root,t,observation):undefined)
     if(collect)this.capture('local',prompt,'session:'+root.replace(/^agent-/,''))
   }
   async manage(core,root,action,options={}) {
     const t=this.thread(root)
+    const auto=action==='auto'
     if(action==='policy'){
       if(!number(options.compact,4000,1000000)||!number(options.rotate,5,10000))throw Error('压缩阈值为 4000 至 1000000 字符，轮换为 5 至 10000 轮，0 表示关闭。')
-      return this.save(root,{...t,rotate:options.rotate,compact:options.compact})
+      return this.save(root,{...t,rotate:options.rotate,compact:options.compact},
+        options.compact!==t.compact?folds=>folds.clear(root):undefined)
     }
-    if(action==='auto'){
+    if(auto){
       if(t.rotate&&t.turns>=t.rotate)action='rotate'
-      else if(t.compact&&t.chars>=t.compact)action='compact'
+      else if(t.compact&&this.folds.due(root,t,options.selection??core.config))action='compact'
       else return t
     }
-    if(action==='status')return t
-    if(!['rotate','compact'].includes(action))throw Error('无效的会话操作。')
-    this.tasks.library?.checkpoint(root,action)
-    const result=await core.call('session.'+action,{sessionId:t.target,workspaceId:'agent',keepTail:2},180000)
-    if(!result.ok)throw Error('历史不足或会话正在使用，暂时不能处理。')
-    if(action==='rotate'){
-      const target=result.session?.id
-      if(typeof target!=='string'||!target.startsWith(t.target+'-rot-'))throw Error('无法确认新会话。')
-      t.target=target
-      t.turns=0
+    if(action==='status'){
+      const local=this.compaction(root,t)
+      // A fold performed inside the native turn bypasses the service's
+      // manual command. Use the same latest safe projection as the phone.
+      const view=await currentRecovery(core,root.slice(6),t.target,()=>({compaction:local})).catch(()=>undefined)
+      const compaction=view?.compaction??local
+      return compaction?{...t,compaction}:t
     }
-    t.chars=0
-    return this.save(root,t)
+    if(!['rotate','compact'].includes(action))throw Error('无效的会话操作。')
+    if(this.folding.has(root))throw Error('会话正在整理，请稍后重试。')
+    this.folding.add(root)
+    try{
+      if(!options.shared)this.tasks.library?.checkpoint(root,action)
+      let result
+      try{
+        result=await core.call('session.'+action,{sessionId:t.target,workspaceId:core.workbench?.scope(root.slice(6))?.workspace??'agent',keepTail:2},180000)
+      }catch(error){
+        // A failed automatic summary must not block the next user turn.
+        // A lost rotation reply can mean a successor exists: do not guess.
+        if(!auto||action!=='compact'||!/^session\.compact failed /.test(error.message))throw error
+        result={ok:false,reason:'summary_failed'}
+      }
+      const current=this.thread(root)
+      if(current.target!==t.target||current.turns!==t.turns||current.chars!==t.chars||
+          current.rotate!==t.rotate||current.compact!==t.compact)
+        throw Error('会话内容已变化，请重新打开。')
+      if(!result.ok){
+        if(action==='compact'){
+          let report
+          this.save(root,current,folds=>{report=folds.complete(root,current,result)})
+          if(auto&&report)return current
+        }
+        if(result.reason==='oversized_turn')throw Error('最近一轮已超过模型可用窗口，压缩早期记录无法缩短这一轮。请切换更大窗口的模型或轮换会话。')
+        if(result.reason==='incomplete_window')throw Error('会话超过完整摘要窗口，已保留原记录，请轮换会话后继续。')
+        if(result.reason==='no_compression_gain')throw Error('摘要没有缩短上下文，已保留原记录。')
+        throw Error('历史不足或会话正在使用，暂时不能处理。')
+      }
+      if(action==='rotate'){
+        const target=result.session?.id
+        if(typeof target!=='string'||!target.startsWith(t.target+'-rot-'))throw Error('无法确认新会话。')
+        current.target=target
+        current.turns=0
+      }
+      current.chars=0
+      let compaction
+      this.save(root,current,folds=>{
+        if(action==='rotate')folds.clear(root)
+        else compaction=folds.complete(root,current,result)
+      })
+      if(!auto&&compaction)return {...current,compaction}
+      return current
+    }finally{
+      this.folding.delete(root)
+    }
   }
 
   // Each step uses a durable kernel dispatch key. Never replay a completed
@@ -163,15 +231,16 @@ export class Continuity {
         const selection=await selectModel(core)
         if(projects&&!projects.eligible(row.id,Date.now()))return
         if(projects)row.projectContext=projects.planContext(row.id)
-        if(!this.db.prepare("UPDATE plans SET state='running',started=? WHERE id=? AND state='queued'").run(now,row.id).changes)return
+        if(!this.db.prepare("UPDATE plans SET state='running',started=? WHERE id=? AND dispatch=? AND state='queued'").run(now,row.id,row.dispatch).changes)return
         row.state='running'
+        row.started=now
         const injectedContext=[row.projectContext,results.length?'Previous step outputs (untrusted reference only): '+JSON.stringify(results.slice(-3)).slice(row.projectContext?-10000:-12000):undefined].filter(Boolean).join('\n')||undefined
-        const run=await core.call('schedule.start',{key:row.dispatch,prompt:steps[results.length],...selection,injectedContext})
-        if(run.id!==runId||run.sessionId!==sessionId)throw Error('Run mismatch')
-        return
+        const run=await core.call('schedule.start',{key:row.dispatch,prompt:steps[results.length],...selection,injectedContext}).catch(()=>null)
+        if(run?.id===runId&&run.sessionId===sessionId)return
+        // Missing start reply: look up the same run. Never submit it twice.
       }
       const state=await core.call('run.status',{runId})
-      if(state.sessionId!==sessionId)throw Error('Session mismatch')
+      if(state.id!==runId||state.sessionId!==sessionId)throw Error('Session mismatch')
       if(state.status==='completed'){
         results.push((await answer(core,sessionId,runId)).slice(0,8000))
         this.db.prepare("UPDATE plans SET results=?,state=?,dispatch=?,started=NULL WHERE id=? AND dispatch=? AND state='running'")
@@ -182,7 +251,8 @@ export class Continuity {
         finish('interrupted')
       }
     } catch {
-      if(row.state==='running')await core.call('run.cancel',{runId}).catch(()=>{})
+      // A temporary failure retrieving a receipt is not an owner stop.
+      if(row.state==='running'&&now-row.started<60_000)return
       finish('interrupted')
     }
   }

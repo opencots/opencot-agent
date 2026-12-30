@@ -1,0 +1,166 @@
+{
+  "schema": 1,
+  "contracts": {
+    "projectPlan": 1,
+    "jointReceipt": 1,
+    "projectProgress": 1,
+    "routeChecks": 1,
+    "leadDispatch": 1,
+    "leadDevelopment": 1,
+    "accountReconciliation": 1
+  },
+  "cases": [
+    {
+      "name": "projectPlan",
+      "request": {
+        "op": "plan",
+        "version": 2,
+        "contractVersion": 1,
+        "title": "验收目标",
+        "engine": "suite"
+      },
+      "receipt": {
+        "contractVersion": 1,
+        "planned": false,
+        "cards": [],
+        "jobs": [
+          {
+            "state": "running"
+          }
+        ]
+      }
+    },
+    {
+      "name": "projectPlan",
+      "request": {
+        "op": "answer",
+        "contractVersion": 1,
+        "id": "card",
+        "questionId": "q",
+        "answer": "仅检查已有输入"
+      },
+      "receipt": {
+        "contractVersion": 1,
+        "jobs": [
+          {
+            "state": "running"
+          }
+        ]
+      }
+    },
+    {
+      "name": "jointReceipt",
+      "request": {
+        "op": "joint-run",
+        "requestId": "6fa7c816-5449-480c-92fa-184dabb37581",
+        "contractVersion": 1
+      },
+      "receipt": {
+        "contractVersion": 1,
+        "joint": {
+          "verified": false,
+          "state": "running",
+          "runs": 1
+        }
+      }
+    },
+    {
+      "name": "routeChecks",
+      "request": {
+        "op": "route-preview",
+        "uid": "dev",
+        "contractVersion": 1
+      },
+      "receipt": {
+        "contractVersion": 1,
+        "routeCheck": {
+          "uid": "dev",
+          "verified": false,
+          "locallyReady": true
+        }
+      }
+    },
+    {
+      "name": "projectProgress",
+      "request": {
+        "action": "list"
+      },
+      "receipt": {
+        "projectProgress": {
+          "version": 1,
+          "items": [
+            {
+              "session": "one",
+              "reference": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "review",
+              "counts": {
+                "queued": 0,
+                "running": 0,
+                "review": 1,
+                "accepted": 0,
+                "cancelled": 0,
+                "failed": 0,
+                "interrupted": 0,
+                "blocked": 0,
+                "other": 0
+              },
+              "conflicts": 0,
+              "pending": 0,
+              "updated": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "legacy",
+      "request": {
+        "op": "history"
+      },
+      "receipt": {
+        "rounds": []
+      }
+    },
+    {
+      "name": "leadDispatch",
+      "request": {
+        "op": "lead-run",
+        "contractVersion": 1,
+        "title": "检查当前交付",
+        "requestId": "0fc81f8f-d35a-466a-b8cd-496e6c341214"
+      },
+      "receipt": {
+        "contractVersion": 1,
+        "cards": [],
+        "jobs": []
+      }
+    },
+    {
+      "name": "leadDevelopment",
+      "request": {
+        "op": "lead-write",
+        "contractVersion": 1,
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "id": "98329173-3c57-4764-b65f-9ab30158db16",
+        "requestId": "9b87cb6d-6355-4156-a589-bc09a88976e0"
+      },
+      "receipt": {
+        "contractVersion": 1,
+        "cards": [],
+        "jobs": []
+      }
+    },
+    {
+      "name": "accountReconciliation",
+      "request": {
+        "op": "project-reconcile",
+        "contractVersion": 1
+      },
+      "receipt": {
+        "contractVersion": 1,
+        "cards": [],
+        "jobs": []
+      }
+    }
+  ]
+}

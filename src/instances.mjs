@@ -77,6 +77,14 @@ function member(root,r){
 }
 const legacy=root=>({home:root,name:primary,primary:true,archived:false})
 
+// Read the validated registry without executing service discovery per row.
+export function localInstances(root){
+  requireRoot(root)
+  return [legacy(root),...registry(root).map(r=>member(root,r))]
+    .filter(item=>!item.archived)
+    .map(item=>({...item,configured:!!regular(join(item.home,'config.json'),true)}))
+}
+
 export function instanceRoot(home){
   const dir=resolve(home)
   return basename(dirname(dir)).toLowerCase()===branch?dirname(dirname(dir)):dir
@@ -273,15 +281,13 @@ export async function instanceCommand(root,args,confirm){
   const current=await describe(item)
   if(action==='resolve')return current
   const {manage}=await import('./windows.mjs')
-  const {start,waitForStop}=await import('./service.mjs')
-  const {request}=await import('./ipc.mjs')
+  const {start,stopAndWait}=await import('./service.mjs')
   if(current.service)await manage(item.home,action)
   else if(action==='start'){
     check(current.configured,'请先在控制台配置模型。')
     await start(item.home)
   }else if(current.state!=='stopped'){
-    await request(item.home,'stop')
-    await waitForStop(item.home)
+    await stopAndWait(item.home)
   }
   return describe(item)
 }

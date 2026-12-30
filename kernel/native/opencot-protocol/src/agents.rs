@@ -237,6 +237,9 @@ impl AgentToolPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Agent {
+    /// Permanent identity assigned by the owning host. The id below is a local alias.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent_uid: String,
     pub id: AgentId,
     /// Display name. Free text, edited in place.
     pub name: String,
@@ -495,6 +498,8 @@ impl SessionCompositionKind {
 #[serde(rename_all = "camelCase")]
 pub struct AgentCompositionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_uid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_content_hash: Option<String>,
@@ -584,7 +589,7 @@ impl AgentCompositionSnapshot {
             // A legacy snapshot may carry a capture time (the migration
             // sentinel) but must never carry an agent or skills: writing one
             // back would invent a fact the session never had.
-            if self.agent_id.is_some() {
+            if self.agent_id.is_some() || self.agent_uid.is_some() {
                 return Err(ProtocolError::invalid_request(
                     "legacy composition snapshot must not carry agentId",
                 ));
@@ -734,6 +739,7 @@ mod tests {
     #[test]
     fn pinned_snapshot_round_trips_its_pins() {
         let snapshot = AgentCompositionSnapshot {
+            agent_uid: None,
             agent_id: Some(AgentId::new("agent.reviewer")),
             agent_content_hash: Some("sha256:abc".into()),
             model_id: Some("deepseek-chat".into()),
@@ -761,6 +767,7 @@ mod tests {
         let pinned = AgentCompositionSnapshot {
             kind: Some(SessionCompositionKind::Pinned),
             ..AgentCompositionSnapshot {
+                agent_uid: None,
                 agent_id: Some(AgentId::new("agent.reviewer")),
                 agent_content_hash: Some("sha256:before".into()),
                 model_id: Some("deepseek-chat".into()),

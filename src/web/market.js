@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {enginesPanel} from './engines.js'
-export function marketPanel({api,service,esc,btn,heading,open,confirmAction,notify,render,ready,offline,close}){
+export function marketPanel({api,service,supports=()=>!service?.(),esc,btn,heading,open,confirmAction,notify,render,ready,offline,close}){
   let installed,catalog,pending,preview,updates,servers=[],mcpTicket,client
   const call=(action,id,options)=>api('plugin',{action:'external-'+action,id,options})
   const b=(action,title,id,primary=false)=>btn('mk-'+action,title,null,primary?'primary':'',id)
@@ -9,7 +9,8 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
   const pre=text=>'<pre class="ext-output">'+esc(text)+'</pre>'
   const row=(title,detail,actions)=>'<div class="focus-entry"><div><strong>'+esc(title)+'</strong><small>'+esc(detail)+'</small></div><div class="row">'+actions+'</div></div>'
   const section=(title,actions,content)=>'<section class="panel focus-list"><div class="panel-top"><h2>'+esc(title)+'</h2>'+actions+'</div>'+content+'</section>'
-  const label=x=>[x.name,x.version,kinds[x.kind]].filter(Boolean).join(' · ')
+  const stages={discovered:'可发现',installable:'可安装',authorization:'待授权',ready:'已就绪',blocked:'不可用'}
+  const label=x=>[x.name,x.version,kinds[x.kind],stages[x.compatibility?.state]].filter(Boolean).join(' · ')
   const rights={'owner-dm':'接收绑定主人的私聊',reply:'仅回复绑定会话',text:'处理输入文本',model:'将输入发送给当前模型，可能产生费用','owner-message':'确认后发送到已绑定的主人私聊'}
   const permissions=x=>x.permissions.map(key=>rights[key]||key).join('、')
   function details(x){
@@ -17,6 +18,7 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
     return '<p>'+esc(x.description)+'</p>'+pre([
       '插件 ID  '+x.id, '来源  '+x.ref, '权限  '+permissions(x),
       '最低 Agent 版本  '+x.requires.agent,
+      x.compatibility?.reason,
       x.requires.channel&&'目标渠道  '+x.requires.channel,
       dependencies.length&&'依赖工具  '+dependencies.join('、'),
       '执行步骤\n'+x.steps.map((step,i)=>(i+1)+'. '+step).join('\n'),
@@ -27,10 +29,10 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
     '<div class="dialog-actions">'+btn('close','返回')+'<button class="btn primary" type="submit">'+esc(title)+'</button></div></form>'
   const engines=enginesPanel({api,b,esc,row,section,open,confirmAction,finish,pre,form,btn})
   async function load(){
-    if(!service())await engines.load()
-    const [a,c]=await Promise.all([call('list'),call('catalog')])
+    const [a,c,tools]=await Promise.all([call('list'),call('catalog'),
+      supports('mcp')?mcp('list'):null,supports('engines')?engines.load():null])
     installed=a.packages;catalog=c.packages
-    servers=service()?[]:(await mcp('list')).servers
+    servers=tools?.servers||[]
   }
   async function finish(message){
     close();updates=null;pending=null;preview=null
@@ -38,9 +40,9 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
   }
   const states={running:'在线',starting:'启动中',stopped:'已停用',damaged:'校验失败',failed:'启动失败',changed:'需重新审阅'}
   function clientButtons(x){
-    if(!service()&&x.client?.installed)return b('client-health','管理客户端',x.id,true)+(x.bound?b('queue','收发队列',x.id):'')
+    if(supports('clients')&&x.client?.installed)return b('client-health','管理客户端',x.id,true)+(x.bound?b('queue','收发队列',x.id):'')
     if(x.bound)return b('queue','收发队列',x.id)+(x.enabled?b('disable','停用',x.id):b('enable','启用',x.id,true))
-    return (!service()&&x.client?.available?b('client-review','审阅客户端',x.id,true):'')+b('bind','绑定说明',x.id)
+    return (supports('clients')&&x.client?.available?b('client-review','审阅客户端',x.id,true):'')+b('bind','绑定说明',x.id)
   }
   async function manage(action,id){
     const cli=op=>'opencot-agent plugin client-'+op+' '+id+' --confirm'
@@ -79,7 +81,7 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
         (c.status==='running'&&!local?form('client-demo','<label>测试私聊<textarea name="text" required maxlength="3000" rows="3"></textarea></label><small>使用当前模型，可能产生费用。回复仅在此显示。</small>','确认发送测试',id):'')+
         (c.history?'<details><summary>最近操作</summary>'+pre(c.history.map(h=>new Date(h.at).toLocaleString()+' · '+h.event+' · '+h.version).join('\n'))+'</details>':''))
     }
-    const actions={'client-start':['启动','允许内置客户端以当前系统账户运行并处理绑定的主人私聊。'],
+    const actions={'client-start':['启动','允许内置客户端以'+(client.runtime?.identity||'当前 Agent 的系统账户')+'运行并处理绑定的主人私聊。'],
       'client-stop':['停止','立即撤销绑定并停止未完成的投递，保留本机配置。'],
       'client-rollback':['回退','恢复上一个通过健康检查的版本并保持停用，保留本机配置。'],
       'client-remove':['移除','撤销绑定、停止进程并清除本机配置与受管代码副本。保留签名声明和原文件。']}
@@ -95,17 +97,19 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
       if(x.kind==='adapter')return row(label(x),[x.id,x.client?.installed?states[x.client.status]:x.bound?(x.enabled?(x.online?'在线':'等待适配器'):'已绑定，待启用'):'待绑定',status].filter(Boolean).join(' · '),
         b('info','详情',x.id)+clientButtons(x)+
         (update?.available?b('update','审阅更新',x.id):'')+(x.rollback?b('rollback','回退',x.id):'')+b('uninstall','卸载',x.id))
-      return row(label(x),x.error||[x.enabled?'已启用':'已停用',x.id,status].filter(Boolean).join(' · '),
-        (x.error?'':b('info','详情',x.id)+(x.enabled?b('run','使用',x.id,true)+b('disable','停用',x.id):b('enable','启用',x.id,true))+
+      const runnable=x.kind!=='skill'||supports('studio')
+      return row(label(x),x.error||[x.enabled?'已启用':'已停用',x.id,status,!runnable&&'当前实例未提供模型技能'].filter(Boolean).join(' · '),
+        (x.error?'':b('info','详情',x.id)+(x.enabled?(runnable?b('run','使用',x.id,true):'')+b('disable','停用',x.id):b('enable','启用',x.id,true))+
         (update?.available?b('update','审阅更新',x.id):'')+(x.rollback?b('rollback','回退',x.id):''))+b('uninstall','卸载',x.id))
     }).join('')
-    const entries=catalog.map(x=>row(label(x),x.description,
+    const entries=catalog.map(x=>row(label(x),[x.description,x.compatibility?.reason].filter(Boolean).join(' · '),
       installed.some(y=>y.id===x.id&&y.version===x.version)?'已安装':b('review','查看权限',x.id))).join('')
     return heading('插件市场','仅本机主人可用。安装后默认停用，启用前请核对作者、权限和执行步骤。',b('source','从 GitHub 添加',null,true))+
       '<div id="mk-panel" class="stack">'+section('已安装 · '+installed.length,'<div class="row">'+b('updates','检查更新')+b('batch-review','批量审阅')+'</div>',list||'<p>从下方目录选择插件，或输入独立仓库地址。</p>')+
       section('发现插件',b('refresh','刷新目录'),entries)+
-      (service()?'':engines.page()+section('本地 MCP 工具',b('mcp-help','登记说明'),servers.map(x=>row(x.id+' · '+(x.enabled?'已启用':'已停用'),x.catalog.map(t=>t.tool).join(' · '),
-        b('mcp-info','详情',x.id)+b(x.enabled?'mcp-disable':'mcp-enable',x.enabled?'停用':'启用',x.id)+b('mcp-remove','移除',x.id))).join('')||'<p>在本机命令行登记已审核的工具，启用后可在自主目标或电脑任务中逐次审批调用。</p>'))+'</div>'
+      (supports('engines')?engines.page():'')+
+      (supports('mcp')?section('本地 MCP 工具',b('mcp-help','登记说明'),servers.map(x=>row(x.id+' · '+(x.enabled?'已启用':'已停用'),x.catalog.map(t=>t.tool).join(' · '),
+        b('mcp-info','详情',x.id)+b(x.enabled?'mcp-disable':'mcp-enable',x.enabled?'停用':'启用',x.id)+b('mcp-remove','移除',x.id))).join('')||'<p>在本机命令行登记已审核的工具，启用后可在自主目标中逐次审批调用。</p>'):'')+'</div>'
   }
   async function review(ref){
     pending=await call('review',undefined,{ref})
@@ -127,7 +131,7 @@ export function marketPanel({api,service,esc,btn,heading,open,confirmAction,noti
         await call('retry',server,{seq:Number(seq),confirm:true});await finish('已重新排队')
       },true)
     }
-    if(action==='mcp-help')return open('登记本地 MCP 工具','<p>仅限本机普通实例。核对入口代码及 SHA-256 后，从命令行通过标准输入提供 entry、sha256 和 tools。登记会启动本地程序读取工具声明，请只选择可信代码。</p>'+pre('opencot-agent mcp register 服务编号 --confirm'))
+    if(action==='mcp-help')return open('登记本地 MCP 工具','<p>仅限本机主人。核对入口代码及 SHA-256 后，从命令行通过标准输入提供 entry、sha256 和 tools。登记会以当前 Agent 的系统账户启动本地程序读取工具声明，请只选择该账户可读取的可信代码。</p>'+pre('opencot-agent mcp register 服务编号 --confirm'))
     if(action==='mcp-info'){
       const x=servers.find(s=>s.id===id)
       return open('本地 MCP · '+id,pre('SHA-256\n'+x.sha256)+x.catalog.map((t,i)=>row(t.tool,t.description,x.enabled?b('mcp-review','试用',id+':'+i):'')).join(''))

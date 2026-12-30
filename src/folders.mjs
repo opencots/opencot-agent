@@ -120,6 +120,27 @@ export class Folders{
     const row=this.roots().find(r=>r.id===id)
     return {folder:row?basename(row.path):'目录不可用',folderBound:!!this.bound(session)}
   }
+  // A desktop session uses its existing workspace without adding a reusable
+  // folder grant or opening the workspace in a second host-core instance.
+  desktopRoot(input,project){
+    try{
+      const path=validate(this.home,input)
+      const dir=join(path,'.opencot'),file=join(dir,'workspace.json')
+      ensure(lstatSync(dir).isDirectory()&&same(realpathSync.native(dir),dir))
+      const stat=lstatSync(file)
+      ensure(stat.isFile()&&stat.nlink===1&&stat.size<=65536)
+      const meta=JSON.parse(readFileSync(file,'utf8'))
+      const root=meta.rootPath.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i,'')
+      ensure(meta.id===project&&isAbsolute(root)&&same(root,path)&&
+        typeof meta.registrationId==='string'&&meta.registrationId.length>0)
+      return {path,project,fingerprint:identity(path),registration:meta.registrationId}
+    }catch{throw Error('项目目录不可用或工作区身份已变化，请在桌面重新核对项目。')}
+  }
+  checkDesktop(root){
+    const found=this.desktopRoot(root.path,root.project)
+    ensure(found.fingerprint===root.fingerprint&&found.registration===root.registration,unavailable)
+    return found.path
+  }
   check(row){
     ensure(row,'请重新选择工作目录。')
     if(row.id==='base')return this.base
@@ -144,6 +165,58 @@ export class Folders{
       else requests.push({key,source:r.source,path:r.path,action:r.action,use:r.use,session:r.use?r.session:undefined})
     }
     return {folders,requests}
+  }
+  // A folder is permission to work in a directory. Registering it as an
+  // agent workspace is a separate, explicit local-owner action.
+  async manage(core,action,o={}){
+    const catalog=['manage','agent-create','agent-rename','agent-delete'].includes(action)
+    const result=catalog?null:this.command(action,o)
+    const clean=path=>process.platform==='win32'?path.replace(/^\\\\\?\\/,''):path
+    let known
+    try{
+      known=(await core.call('workspace.list')).workspaces
+    }catch(error){
+      if(!catalog)return result // older kernel: keep ordinary folder commands available
+      throw Error('当前内核不支持工作区管理，请升级后再试。')
+    }
+    const find=path=>known.find(w=>same(clean(w.rootPath),path))
+    if(!catalog){
+      for(const row of result.folders)row.workspaceId=find(row.path)?.id
+      return result
+    }
+    const row=this.roots().find(r=>r.id===o.id)
+    const path=this.check(row)
+    let workspaceId=find(path)?.id
+    if(!workspaceId){
+      ensure(action==='manage'&&o.confirm===true,'请先确认将此目录登记为工作区。')
+      const opened=await core.call('workspace.open',{rootPath:path})
+      workspaceId=opened.workspace.id
+    }
+    ensure(typeof workspaceId==='string'&&workspaceId,'工作区登记异常。')
+    if(action!=='manage'){
+      ensure(o.confirm===true&&o.workspaceId===workspaceId,'工作区已变化，请重新打开。')
+      ensure(!this.blocked(),'请等待本机任务结束后再修改智能体。')
+      this.check(this.roots().find(r=>r.id===o.id))
+      const name=typeof o.name==='string'?o.name.trim():''
+      if(action!=='agent-delete')ensure(name&&name.length<=80&&!/\p{C}/u.test(name),'名称需为 1 到 80 个可见字符。')
+      if(action==='agent-create'){
+        ensure(typeof o.requestId==='string'&&/^[a-f0-9-]{36}$/i.test(o.requestId),'缺少创建请求编号。')
+        await core.call('agent.create',{workspaceId,requestId:o.requestId,name,modelId:core.config.model||'',
+          permissionLevel:'ask',skillMode:'auto'})
+      }else{
+        ensure(typeof o.agentUid==='string'&&o.agentUid,'缺少智能体编号。')
+        const target={workspaceId,agentUid:o.agentUid}
+        if(core.assistant?.agentUid===target.agentUid){
+          ensure(action!=='agent-delete','实例的个人助手不能删除。')
+          ensure(!core.editingAssistant,'正在保存个人助手，请稍后再试。')
+        }
+        if(action==='agent-rename')await core.call('agent.update',{...target,name})
+        else await core.call('agent.delete',target)
+      }
+    }
+    const {agents}=await core.call('agent.list',{workspaceId})
+    return {workspaceId,agents:agents.map(({agentUid,name,modelId})=>({agentUid,name,modelId,
+      ...(agentUid===core.assistant?.agentUid?{personal:true}:{})}))}
   }
   command(action,o={},originSession){
     if(action==='list')return this.list()
@@ -176,6 +249,17 @@ export class Folders{
     }
     return this.list()
   }
+  async registerWorkspace(core,input){
+    const path=validate(this.home,input)
+    const existing=this.roots().find(row=>same(row.path,path))
+    if(existing)return existing
+    ensure(this.roots().length<65,'最多添加 64 个工作目录。')
+    const before=identity(path)
+    // Check ownership before granting the folder to any other local tools.
+    await core.call('workspace.open',{rootPath:path})
+    ensure(identity(path)===before,unavailable)
+    return this.register('add',path)
+  }
   register(action,input,session){
     const roots=this.roots()
     ensure(roots.length<65,'最多添加 64 个工作目录。')
@@ -188,6 +272,7 @@ export class Folders{
       this.db.prepare('INSERT INTO workspace_folders VALUES(?,?,?,?)').run(this.base,row.id,path,row.fingerprint)
       if(session)this.bind(session,row)
       this.db.exec('RELEASE register_workspace')
+      return row
     }catch(error){
       this.db.exec('ROLLBACK TO register_workspace; RELEASE register_workspace')
       throw error

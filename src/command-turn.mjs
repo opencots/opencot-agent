@@ -2,8 +2,9 @@
 // Host-only projection. Never serialize the command result object itself:
 // setup challenges, routes, grants and model credentials are not chat text.
 export const commandLabels=Object.freeze({
+  supervisor:'客服授权',
   owner:'主人与记忆',model:'会话模型',plugin:'插件与渠道',folder:'工作目录',
-  project:'项目',fleet:'节点',computer:'电脑操作',goal:'后台目标',tool:'工具结果',thread:'会话管理'
+  project:'项目',fleet:'节点',computer:'电脑操作','phone-computer':'手机电脑操作',goal:'后台目标',tool:'工具结果',thread:'会话管理'
 })
 
 export function commandTurn(prompt,result){

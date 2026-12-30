@@ -141,6 +141,13 @@ export class StudioRuns{
       request.runtime=this.studio.plugins.engines.pin(options.runtime)
     }
     if(typeof session==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(session))request.originSession=session
+    // A goal's original project is resolved by the service. A session name or
+    // a caller-supplied project ID alone must never enable result delivery.
+    if(request.originSession){
+      const tasks=this.studio.tasks
+      try{request.originBoard=tasks.workbench.board.context(tasks.current(),request.originSession).scope}
+      catch{/* personal and channel goals do not acquire project access */}
+    }
     if(options.reference){
       const row=this.studio.row(options.reference)
       ensure(row?.enabled,changed)

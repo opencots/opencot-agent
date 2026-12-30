@@ -263,6 +263,9 @@ namespace OpenCoT {
                     File.Copy(js, Path.Combine(root, "src", Path.GetFileName(js)));
                 foreach (string f in new [] { "opencot-host-core.exe", "platform.json" })
                     File.Copy(Path.Combine(Source, f), Path.Combine(root, "runtime", f));
+                foreach (string f in new [] { "opencot-remote.exe", "opencot-remote-LICENSES.txt" })
+                    if (File.Exists(Path.Combine(Source, f)))
+                        File.Copy(Path.Combine(Source, f), Path.Combine(root, "runtime", f));
                 File.WriteAllLines(Path.Combine(root, Metadata), new [] { home, WindowsIdentity.GetCurrent().User.Value }, Utf8);
                 Seal(d);
                 GrantHome(true);
@@ -306,7 +309,7 @@ namespace OpenCoT {
                 if (!Directory.Exists(path)) continue;
                 CheckDirectory(path);
                 if (folder == "src") foreach (string js in Directory.GetFiles(path, "*.mjs")) File.Delete(js);
-                else foreach (string f in new [] { "opencot-host-core.exe", "platform.json" }) File.Delete(Path.Combine(path, f));
+                else foreach (string f in new [] { "opencot-host-core.exe", "platform.json", "opencot-remote.exe", "opencot-remote-LICENSES.txt" }) File.Delete(Path.Combine(path, f));
                 Directory.Delete(path);
             }
             Directory.Delete(root);

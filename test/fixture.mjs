@@ -10,7 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 
 const cli = process.env.TEST_AGENT_CLI || fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
 
-export async function sandbox(t, respond, usage) {
+export async function sandbox(t, respond, usage, execPath = process.execPath) {
   const root = await mkdtemp(join(tmpdir(), 'oc-agent-'))
   const home = join(root, 'new profile')
   const calls = []
@@ -50,11 +50,14 @@ export async function sandbox(t, respond, usage) {
       return
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-    for (const [delta, finish_reason] of [[message, null], [{}, message.tool_calls ? 'tool_calls' : 'stop']]) {
+    function send(delta,finish_reason){
       const frame = { id: 'fixture', object: 'chat.completion.chunk', model: 'test-model',
         created: 1, ...(finish_reason && usage ? { usage } : {}), choices: [{ index: 0, delta, finish_reason }] }
       res.write('data: ' + JSON.stringify(frame) + '\n\n')
     }
+    if(message?.[Symbol.asyncIterator])for await(const delta of message)send(delta,null)
+    else send(message,null)
+    send({},message.tool_calls?'tool_calls':'stop')
     res.end('data: [DONE]\n\n')
   })
   server.listen(0, '127.0.0.1')
@@ -62,12 +65,18 @@ export async function sandbox(t, respond, usage) {
   const url = 'http://127.0.0.1:' + server.address().port + '/v1'
   async function run(args, { fail = false, input = '', key, fallbackKey } = {}) {
     const env = { ...process.env, OPENCOT_AGENT_HOME: home, NO_PROXY: '127.0.0.1' }
+    // A signed CLI also publishes to the per-user runtime catalog. Keep
+    // fixture releases away from installed instances on this machine.
+    if (process.platform === 'win32') {
+      env.LOCALAPPDATA = join(root, 'Local')
+      env.APPDATA = join(root, 'Roaming')
+    }
     delete env.OPENCOT_AGENT_API_KEY
     delete env.OPENCOT_AGENT_FALLBACK_API_KEY
     if (fallbackKey) env.OPENCOT_AGENT_FALLBACK_API_KEY=fallbackKey
     delete env.OPENCOT_AGENT_TELEGRAM_TOKEN
     if (key) env.OPENCOT_AGENT_API_KEY = key
-    const child = spawn(process.execPath, [cli, ...args, '--json'], {
+    const child = spawn(execPath, [cli, ...args, '--json'], {
       env, cwd: root, windowsHide: true, timeout: 40_000,
     })
     let stdout = '', stderr = ''
@@ -91,6 +100,7 @@ export async function sandbox(t, respond, usage) {
     if (stopped && dirname(resolve(root)) === resolve(tmpdir())) {
       await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
     }
+    return stopped
   })
   return { run, home, calls, blocked, release, init: ['init', '--base-url', url, '--model', 'test-model'] }
 }

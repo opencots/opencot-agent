@@ -4,6 +4,8 @@ import test from 'node:test'
 import { readFile, copyFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { request } from 'node:https'
+import { randomUUID } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
 import { sandbox } from './fixture.mjs'
 import { openConsole, certificate } from './web-tls.mjs'
 
@@ -16,9 +18,9 @@ async function remote(t, home, allow=false, fleet=false) {
   const {origin,hash,protocol}=new URL(app.url)
   assert.equal(protocol,'https:')
   assert.equal(hash,'')
-  function post(path,body={},code=200,cookie='',headers={}) {
+  function post(path,body={},code=200,cookie='',headers={},signal) {
     return new Promise((resolve,reject)=>{
-      const req=request(origin+'/api/'+path,{ca,agent:false,method:'POST',headers:{
+      const req=request(origin+'/api/'+path,{ca,agent:false,signal,method:'POST',headers:{
         Origin:origin,Cookie:cookie,'Content-Type':'application/json',...headers,
       }},res=>{
         let text=''
@@ -107,9 +109,21 @@ test('HTTPS: enforce device roles on the server, hide sensitive fields and inval
   await post('login',{credential:viewer.credential},415,'',{'Content-Type':'text/plain'})
   const a=await login(viewer.credential), b=await login(operator.credential), c=await login(admin.credential)
   await post('conversation',{action:'list'},403,c)
+  await post('conversation',{action:'receipt',session:'main',requestId:randomUUID()},403,c)
   await post('notes',{action:'list'},403,c)
   for(const route of ['plugin','plan','fact','thread','fleet','library'])await post(route,{action:'list'},403,c)
+  for(const cookie of [a,b,c])for(const action of ['support-index','support-show','support-search']){
+    await post('library',{action},403,cookie)
+  }
   await post('power',{action:'start'},200,c)
+  await post('publicremote',{action:'enable'},403,c)
+  await post('publicremote',{action:'prepare'},403,c)
+  await post('publicremote',{action:'finish'},403,c)
+  for(const action of ['devices','approve','revoke','reminders'])await post('publicremote',{action},403,c)
+  for (const action of ['enable','disable','check','policy','select','online-enable','online-disable','local-apply','local-rollback']) {
+    await post('update',{action},403,c)
+  }
+  assert.equal((await post('overview',{},200,c)).data.publicRemote,undefined)
   const prompt='confidential-unique-message'
   const {data:{id}}=await post('task',{action:'add',options:{message:prompt,every:'1h'}},200,c)
   for (const cookie of [a,b]) {
@@ -125,6 +139,10 @@ test('HTTPS: enforce device roles on the server, hide sensitive fields and inval
   }
   for (const cookie of [a,b,c]) {
     for (const route of ['grant','revoke','devices','configure','ipc']) await post(route,{key:'never-log-this'},403,cookie)
+    // Even a remote owner cannot enumerate or administer other local profiles.
+    for (const action of ['list','detail','start','stop']) {
+      await post('agent-center',{action,profile:'default'},403,cookie)
+    }
   }
   await post('task',{action:'pause',id},403,a)
   await post('task',{action:'pause',id,role:'owner'},400,b)
@@ -176,6 +194,7 @@ test('HTTPS: fleet owner can review and pause with explicit access, without loca
   if(!client)return
   const grant=async role=>client.login((await run(['web','grant','--name','remote-'+role,'--role',role])).credential)
   const owner=await grant('owner')
+  await client.post('agent-center',{action:'list'},403,owner)
   const send=(action,code,id,cookie=owner)=>client.post('fleet',{action,id,options:{confirm:true}},code,cookie)
   await send('list',403,undefined,await grant('operator'))
   for(const action of ['grant','run','import','enable','join','material','result'])await send(action,403)
@@ -243,6 +262,7 @@ test('desktop: explicit workspace access, same CLI state, owner checks and redac
     await post('notes',{action:'list'},403,cookie)
   }
   const cookie=await login(admin.credential)
+  await post('agent-center',{action:'detail',profile:'default'},403,cookie)
   for (const action of ['login','status','logout','revoke','bind','poll','cancel','wallet']) await post('cloud',{action},403,cookie)
   for (const action of ['list','add','wallet','use','remove','fallback','discover']) await post('models',{action},403,cookie)
   const use=async (action,body={},code=200)=>(await post('conversation',{action,...body},code,cookie)).data
@@ -274,4 +294,67 @@ test('desktop: explicit workspace access, same CLI state, owner checks and redac
   const {events}=await run(['web','audit'])
   assert.ok(events.some(e=>e.operation==='conversation.send' && e.outcome==='success'))
   assert.doesNotMatch(JSON.stringify(events),/never-log-this|cli-prompt|本地回答/)
+})
+
+test('HTTPS: a lost send response can rejoin the same live turn by device and request ID',{timeout:30000},async t=>{
+  const started=Promise.withResolvers(),finish=Promise.withResolvers()
+  t.after(finish.resolve)
+  const x=await sandbox(t,()=> (async function*(){
+    yield {role:'assistant',content:'原运行的第一段'}
+    started.resolve()
+    await finish.promise
+    yield {content:'和最终回复'}
+  })())
+  await x.run(x.init)
+  await x.run(['start'])
+  const client=await remote(t,x.home,true)
+  if(!client)return
+  const grant=async(role,name)=>client.login((await x.run(['web','grant','--name',name,'--role',role])).credential)
+  const owner=await grant('owner','phone'),other=await grant('owner','laptop'),operator=await grant('operator','operator')
+  const ids={session:'rejoin',requestId:randomUUID()}
+  const prompt='mobile test'
+  const post=(action,body={},code=200,cookie=owner)=>client.post('conversation',{action,...ids,...body},code,cookie).then(x=>x.data)
+  const connection=new AbortController()
+  const original=client.post('conversation',{action:'send',...ids,prompt},200,owner,{},connection.signal)
+  const sent=original.catch(error=>{assert.equal(error.code,'ABORT_ERR')})
+  await started.promise
+  connection.abort()
+  await sent
+  assert.deepEqual(await post('send',{prompt}),{accepted:true})
+  await post('send',{prompt:'different prompt'},400)
+  await post('receipt',{},403,operator)
+  await post('cancel',{},403)
+  assert.deepEqual(await post('receipt',{},200,other),{state:'missing'})
+  assert.equal((await post('receipt',{session:'different'})).state,'unknown')
+  let receipt
+  for(let i=0;i<45;i++){
+    receipt=await post('receipt')
+    if(receipt.progress?.text)break
+    await wait(100)
+  }
+  assert.equal(receipt.state,'accepted')
+  assert.equal(receipt.progress.text,'原运行的第一段')
+  assert.equal(x.calls.length,1)
+  finish.resolve()
+  for(let i=0;i<45;i++){
+    receipt=await post('receipt')
+    if(receipt.state==='done')break
+    await wait(100)
+  }
+  assert.deepEqual(receipt,{state:'done'})
+  const {messages}=await post('history',{requestId:undefined})
+  assert.deepEqual(messages.map(m=>m.text),[prompt,'原运行的第一段和最终回复'])
+  await x.run(['stop'])
+  await x.run(['start'])
+  assert.deepEqual(await post('send',{prompt}),{accepted:true})
+  assert.deepEqual(await post('receipt'),{state:'done'})
+  assert.equal(x.calls.length,1)
+  await post('history',{},400,other)
+  await x.run(['chat','--session',ids.session,'later CLI turn'])
+  assert.equal(x.calls.length,2)
+  await x.run(['thread','rotate','--session',ids.session])
+  const callsBeforeRestore=x.calls.length
+  const restored=await post('history')
+  assert.deepEqual(restored.messages,messages)
+  assert.equal(x.calls.length,callsBeforeRestore)
 })

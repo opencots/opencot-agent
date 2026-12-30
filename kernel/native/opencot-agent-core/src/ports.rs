@@ -20,8 +20,34 @@ use tokio_util::sync::CancellationToken;
 
 pub type LlmStream = Pin<Box<dyn Stream<Item = Result<LlmEvent, AgentError>> + Send>>;
 
+/// A local lookup key only. Never put it or any route identifier into telemetry.
+#[derive(Clone,Copy,Debug)]
+pub struct BudgetGroup {
+    pub provider_model: [u8; 32],
+    /// Some providers report only uncached tokens in their input counter.
+    pub cache_is_additive: bool,
+}
+
+/// A provider observation, scored against both estimates made BEFORE the response.
+/// Only anonymous numeric values are stored in the instance's runtime database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BudgetSample {
+    pub raw: u64,
+    pub baseline: u64,
+    pub calibrated: u64,
+    pub actual: u64,
+    pub over_limit: Option<bool>,
+}
+
+pub const BUDGET_WINDOW: usize = 64;
+pub const BUDGET_GROUPS: usize = 128;
+
 #[async_trait]
 pub trait LlmPort: Send + Sync + std::fmt::Debug {
+    fn budget_group(&self, _model: Option<&str>) -> Option<BudgetGroup> {
+        None
+    }
+
     async fn stream(
         &self,
         request: LlmRequest,
@@ -84,6 +110,17 @@ pub trait IntentPluginPort: Send + Sync + std::fmt::Debug {
 
 #[async_trait]
 pub trait RunStore: Send + Sync {
+    /// Read the oldest-to-newest window, optionally appending one sample atomically.
+    /// An unavailable store must never interrupt the run or borrow another store's history.
+    fn budget_window(
+        &self,
+        _group: BudgetGroup,
+        _kind: &'static str,
+        _append: Option<BudgetSample>,
+    ) -> Option<Vec<BudgetSample>> {
+        None
+    }
+
     async fn load(&self, run_id: &RunId) -> Result<RunSnapshot, AgentError>;
     async fn save_checkpoint(&self, checkpoint: RunCheckpoint) -> Result<(), AgentError>;
     async fn transition(

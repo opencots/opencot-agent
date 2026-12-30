@@ -108,7 +108,7 @@ pub fn load(conn: &Connection, session_id: &str) -> Result<StoredComposition> {
         .query_row(
             "SELECT agent_id, agent_content_hash, model_id, permission_level,
                     skill_ids_json, skill_mode, captured_at, kind, composition_locked,
-                    intent_card_json, tool_policy_json, expert_json
+                    intent_card_json, tool_policy_json, expert_json, agent_uid
              FROM agent_session_compositions WHERE session_id = ?1",
             params![session_id],
             |row| {
@@ -125,6 +125,7 @@ pub fn load(conn: &Connection, session_id: &str) -> Result<StoredComposition> {
                     row.get::<_, Option<String>>(9)?,
                     row.get::<_, Option<String>>(10)?,
                     row.get::<_, Option<String>>(11)?,
+                    row.get::<_, Option<String>>(12)?,
                 ))
             },
         )
@@ -142,6 +143,7 @@ pub fn load(conn: &Connection, session_id: &str) -> Result<StoredComposition> {
         intent_card_json,
         tool_policy_json,
         expert_json,
+        agent_uid,
     )) = row
     else {
         return Ok(StoredComposition::legacy());
@@ -155,6 +157,7 @@ pub fn load(conn: &Connection, session_id: &str) -> Result<StoredComposition> {
         _ => SessionCompositionKind::Legacy,
     };
     let snapshot = AgentCompositionSnapshot {
+        agent_uid,
         agent_id: agent_id.map(opencot_protocol::ids::AgentId::new),
         agent_content_hash: (!agent_content_hash.is_empty()).then_some(agent_content_hash),
         model_id,
@@ -232,18 +235,39 @@ pub fn save_with_expert(
     snapshot
         .validate()
         .map_err(|error| anyhow!("invalid composition: {error}"))?;
+    let scope = conn.query_row(
+        "SELECT w.id, w.root_path FROM logical_sessions s JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?",
+        [session_id], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)),
+    ).optional()?;
+    let agent_uid = match (&scope, &snapshot.agent_id) {
+        (Some((workspace, path)), Some(id)) => {
+            let root = std::path::Path::new(path);
+            crate::resource::check_registration(conn, workspace, root)
+                .map_err(|e| anyhow!("{}", e["message"]))?;
+            let agent = crate::agents::get(conn, workspace, root, id.as_str())?
+                .ok_or_else(|| anyhow!("agent not found in session workspace"))?;
+            Some(agent.agent_uid)
+        }
+        _ => None,
+    };
+    if snapshot.agent_uid.is_some() && snapshot.agent_uid != agent_uid {
+        return Err(anyhow!(
+            "agentUid does not match the session workspace and agentId"
+        ));
+    }
+    let root = scope.as_ref().map(|(_, path)| std::path::Path::new(path));
     let skill_ids = snapshot.skill_ids.clone().unwrap_or_default();
     let kind = snapshot.kind();
     // The card is resolved here rather than passed in by the caller: this is the
     // one place that knows which agent the session pinned, and the card is a
     // property of that agent. A caller that had to remember to send it would be
     // a second chance to forget.
-    let intent_card = resolve_intent_pin(conn, snapshot.agent_id.as_ref().map(|id| id.as_str()));
+    let intent_card = resolve_intent_pin(root, snapshot.agent_id.as_ref().map(|id| id.as_str()));
     // Resolved here for the same reason the card is: this is the one place that
     // knows which agent the session pinned. A session that pinned an agent keeps
     // the list it started with, so editing the agent later cannot widen what an
     // existing conversation may do.
-    let tool_policy = resolve_tool_policy(conn, snapshot.agent_id.as_ref().map(|id| id.as_str()));
+    let tool_policy = resolve_tool_policy(root, snapshot.agent_id.as_ref().map(|id| id.as_str()));
     let tool_policy_json = tool_policy
         .as_ref()
         .map(serde_json::to_string)
@@ -257,10 +281,11 @@ pub fn save_with_expert(
         "INSERT INTO agent_session_compositions (
            session_id, agent_id, agent_content_hash, model_id, permission_level,
            skill_ids_json, skill_mode, captured_at, kind, composition_locked, created_at, updated_at,
-           intent_card_json, tool_policy_json, expert_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11, ?12, ?13)
+           intent_card_json, tool_policy_json, expert_json, agent_uid
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(session_id) DO UPDATE SET
            agent_id = excluded.agent_id,
+           agent_uid = excluded.agent_uid,
            agent_content_hash = excluded.agent_content_hash,
            model_id = excluded.model_id,
            permission_level = excluded.permission_level,
@@ -286,6 +311,7 @@ pub fn save_with_expert(
             intent_card_json,
             tool_policy_json,
             expert_json,
+            agent_uid,
         ],
     )?;
     Ok(())
@@ -435,6 +461,8 @@ pub fn plan_pin(
         agent_id: requested.to_string(),
         workspace_id: workspace_id.to_string(),
     })?;
+    crate::resource::check_registration(conn, workspace_id, std::path::Path::new(&root))
+        .map_err(|e| PinAgentError::Failed { detail: e["message"].to_string() })?;
     let agent = crate::agents::get(
         conn,
         workspace_id,
@@ -458,6 +486,7 @@ pub fn plan_pin(
         });
     }
     Ok(PinPlan::Pin(AgentCompositionSnapshot {
+        agent_uid: Some(agent.agent_uid.clone()),
         agent_id: Some(agent.id.clone()),
         agent_content_hash: Some(agent.content_hash.clone()),
         model_id: Some(agent.model_id.clone()),
@@ -485,25 +514,19 @@ fn workspace_root(conn: &Connection, workspace_id: &str) -> Option<String> {
 /// — so a later edit to the agent cannot change what this session runs with.
 /// That is the whole point of pinning: the transcript has to describe a run that
 /// actually happened.
-fn resolve_intent_pin(conn: &Connection, agent_id: Option<&str>) -> Option<IntentCardPin> {
-    let agent_id = agent_id?;
-    let root: String = conn
-        .query_row(
-            "SELECT w.root_path FROM agents a
-             JOIN workspaces w ON w.id = a.workspace_id
-             WHERE a.id = ?1 LIMIT 1",
-            params![agent_id],
-            |row| row.get(0),
-        )
-        .ok()?;
-    match crate::agents::read_intent_mount(std::path::Path::new(&root), agent_id)? {
+fn resolve_intent_pin(
+    root: Option<&std::path::Path>,
+    agent_id: Option<&str>,
+) -> Option<IntentCardPin> {
+    let root = root?;
+    match crate::agents::read_intent_mount(root, agent_id?)? {
         IntentMount::Card { card_id, version } => {
             // The hash makes the pin checkable: a version number alone does not
             // prove the bytes are still that build's bytes.
             let content_hash = version
                 .and_then(|version| {
                     crate::intent_set::read_version(
-                        &std::path::Path::new(&root).join(".opencot"),
+                        &root.join(".opencot"),
                         &card_id,
                         version,
                     )
@@ -528,20 +551,10 @@ fn resolve_intent_pin(conn: &Connection, agent_id: Option<&str>) -> Option<Inten
 /// sessions were already running with, so upgrading does not narrow anything by
 /// accident.
 fn resolve_tool_policy(
-    conn: &Connection,
+    root: Option<&std::path::Path>,
     agent_id: Option<&str>,
 ) -> Option<crate::tool_policy::AgentToolPolicy> {
-    let agent_id = agent_id?;
-    let root: String = conn
-        .query_row(
-            "SELECT w.root_path FROM agents a
-             JOIN workspaces w ON w.id = a.workspace_id
-             WHERE a.id = ?1 LIMIT 1",
-            params![agent_id],
-            |row| row.get(0),
-        )
-        .ok()?;
-    let policy = crate::agents::read_tool_policy(std::path::Path::new(&root), agent_id);
+    let policy = crate::agents::read_tool_policy(root?, agent_id?);
     // Nothing declared is stored as no pin rather than as "everything": the two
     // read the same today, and `None` keeps the column meaning "this session
     // never had a list" for a future reader.
@@ -757,6 +770,7 @@ mod frozen_policy_tests {
 
     fn pinned_snapshot() -> AgentCompositionSnapshot {
         AgentCompositionSnapshot {
+            agent_uid: None,
             agent_id: Some(opencot_protocol::ids::AgentId::new("agent.x")),
             agent_content_hash: None,
             model_id: Some("m".into()),

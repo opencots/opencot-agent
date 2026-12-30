@@ -434,6 +434,30 @@ async fn handle_request(
         .unwrap_or_default()
         .to_string();
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+    if super::authority::managed() && matches!(method.as_str(),
+        "approval.attach" | "approval.heartbeat" | "approval.detach" | "approval.answer"
+        | "session.action" | "permission.decide" | "conversation.sendMessage" | "tool.invoke"
+        | "question.answer" | "run.resume")
+    {
+        return Some(crate::error::response_error(
+            &id, &json!({"rpcCode":-32014,"errorCode":"PERMISSION_DENIED",
+            "message":"use the authenticated Agent supervisor","retryable":false}),1,
+        ));
+    }
+    if method == "permission.decide" {
+        let state = runtime.state();
+        let allowed = state.lock().is_ok_and(|state| {
+            params["operationId"].as_str().is_some_and(|target| {
+                super::approval::authorize(&state, &params, target).is_ok()
+            })
+        });
+        if !allowed {
+            return Some(crate::error::response_error(
+                &id, &json!({"rpcCode":-32014,"errorCode":"PERMISSION_DENIED",
+                "message":"approval terminal unavailable or outside scope","retryable":false}), 1,
+            ));
+        }
+    }
     if let Some(result) = l1_router.route(&method, params.clone()).await {
         return match result {
             Ok(L1Outcome::Value(value)) => Some(success_response(id, value)),
@@ -919,6 +943,11 @@ async fn process_request(
                 .map_err(|error| anyhow!("invalid agent.initialize params: {error}"))?;
             Ok(serde_json::to_value(gateway.initialize(input)?)?)
         }
+        "session.recovery" => {
+            let handle = runtime.state();
+            let state = handle.lock().map_err(|_| anyhow!("host state poisoned"))?;
+            crate::agent_gateway::recovery::read_scoped(&state.runtime, &params)
+        }
         "session.snapshot" => {
             let session_id = params
                 .get("sessionId")
@@ -932,9 +961,9 @@ async fn process_request(
             )?)?)
         }
         "session.action" => {
-            let input: SessionActionRequest = serde_json::from_value(params)
+            let input: SessionActionRequest = serde_json::from_value(params.clone())
                 .map_err(|error| anyhow!("invalid session.action params: {error}"))?;
-            Ok(serde_json::to_value(gateway.dispatch_action(input).await?)?)
+            Ok(serde_json::to_value(gateway.dispatch_terminal_action(input, &params).await?)?)
         }
         "session.clearContextMark" => {
             let session_id = params
@@ -969,23 +998,10 @@ async fn process_request(
             Ok(runtime.compact_session(&session_id).await?)
         }
         "session.rotate" => session_rotate(&runtime, &params).await,
-        "approval.attach" => {
-            /*
-             * "Somebody can answer an approval."
-             *
-             * The host is headless by design: it spawns no window and cannot
-             * tell a desktop from a cron job. A `PreToolUse` hook's `ask` needs
-             * exactly that distinction — with a pane it goes to the person,
-             * without one it must fail closed — so the client that owns the
-             * approve/deny UI says so here, once, at startup. Idempotent: a
-             * second attach is the same fact.
-             */
+        "approval.attach" | "approval.heartbeat" | "approval.detach" => {
             let state = runtime.state();
-            let state = state.lock().map_err(|_| anyhow!("host state poisoned"))?;
-            state
-                .approval_surface
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(serde_json::json!({ "attached": true }))
+            let mut state = state.lock().map_err(|_| anyhow!("host state poisoned"))?;
+            state.approval_leases.route(method, &params)
         }
         "approval.answer" => {
             let session_id = params
@@ -997,11 +1013,12 @@ async fn process_request(
                 .get("workspaceId")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let input: ApprovalAnswer = serde_json::from_value(params)
+            let input: ApprovalAnswer = serde_json::from_value(params.clone())
                 .map_err(|error| anyhow!("invalid approval.answer params: {error}"))?;
             Ok(serde_json::to_value(
                 gateway
                     .approval_answer(
+                        &params,
                         opencot_protocol::SessionId::new(session_id),
                         workspace_id,
                         input,
@@ -1042,9 +1059,11 @@ async fn process_request(
         ).await.map_err(|_| anyhow!("Computer inference timed out"))?,
         "work.start" => super::work::start(&runtime, params).await,
         "run.start" => {
+            let grant = super::authority::admit(method, &params)?;
             let input: RunStart = serde_json::from_value(params)
                 .map_err(|error| anyhow!("invalid run.start params: {error}"))?;
-            let record = runtime.start_run(input).await?;
+            let id = opencot_protocol::RunId::new(format!("run-{}", uuid::Uuid::new_v4()));
+            let record = runtime.start_scoped_run(input, id, grant).await?;
             Ok(serde_json::to_value(record)?)
         }
         "run.cancel" => {

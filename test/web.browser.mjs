@@ -17,6 +17,122 @@ const cli = process.env.TEST_AGENT_CLI || fileURLToPath(new URL('../src/cli.mjs'
 const driver = process.env.OPENCOT_TEST_PLAYWRIGHT
 const captures = process.env.OPENCOT_TEST_CAPTURES
 
+test('Chrome: local agent center selects by ID, keeps the host console and fits a phone', {
+  skip:!driver,timeout:65000,
+},async t=>{
+  const x=await sandbox(t)
+  const init=[...x.init,'--auth','none']
+  await x.run(init)
+  const peer=await x.run(['instance','create','Long profile name for layout 123','--confirm'])
+  await x.run([...init,'--instance',peer.name])
+  await x.run(['start'])
+  const host=await x.run(['status'])
+  let w,browser
+  try{
+    w=await openConsole(x.home,0)
+    const {chromium}=createRequire(import.meta.url)(driver)
+    browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+    const p=await browser.newPage({viewport:{width:1280,height:840}})
+    p.setDefaultTimeout(12000)
+    const errors=[]
+    p.on('pageerror',e=>errors.push(e.message))
+    await p.goto(w.url)
+    await p.click('[data-do=wb-agents]')
+    await p.waitForSelector('#agent-center #ac-detail')
+    await p.click('[data-page=workbench]')
+    await p.click('[data-page=agents]')
+    await p.waitForSelector('#agent-center #ac-detail')
+    await p.waitForSelector('[data-do=ac-manager]')
+    const pick=id=>'[data-do=ac-pick][data-id="'+id+'"]'
+    const pressed='[aria-pressed=true]'
+    await p.waitForSelector(pick('default')+pressed+'[data-host=true]')
+    assert.equal(await p.locator('[data-do=ac-pick]').count(),2)
+    assert.match(await p.textContent('#ac-detail'),/test-model/)
+    await p.click(pick(peer.id))
+    await p.waitForSelector(pick(peer.id)+pressed+'[data-host=false]')
+    await p.click('[data-do=ac-start]')
+    await p.waitForSelector('[data-do=ac-stop]')
+    await p.waitForSelector(pick(peer.id)+pressed)
+    await p.click('[data-do=ac-stop]')
+    await p.click('dialog [data-do=confirm]')
+    await p.waitForSelector('[data-do=ac-start]')
+    assert.equal((await x.run(['status'])).kernelPid,host.kernelPid)
+    await p.click(pick('default'))
+    await p.waitForSelector(pick('default')+pressed+'[data-host=true]')
+    await p.setViewportSize({width:378,height:780})
+    for(const [tab,target] of Object.entries({overview:'settings',models:'models',memory:'library',
+      experts:'conversation',permissions:'security',runtime:'maintenance'})){
+      const button='[data-do=ac-tab][data-id='+tab+']'
+      await p.click(button)
+      await p.waitForSelector(button+pressed)
+      await p.waitForSelector('.ac-content [data-do=ac-open][data-id='+target+']')
+      assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),tab+' overflows on a phone')
+    }
+    // Use the console's private handoff to exercise desktop navigation. No
+    // tray executable, OS window or system browser is started by this test.
+    for(const bad of ['../agents','https://example.invalid/', ['agents']]){
+      assert.throws(()=>w.renew(undefined,false,bad))
+    }
+    for(const [page,tab] of [['agents','overview'],['experts','experts']]){
+      await p.goto('about:blank')
+      await p.goto(w.renew(undefined,false,page))
+      await p.waitForSelector('#agent-center [data-do=ac-tab][data-id='+tab+']'+pressed)
+      await p.waitForSelector(pick('default')+pressed)
+    }
+    assert.equal(x.calls.length,0)
+    assert.deepEqual(errors,[])
+  }finally{
+    await browser?.close()
+    await w?.close()
+    await x.run(['instance','stop',peer.name,'--confirm']).catch(()=>{})
+  }
+})
+
+test('Chrome: local runtime policy persists across views without opting into network checks', {
+  skip:!driver||process.platform!=='win32'||process.arch!=='x64',timeout:55000,
+},async t=>{
+  const {supervise}=await import('../src/maintenance.mjs')
+  const {request}=await import('../src/ipc.mjs')
+  const {generateKeyPairSync}=await import('node:crypto')
+  const x=await sandbox(t)
+  await x.run([...x.init,'--auth','none'])
+  const boot=Promise.withResolvers()
+  const done=supervise(x.home,boot.resolve,undefined,{cache:join(x.home,'cache'),
+    feed:{dir:join(x.home,'empty-feed'),key:generateKeyPairSync('ed25519').publicKey}})
+  done.catch(boot.reject)
+  await boot.promise
+  let w,browser
+  try{
+    w=await openConsole(x.home,0)
+    const {chromium}=createRequire(import.meta.url)(driver)
+    browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+    const page=await browser.newPage({viewport:{width:1280,height:840}})
+    page.setDefaultTimeout(9000)
+    const errors=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    await page.goto(w.url)
+    await page.click('[data-page=maintenance]')
+    assert.equal(await page.inputValue('#runtime-policy'),'recommended')
+    await page.waitForSelector('[data-id=online-enable]')
+    for(const mode of ['manual','stable','pinned','recommended']){
+      await page.selectOption('#runtime-policy',mode)
+      await page.waitForFunction(v=>document.querySelector('#runtime-policy')?.value===v&&!document.body.hasAttribute('aria-busy'),mode)
+      const status=await request(x.home,'update',{action:'status'})
+      assert.equal(status.policy,mode)
+      assert.equal(status.online,false)
+    }
+    await page.setViewportSize({width:378,height:780})
+    await page.waitForSelector('#runtime-policy')
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    assert.deepEqual(errors,[])
+  }finally{
+    await browser?.close()
+    await w?.close()
+    await request(x.home,'stop')
+    await done
+  }
+})
+
 test('Chrome: local dispatch queue, completed result and supervised step details',{skip:!driver,timeout:50000},async t=>{
   const x=await sandbox(t)
   await x.run([...x.init,'--auth','none'])
@@ -822,7 +938,7 @@ test('Chrome: local device enrollment, remote login, limited controls, audit and
   assert.equal(await device.evaluate(()=>document.cookie),'')
   assert.equal(await device.locator('[data-do=stop],[data-page=settings],[data-page=security],[data-do=new],[data-do=detail]').count(),0)
   assert.doesNotMatch(await device.textContent('body'),/private-title|private-detail/)
-  assert.equal(await device.locator('[data-page=conversation],[data-page=notes]').count(),0)
+  assert.equal(await device.locator('[data-page=conversation],[data-page=notes],[data-page=agents]').count(),0)
   await device.reload()
   await device.waitForSelector('#plot')
   await shot(device,'operator')
@@ -847,12 +963,91 @@ test('Chrome: local device enrollment, remote login, limited controls, audit and
   await device.click('#login button')
   await device.click('#bar [data-do=menu]')
   await device.click('[data-page=conversation]')
+  assert.equal(await device.locator('[data-page=agents],#agent-center').count(),0)
   assert.equal(await device.locator('#thread-model').count(),0)
   await device.fill('#thread','daily')
   await device.click('#pick button')
   await device.getByText('本地回答 ✓',{exact:true}).waitFor()
   assert.equal(await device.evaluate(()=>document.body.scrollWidth),390)
   await shot(device,'conversation-mobile')
+  assert.deepEqual(errors,[])
+})
+
+test('Chrome: remote phone resumes after losing a response and retries a lost submission with the same ID',{
+  skip:!driver,timeout:45000,
+},async t=>{
+  const next=Promise.withResolvers(),finish=Promise.withResolvers()
+  t.after(()=>{next.resolve();finish.resolve()})
+  const x=await sandbox(t,()=> (async function*(){
+    yield {role:'assistant',content:'第一段'}
+    await next.promise
+    yield {content:'第二段'}
+    await finish.promise
+    yield {content:'已完成'}
+  })())
+  const tls=certificate(t,x.home)
+  if(!tls)return
+  await x.run(x.init)
+  await x.run(['start'])
+  const app=await openConsole(x.home,0,{...tls,'allow-workspace':true})
+  t.after(app.close)
+  const {credential}=await x.run(['web','grant','--name','phone','--role','owner'])
+  const {chromium}=createRequire(import.meta.url)(driver)
+  const browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+  t.after(()=>browser.close())
+  const phone=await browser.newPage({ignoreHTTPSErrors:true,viewport:{width:390,height:844},isMobile:true,hasTouch:true})
+  phone.setDefaultTimeout(9000)
+  const errors=[]
+  phone.on('pageerror',error=>errors.push(error.message))
+  await phone.goto(app.url)
+  await phone.fill('#login input',credential)
+  await phone.click('#login button')
+  await phone.click('#bar [data-do=menu]')
+  await phone.click('[data-page=conversation]')
+
+  const sent=Promise.withResolvers(),ids=[]
+  await phone.route('**/api/conversation',async route=>{
+    const body=route.request().postDataJSON()
+    if(body.action!=='send')return route.continue()
+    ids.push(body.requestId)
+    if(ids.length===2)return route.abort('internetdisconnected')
+    if(ids.length!==1)return route.continue()
+    const upstream=await route.fetch()
+    try{assert.deepEqual(await upstream.json(),{accepted:true})}
+    catch(error){sent.reject(error);return route.abort()}
+    await route.abort('internetdisconnected')
+    sent.resolve()
+  })
+  await phone.fill('#compose textarea','断线恢复测试')
+  await phone.click('#compose .primary')
+  await sent.promise
+  await phone.context().setOffline(true)
+  await phone.getByText('连接中断，恢复后继续跟踪').waitFor()
+  next.resolve()
+  await phone.context().setOffline(false)
+  await phone.reload()
+  const partial=phone.locator('#ct-live .ct-partial').filter({hasText:'第一段第二段'})
+  await partial.waitFor()
+  assert.equal(await partial.textContent(),'第一段第二段')
+  assert.equal(await phone.locator('#compose textarea').isDisabled(),true)
+  assert.equal(ids.length,1)
+  finish.resolve()
+  await phone.locator('.stream').getByText('第一段第二段已完成',{exact:true}).waitFor()
+  await phone.locator('#ct-live').waitFor({state:'detached'})
+  assert.equal(await phone.locator('.stream').getByText('断线恢复测试',{exact:true}).count(),1)
+  assert.equal(await phone.locator('.stream').getByText('第一段第二段已完成',{exact:true}).count(),1)
+  assert.equal(await phone.locator('#compose textarea').isEnabled(),true)
+  assert.equal(x.calls.length,1)
+  assert.equal(await phone.evaluate(()=>sessionStorage.length),0)
+
+  await phone.fill('#compose textarea','第一次请求没到服务端')
+  await phone.click('#compose .primary')
+  await phone.locator('.stream').getByText('第一次请求没到服务端',{exact:true}).waitFor()
+  await phone.locator('#ct-live').waitFor({state:'detached'})
+  assert.equal(ids.length,3)
+  assert.equal(ids[1],ids[2])
+  assert.notEqual(ids[0],ids[1])
+  assert.equal(x.calls.length,2)
   assert.deepEqual(errors,[])
 })
 

@@ -39,7 +39,7 @@ export function nativeAvailable(){
 // The binary path and arguments are fixed. One stdin/stdout pair belongs to
 // this process only. A partial write or timeout is terminal, never a retry.
 export class NativeDesktop{
-  constructor(onClose,virtual=false){
+  constructor(onClose,virtual=false,{detached=false}={}){
     ensure(virtual?virtualAvailable():nativeAvailable(),virtual?'专用桌面需要非 root Linux 节点和 Xvfb、GTK、AT-SPI。':desktopHint)
     this.virtual=virtual
     if(virtual)this.expires=Date.now()+900000
@@ -52,7 +52,7 @@ export class NativeDesktop{
       env.DBUS_SESSION_BUS_ADDRESS=process.env.DBUS_SESSION_BUS_ADDRESS
     if(!virtual&&platform==='linux'&&!env.XAUTHORITY&&process.env.HOME)env.XAUTHORITY=process.env.HOME+'/.Xauthority'
     this.child=spawn(platform==='linux'?python:file,platform==='linux'?['-I','-S','-B',virtual?lease:file]:[],
-      {cwd:dirname(file),env,windowsHide:true,stdio:['pipe','pipe','ignore']})
+      {cwd:dirname(file),env,windowsHide:true,detached:platform==='win32'&&detached,stdio:['pipe','pipe','ignore']})
     this.onClose=onClose
     this.seq=0
     this.pending=new Map()
@@ -115,7 +115,24 @@ export class DesktopRelay{
     this.expiry.unref()
   }
   async call(op,args={}){
-    ensure(!this.closed&&valid(op)&&this.queue.length<8,stopped)
+    ensure(valid(op),stopped)
+    return this.#enqueue(op,args)
+  }
+  async proposal(args){return this.#enqueue('codex-proposal',args)}
+  async checkCandidate(args){
+    ensure(this.projectSuite===true,stopped)
+    return this.#enqueue('project-suite',args)
+  }
+  async observeCodex(args){
+    ensure(this.codexObserver===true,stopped)
+    return this.#enqueue('codex-observe',args)
+  }
+  async observeTerminals(args){
+    ensure(!!this.terminalObserver,stopped)
+    return this.#enqueue('terminal-observe',args)
+  }
+  #enqueue(op,args){
+    ensure(!this.closed&&this.queue.length<8,stopped)
     return new Promise((resolve,reject)=>{
       const packet={seq:randomUUID(),op,args}
       this.queue.push({packet,resolve,reject,timer:setTimeout(()=>this.close(),26000)})
@@ -124,7 +141,6 @@ export class DesktopRelay{
   }
   async poll(id,receipt){
     ensure(id===this.id&&!this.closed&&!this.wake,stopped)
-    this.heartbeat()
     if(this.sent){
       ensure(this.sent.packet.seq===receipt?.seq,stopped)
       const item=this.sent
@@ -133,6 +149,7 @@ export class DesktopRelay{
       if(receipt.ok===true&&receipt.data&&typeof receipt.data==='object')item.resolve(receipt.data)
       else item.reject(Error(failed))
     }else ensure(!receipt,stopped)
+    this.heartbeat()
     if(!this.queue.length)await new Promise(resolve=>{
       const timer=setTimeout(()=>this.wake?.(),1400)
       this.wake=()=>{clearTimeout(timer);this.wake=null;resolve()}

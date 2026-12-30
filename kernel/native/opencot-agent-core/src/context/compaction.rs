@@ -70,7 +70,8 @@ pub fn drop_orphan_tool_results(messages: Vec<AgentMessage>) -> Vec<AgentMessage
     out
 }
 
-pub fn compact_messages(messages: &[AgentMessage], max_tokens: usize) -> Vec<AgentMessage> {    if max_tokens == 0 {
+pub fn compact_messages(messages: &[AgentMessage], max_tokens: usize) -> Vec<AgentMessage> {
+    if max_tokens == 0 {
         return messages.to_vec();
     }
 
@@ -153,6 +154,104 @@ pub fn compact_messages(messages: &[AgentMessage], max_tokens: usize) -> Vec<Age
         .enumerate()
         .filter_map(|(index, message)| selected[index].then_some(message.clone()))
         .collect()
+}
+
+pub(crate) fn token_cost(messages: &[AgentMessage]) -> usize {
+    messages.iter().map(estimate_message_tokens).sum()
+}
+
+/// A live projection must keep the task verbatim (including attachments), the
+/// instructions, and the last completed tool group. Keep the full messages in
+/// the checkpoint. A tool's potentially huge output is the only part of this
+/// group we may shorten, and a missing receipt must never look like a retry.
+pub(crate) fn fit_live_window(
+    messages: &[AgentMessage],
+    target: usize,
+    ceiling: usize,
+) -> Option<Vec<AgentMessage>> {
+    let user = messages.iter().rposition(|m| matches!(m, AgentMessage::User { .. }));
+    let last_group = if matches!(messages.last(), Some(AgentMessage::Tool { .. })) {
+        messages.iter().rposition(|m| matches!(m, AgentMessage::Assistant { .. }))?
+    } else {
+        messages.len()
+    };
+    let mut selected: Vec<bool> = messages.iter().enumerate().map(|(i, m)| {
+        Some(i) == user || i >= last_group || matches!(m, AgentMessage::System { .. })
+    }).collect();
+    let mut tail = messages[last_group..].to_vec();
+    let anchors = messages[..last_group].iter().zip(&selected)
+        .filter(|(_, keep)| **keep)
+        .map(|(m, _)| estimate_message_tokens(m))
+        .sum::<usize>();
+    if anchors > ceiling {
+        return None;
+    }
+    let mut used = anchors + token_cost(&tail);
+    if used > ceiling {
+        // Shrink the largest results first. Preserve smaller siblings, error
+        // flags and invocation IDs, and cut Unicode only on char boundaries.
+        let mut outputs: Vec<_> = tail.iter().enumerate()
+            .filter(|(_, m)| matches!(m, AgentMessage::Tool { .. }))
+            .map(|(i, m)| (estimate_message_tokens(m), i))
+            .collect();
+        outputs.sort_unstable_by(|a, b| b.cmp(a));
+        for (size, index) in outputs {
+            let AgentMessage::Tool { content, .. } = &mut tail[index] else { unreachable!() };
+            let original = std::mem::take(content);
+            let text = original.to_string();
+            let mut chars = 1024usize;
+            loop {
+                let AgentMessage::Tool { content, .. } = &mut tail[index] else { unreachable!() };
+                *content = serde_json::json!({
+                    "truncated": true,
+                    "preview": text.chars().take(chars).collect::<String>()
+                });
+                let cost = estimate_message_tokens(&tail[index]);
+                if chars == 0 || used - size + cost <= target {
+                    if cost < size {
+                        used = used - size + cost;
+                    } else {
+                        tail[index] = messages[last_group + index].clone();
+                    }
+                    break;
+                }
+                chars /= 2;
+            }
+            if used <= ceiling {
+                break;
+            }
+        }
+        if used > ceiling {
+            return None;
+        }
+    }
+    // Take a contiguous recent suffix, walking only whole call/result groups.
+    let mut end = last_group;
+    while end > 0 {
+        let mut start = end - 1;
+        if selected[start] {
+            end = start;
+            continue;
+        }
+        while start > 0 && matches!(messages[start], AgentMessage::Tool { .. }) {
+            start -= 1;
+        }
+        if start + 1 < end && !matches!(messages[start], AgentMessage::Assistant { .. }) {
+            break;
+        }
+        let cost = token_cost(&messages[start..end]);
+        if used.saturating_add(cost) > target {
+            break;
+        }
+        selected[start..end].fill(true);
+        used += cost;
+        end = start;
+    }
+    let mut out: Vec<_> = messages[..last_group].iter().zip(selected)
+        .filter_map(|(m, keep)| keep.then(|| m.clone()))
+        .collect();
+    out.extend(tail);
+    Some(out)
 }
 
 pub fn compact_with_metadata(

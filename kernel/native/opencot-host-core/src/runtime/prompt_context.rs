@@ -108,6 +108,7 @@ pub(crate) fn compose(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .collect::<Vec<_>>();
+    let before_knowledge = instruction_text.len();
     if !knowledge_refs.is_empty() {
         if !instruction_text.is_empty() {
             instruction_text.push_str("\n\n");
@@ -199,7 +200,7 @@ pub(crate) fn compose(
         });
     }
     let persona_with_intents = identity_block;
-    compose_system_prompt_with_segments(
+    let (prompt, mut segments) = compose_system_prompt_with_segments(
         mode,
         None,
         persona_with_intents.as_deref(),
@@ -207,7 +208,16 @@ pub(crate) fn compose(
         &skill_refs,
         core_memory.as_deref(),
         &recalled_refs,
-    )
+    );
+    // This section was already included in instructions. Split, never count it twice.
+    if !knowledge_refs.is_empty() {
+        if let Some(instructions) = segments.iter_mut().find(|s| s.kind == "instructions") {
+            let bytes = (instruction_text.len().saturating_sub(before_knowledge) as u64).min(instructions.bytes);
+            instructions.bytes -= bytes;
+            segments.push(ContextSegment { kind: "knowledge".into(), bytes });
+        }
+    }
+    (prompt, segments)
 }
 
 /// The models this run may switch between, when the agent has a choice.

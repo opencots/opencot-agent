@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { availableHome, instanceCommand, resolveInstance } from './instances.mjs'
+import {negotiate,checkReceipt} from './project-contracts.mjs'
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { randomUUID } from 'node:crypto'
@@ -7,7 +8,8 @@ import { access, constants } from 'node:fs/promises'
 import { binary, configureTelegram, directory, initialize, load, version } from './profile.mjs'
 import { Core } from './core.mjs'
 import { request, status } from './ipc.mjs'
-import { start, waitForStop } from './service.mjs'
+import { driveLocalReview } from './local-review.mjs'
+import { start, stopAndWait } from './service.mjs'
 import { supervise } from './maintenance.mjs'
 import { operations } from './operations.mjs'
 import { manage, registration } from './windows.mjs'
@@ -21,10 +23,14 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  start [--foreground]      Start the background service',
   '  account login|status|logout [--service]  OpenCoT ID (Windows)',
   '  account bind | account revoke DEVICE',
-  '  models list | models use NAME | models remove NAME',
+  '  models list | models use NAME [--service] | models remove NAME',
+  '  models desktop --confirm    List models for the signed-in desktop DEV account (Windows user only)',
+  '  models add NAME --kind desktop --model ID --confirm [--workspace DIR]',
+  '  models use NAME --confirm   Explicitly switch an existing profile to its pinned desktop account',
   '  models add NAME --kind account|token|byok --model ID [--base-url URL]',
   '       [--key-stdin | --auth env|none] [--workspace DIR]',
-  '  models fallback NAME --confirm | models fallback off',
+  '  models fallback NAME --confirm [--service] | models fallback off [--service]',
+  '    --service supplies service credentials from OPENCOT_AGENT_API_KEY and OPENCOT_AGENT_FALLBACK_API_KEY.',
   '  balance [NAME | --account [--service]] [--before ID]  Models and usage',
   '  web [--port PORT]         Local web console. Keep this terminal open',
   '  web --remote --listen IP --cert CHAIN.pem --key KEY.pem [--hostname DNS] [--port 8443]',
@@ -41,18 +47,39 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  backup enable|disable|status   Automatic daily snapshots, keep seven',
   '  chat [--session NAME] [TEXT]   Interactive, one-shot or stdin',
   '  stop                      Stop this instance gracefully',
-  '  service install|uninstall|status|logs     Windows x64, per profile',
+  '  service install|uninstall|status|preflight|logs     Windows x64, per profile',
   '  service start|stop|restart|enable|disable|refresh',
   '    install starts at boot. disable switches to manual startup.',
   '    On install/refresh supply required model and bot credentials via environment.',
   '  plugin refresh|search|list|install|configure|enable|disable|update|rollback|uninstall|probe|queue|retry|tool|inject|attachment ID [TEXT]',
   '  project list | project show ID | project create --confirm (JSON stdin)',
+  '  board list | board show|discover|history|flows|project-terminals SESSION',
+  '  board evidence SESSION [ROUND]',
+  '  board adopt-plan|discard-plan|reorder-plan|answer|joint-bind|joint-run|joint-repair|joint-measurement|joint-patch|archive SESSION --confirm',
+  '  board project-draft|project-forget-draft|project-watch SESSION --confirm',
+  '  board route-preview|route-probe|route-require|project-revoke|project-rebind SESSION --confirm',
+  '  board team|bind|unbind|plan|add|run|review|accept|return|cancel|close SESSION --confirm',
+  '  board lead-run|lead-accept|lead-cancel SESSION --confirm',
+  '  board batch|ack-job|link-change|project-attach|project-detach|project-link|project-unlink|project-policy|project-tariff|project-prepare|project-execute SESSION --confirm',
+  '  board worktree-prepare|worktree-execute|worktree-review|worktree-discard SESSION --confirm',
+  '    JSON stdin includes revision from board show. Each expert uses one call, batch requires two.',
   '  project source|decide|accept|dismiss|withdraw ID --confirm (JSON stdin)',
   '  project note|link|grant|revoke|schedule|resume ID --confirm (JSON stdin) | project pause|wake|archive ID --confirm',
   '  runtime list | runtime register|unlock ID --confirm (JSON stdin) | runtime disable|enable|remove|evaluate ID --confirm',
   '  runtime pause GOAL --confirm | runtime route GOAL (JSON stdin) | runtime switch GOAL TICKET --confirm',
   '  runtime dialog ID (JSON stdin) | runtime turn ID TICKET --confirm',
   '  runtime review ID (JSON stdin) | runtime run ID TICKET --confirm | runtime scores',
+  '  runtime preview-project ENGINE (stdin JSON: session, expertUid, file, requestId)',
+  '  runtime preview-change ENGINE (stdin JSON: session, expertUid, file, instruction, requestId)',
+  '  runtime run-change REQUEST_ID TICKET --confirm | runtime change-status REQUEST_ID',
+  '  runtime change-policy SESSION --confirm (stdin JSON: optional Docker engine, required, retain)',
+  '  runtime change-points SESSION | runtime suspend-change REQUEST_ID --confirm | runtime restore-change REQUEST_ID --confirm',
+  '  runtime preview-undo REQUEST_ID | runtime undo-change REQUEST_ID TICKET --confirm',
+  '  Approve the exact proposed diff in the owner desktop or phone chat before any file is written.',
+  '  runtime ack-review REQUEST_ID --confirm (acknowledge the delivered result only)',
+  '  For a Codex review using your local login, register auth=codex-login, model=default and keep run-project open until handoff.',
+  '  runtime run-project REQUEST_ID TICKET --confirm | runtime review-status REQUEST_ID',
+  '  runtime stop-review REQUEST_ID --confirm | runtime review-policy on|off --confirm',
   '  mcp list | mcp register ID --confirm (trusted local .mjs entry, sha256, tools via JSON stdin)',
   '  mcp enable|disable|remove ID --confirm | mcp review ID TOOL (JSON arguments via stdin)',
   '  mcp call ID TICKET --confirm',
@@ -76,6 +103,8 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  fleet save|import|enable|disable|rollback|run|schedule|retry|decide|write [ID] --confirm (JSON stdin)',
   '  fleet grant|join --confirm (JSON stdin) | fleet revoke|leave|unschedule|pause|cancel [ID] --confirm',
   '  computer bridge --confirm  Link a logged-in Windows user session to the local Agent',
+  '  computer executor status|start|enable|disable [--confirm]  Manage Windows login worker',
+  '  computer executor-enable|executor-disable --confirm  Change this Agent only',
   '  computer list|windows|show|view|stop [RUN_ID]',
   '  computer launch|virtual|disconnect --confirm   Native controller or private Linux desktop',
   '  computer install|launch-noca|bridge-noca|remove --confirm   Optional NOCA compatibility',
@@ -108,6 +137,8 @@ const help = 'opencot-agent ' + version + '\n' + [
   '  flow approve|authorize|revise ID REVISION --confirm (JSON stdin) | flow pause|resume|cancel ID REVISION --confirm',
   '  dispatch post|share --confirm (JSON stdin)',
   '  library list|show|history|logs [ID] | library search|recall WORDS | library version ID REV',
+  '  library skill-status | library skill-resume SESSION | library skill-source SESSION REF | library skill-sync --confirm',
+  '  library skill-review SESSION | library skill-review-on|skill-review-off|skill-review-now --confirm',
   '  library edit|fragment|rollback|policy [ID] --confirm (JSON stdin) | library sync|backfill|night --confirm',
   '  memory add|search|forget|restore TEXT_OR_ID [--telegram]',
   '  memory list|preview|maintain|history|archives [--telegram]',
@@ -130,7 +161,8 @@ const options = Object.fromEntries([...strings, ...switches,'service','account']
 }]))
 const allowed = {
   instance:['confirm'],
-  account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm'],
+  board:['confirm'],
+  account:['service'],balance:['before','account','service'],models:['kind','model','base-url','workspace','auth','key-stdin','confirm','service'],
   init: ['model', 'base-url', 'workspace', 'auth', 'force', 'key-stdin'],
   start: ['foreground'], status: [], doctor: ['probe'], stop: [], chat: ['session','execute'],
   project:['confirm'],runtime:['confirm'],mcp:['confirm'], 'tool-skill':['confirm'], flow:['confirm'], dispatch:['confirm'], library:['confirm'], fleet:['confirm'], plugin: ['confirm'], plan: [], fact: [], thread: ['session'], work:['session'], computer:['confirm'], studio:['confirm'],
@@ -156,7 +188,7 @@ async function main() {
   if (flags.version) return console.log(version)
   if (flags.help || !cmd || cmd === 'help') return console.log(help)
   if (!Object.hasOwn(allowed, cmd)) throw new Error('Unknown command. See opencot-agent --help.')
-  if (args.length && !['instance','project','runtime','mcp','tool-skill','flow','dispatch','library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
+  if (args.length && !['instance','board','project','runtime','mcp','tool-skill','flow','dispatch','library','fleet','computer','studio','work','plugin','plan','thread','fact','account','models','balance','chat', 'telegram', 'task', 'memory', 'service', 'health', 'update', 'backup', 'web'].includes(cmd)) throw new Error('Unexpected arguments.')
   for (const k of Object.keys(flags)) {
     if (!(k==='instance'&&cmd!=='instance')&&!['home', 'json', ...allowed[cmd]].includes(k)) throw new Error('Unexpected option --' + k)
     if (strings.includes(k) && !flags[k].trim()) throw new Error('Empty option --' + k)
@@ -222,19 +254,49 @@ async function main() {
     const result = await request(home, cmd, { action, text: rest.join(' '), options: values })
     return console.log(JSON.stringify(result, null, flags.json ? 0 : 2))
   }
+  if(cmd==='board'){
+    const [op='list',session,third,rest]=args
+    const extra=op==='evidence'?rest:third
+    const read=['list','show','discover','history','flows','project-terminals','evidence'].includes(op)
+    if(extra!==undefined||(op==='list')!==(session===undefined)||Boolean(flags.confirm)===read||
+      !read&&!['team','bind','unbind','plan','add','run','review','accept','return','cancel','close','batch','ack-job','link-change',
+        'lead-run','lead-accept','lead-cancel',
+        'project-draft','project-forget-draft','project-watch','route-preview','route-probe','route-require',
+        'adopt-plan','discard-plan','reorder-plan','answer','joint-bind','joint-run','joint-repair','joint-measurement','joint-patch','archive',
+        'worktree-prepare','worktree-execute','worktree-review','worktree-discard',
+        'project-attach','project-detach','project-link','project-unlink','project-revoke','project-rebind','project-policy','project-tariff','project-prepare','project-execute'].includes(op))
+      throw Error('请核对看板命令与确认选项。')
+    if(!read&&process.stdin.isTTY)throw Error('请从标准输入提供含 revision 的 JSON。')
+    const data=read?(op==='evidence'?{id:third}:{}):JSON.parse(await input(12000))
+    const call=(action,options)=>request(home,'workbench',{action,options})
+    const {instance,contracts}=await call('catalog',{})
+    const schema=negotiate({...data,op},contracts)
+    const base={instance,workspaceId:'agent',folder:'base'}
+    const {sessions}=await call('list',base)
+    const projects=sessions.filter(s=>s.projectId&&!s.historyOnly&&!s.cotLabel)
+    if(op==='list')return console.log(JSON.stringify(projects.map(({name,title,projectName})=>({session:name,title,projectName})),null,flags.json?0:2))
+    const row=projects.find(s=>s.name===session)
+    if(!row)throw Error('请先用 board list 选择有效的本机项目会话。')
+    const result=checkReceipt({...data,op},await call('board',{...data,...schema,...base,op,session,projectId:row.projectId,confirm:!read}))
+    return console.log(JSON.stringify(result,null,flags.json?0:2))
+  }
   if(cmd==='project'||cmd==='runtime'){
     const [op='list',id,ticket,...extra]=args
     const project=cmd==='project'
     const ops=project?['list','show','create','note','link','grant','revoke','schedule','resume','source','decide','accept','dismiss','withdraw','pause','wake','archive']:
       ['list','register','enable','disable','remove','unlock','review','run','evaluate','scores','pause','route','switch','dialog','turn']
-    const read=['list','show','review','scores','route','dialog'].includes(op)
-    if(extra.length||!ops.includes(op)||Boolean(flags.confirm)===read||Boolean(ticket)!==['run','switch','turn'].includes(op)||
+    if(!project)ops.push('preview-project','run-project','review-status','stop-review','review-policy','ack-review','preview-change','run-change','change-status')
+    if(!project)ops.push('change-policy','change-points','suspend-change','restore-change','preview-undo','undo-change')
+    const read=['list','show','review','scores','route','dialog','preview-project','review-status','preview-change','change-status','change-points','preview-undo'].includes(op)
+    if(extra.length||!ops.includes(op)||Boolean(flags.confirm)===read||Boolean(ticket)!==['run','run-project','run-change','switch','turn','undo-change'].includes(op)||
       Boolean(id)===['list','create','scores'].includes(op))throw Error('请核对命令、编号和确认选项。')
-    const json=['register','unlock','review','route','dialog','create','note','link','grant','revoke','schedule','resume','source','decide','accept','dismiss','withdraw'].includes(op)
+    const json=['preview-project','preview-change','change-policy','register','unlock','review','route','dialog','create','note','link','grant','revoke','schedule','resume','source','decide','accept','dismiss','withdraw'].includes(op)
     if(json&&process.stdin.isTTY)throw Error('请通过标准输入传入 JSON。')
     const data=json?JSON.parse(await input(32000)):{}
     const options={...data,op,ticket,confirm:!!flags.confirm}
-    const result=await request(home,project?'dispatch':'runtime',{action:project?'project':op,id,options})
+    if(op==='run-project'||op==='run-change')options.interactive=true
+    let result=await request(home,project?'dispatch':'runtime',{action:project?'project':op,id,options})
+    if(options.interactive&&result.lease)result=await driveLocalReview(home,id,result.lease,request,undefined,op==='run-change'?'change-status':'review-status')
     return console.log(JSON.stringify(result,null,flags.json?0:2))
   }
   if(cmd==='tool-skill'){
@@ -276,7 +338,7 @@ async function main() {
     const [action='list',id,rev]=args
     const inputRequired=['edit','fragment','rollback','policy'].includes(action)
     const options=inputRequired?JSON.parse(await input(64000)):['search','recall'].includes(action)?{query:args.slice(1).join(' ')}:
-      action==='version'?{version:Number(rev)}:{}
+      action==='version'?{version:Number(rev)}:action==='skill-source'?{ref:rev}:{}
     options.confirm=flags.confirm===true
     return console.log(JSON.stringify(await request(home,cmd,{action,id,options}),null,flags.json?0:2))
   }
@@ -302,6 +364,12 @@ async function main() {
   }
   if(cmd==='computer'){
     const [action='list',id,...extra]=args
+    if(action==='executor'){
+      if(extra.length||!['status','start','enable','disable'].includes(id)||(id!=='status'&&flags.confirm!==true))
+        throw Error('请使用 status 或通过 --confirm 确认执行器操作。')
+      const {manageExecutor}=await import('./user-executor.mjs')
+      return console.log(JSON.stringify(await manageExecutor(home,id),null,flags.json?0:2))
+    }
     if(['bridge','bridge-noca'].includes(action)){
       if(id||flags.confirm!==true)throw Error('本机桌面桥接需要 --confirm。')
       return (await import('./computer-bridge.mjs')).bridge(home,action==='bridge-noca')
@@ -437,8 +505,7 @@ async function main() {
     if ((await registration(home)).installed) return print(await manage(home, 'stop'))
     const current = await status(home)
     if (current.state === 'stopped') return print(current)
-    await request(home, 'stop')
-    return print(await waitForStop(home))
+    return print(await stopAndWait(home))
   }
   if (cmd === 'init') {
     if ((flags.auth && flags['key-stdin']) || (flags.auth && !['env', 'none'].includes(flags.auth))) {

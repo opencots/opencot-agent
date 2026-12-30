@@ -13,7 +13,9 @@ const digest = data => createHash('sha256').update(data).digest('hex')
 const missedModes = ['once', 'skip']
 const notifyModes = ['off', 'always', 'changes']
 const live = "('queued','running','cancelling')"
-const statusText = { completed: '完成', failed: '失败', interrupted: '中断', cancelled: '已取消' }
+const statusText = { completed: '完成', failed: '失败', interrupted: '中断', cancelled: '已取消', needs_review: '待核对' }
+const receiptGrace = 60_000
+const reviewMessage = '任务回执待核对。不会自动重试，请先确认原来的执行结果。'
 
 async function fingerprint(root, name) {
   let path
@@ -117,7 +119,7 @@ export class Tasks {
     const row = this.latest(task.id)
     const info = this.runInfo(task, row)
     const next = task.next
-    const state = task.state === 'finished' && ['queued', 'running'].includes(info?.state) ? info.state : task.state
+    const state = task.state === 'finished' && ['queued', 'running', 'needs_review'].includes(info?.state) ? info.state : task.state
     return { id: task.id, name: task.name, state: this.valid(task) ? state : 'blocked',
       schedule: task.cron || task.interval || 'once', zone: task.zone, next,
       nextLocal: next == null ? null : clock(task.zone).display(next), missed: task.missed,
@@ -216,8 +218,10 @@ export class Tasks {
       if (this.get(id)?.revision !== task.revision) throw new Error('Task changed. Refresh before resuming.')
       this.db.prepare("UPDATE tasks SET state='active',due=? WHERE id=? AND state='paused'").run(due, id)
     } else if (action === 'run') {
-      if (this.busy(id)) throw new Error('A task occurrence is already running.')
-      this.insert(id, 'manual:' + (remoteKey || key()), now, 'manual')
+      this.transaction(() => {
+        if (this.busy(id)) throw new Error('A task occurrence is already running.')
+        this.insert(id, 'manual:' + (remoteKey || key()), now, 'manual')
+      })
     } else throw new Error('Invalid task action or state.')
     return this.view(this.get(id))
   }
@@ -257,8 +261,8 @@ export class Tasks {
       : silent ? 'unchanged' : 'pending'
     this.transaction(() => {
       const changed = this.db.prepare(`UPDATE occurrences SET state=?, result=?, finished=?, notice=?
-        WHERE seq=? AND state IN ('queued','running','cancelling')`)
-        .run(state, result, now, notice, row.seq)
+        WHERE seq=? AND dispatch=? AND state=? AND finished IS NULL`)
+        .run(state, result, now, notice, row.seq, row.dispatch, row.state)
       if (!changed.changes) return
       if (!unchanged) this.db.prepare('UPDATE tasks SET last_hash=? WHERE id=?').run(hash, task.id)
       if (notice === 'pending') {
@@ -273,10 +277,6 @@ export class Tasks {
     const sessionId = 'task-' + row.dispatch
     const runId = 'scheduled-' + row.dispatch
     const finish = (state, result, unchanged) => this.finish(task, row, state, result, now, unchanged)
-    if (row.state === 'cancelling') {
-      await core.call('run.cancel', { runId })
-      return finish('cancelled', 'Cancelled by owner.')
-    }
     if (!this.valid(task)) return finish('cancelled', 'Profile or owner changed.')
     if (row.state === 'queued') {
       if (task.state === 'paused' && row.trigger !== 'manual') return
@@ -295,17 +295,28 @@ export class Tasks {
       await prepareSession(core, sessionId)
       const injectedContext = await recall(core, task.prompt, task.remote)
       const route = await selectModel(core)
-      if (!this.db.prepare("SELECT 1 FROM occurrences WHERE seq=? AND state='queued'").get(row.seq)) return
+      // This commit is the dispatch boundary. A competing executor must never
+      // submit or cancel the winner's run. Only read receipts after this point.
+      if (this.current() !== core) return
+      const changed = this.db.prepare(`UPDATE occurrences SET state='running', started=?
+        WHERE seq=? AND dispatch=? AND state='queued'
+        AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND state<>'cancelled' AND (state<>'paused' OR ?='manual'))`)
+        .run(now, row.seq, row.dispatch, row.task, row.trigger)
+      if (!changed.changes) return
+      row = { ...row, state: 'running', started: now }
       const start = await core.call('schedule.start', { key: row.dispatch,
-        prompt: task.prompt, ...route, injectedContext })
-      if (start.id !== runId || start.sessionId !== sessionId) throw new Error('Scheduled turn mismatch.')
-      const changed = this.db.prepare("UPDATE occurrences SET state='running', started=? WHERE seq=? AND state='queued'")
-        .run(start.createdAt || now, row.seq)
-      if (!changed.changes) await core.call('run.cancel', { runId })
-      return
+        prompt: task.prompt, ...route, injectedContext }).catch(() => null)
+      if (this.current() !== core || (start?.id === runId && start.sessionId === sessionId)) return
+      // The start response can be lost even though the run already completed.
     }
     const status = await core.call('run.status', { runId })
-    if (status.sessionId !== sessionId) throw new Error('Task session mismatch.')
+    if (status?.id !== runId || status.sessionId !== sessionId) return finish('needs_review', reviewMessage)
+    if (row.state === 'cancelling') {
+      if (!['completed', 'failed', 'cancelled', 'interrupted'].includes(status.status)) {
+        await core.call('run.cancel', { runId })
+      }
+      return finish('cancelled', 'Cancelled by owner.')
+    }
     if (status.status === 'completed') {
       const result = await answer(core, sessionId, runId).catch(e => {
         if (e.code === 'NO_TEXT') return '模型已结束本轮任务，没有返回文本。'
@@ -314,10 +325,46 @@ export class Tasks {
       if (this.get(task.id).state === 'cancelled') return finish('cancelled', 'Cancelled by owner.')
       return finish('completed', result)
     }
-    if (['failed','cancelled','interrupted'].includes(status.status)) return finish(status.status, status.status)
+    if (status.status === 'interrupted') return finish('needs_review', reviewMessage)
+    if (['failed','cancelled'].includes(status.status)) return finish(status.status, status.status)
+    if (!['accepted', 'running', 'waiting_tool', 'waiting_approval', 'waiting_question'].includes(status.status))
+      return finish('needs_review', reviewMessage)
+    if (status.status === 'accepted' && now - row.started >= receiptGrace) return finish('needs_review', reviewMessage)
     if (['waiting_approval','waiting_question'].includes(status.status) || now - row.started > 300000) {
       await core.call('run.cancel', { runId })
       return finish('failed', 'Task timed out or required manual input.')
+    }
+  }
+
+  // Like dispatch.reconcile, search only for a late reply under the original
+  // identity. Do not resubmit, cancel, or enqueue a second notification.
+  async reconcileReceipts(core, now) {
+    if (now < this.receiptsAfter) return
+    this.receiptsAfter = now + receiptGrace
+    const rows = this.db.prepare(`SELECT seq,task,dispatch FROM occurrences
+      WHERE state='needs_review' AND finished>=? AND seq>? ORDER BY seq LIMIT 5`)
+      .all(now - 86_400_000, this.receiptCursor ?? 0)
+    this.receiptCursor = rows.length === 5 ? rows.at(-1).seq : 0
+    for (const row of rows) {
+      if (this.current() !== core) return
+      const task = this.get(row.task)
+      if (!this.valid(task) || task.state === 'cancelled') continue
+      const sessionId = 'task-' + row.dispatch, runId = 'scheduled-' + row.dispatch
+      try {
+        const status = await core.call('run.status', { runId }, 2000)
+        if (status?.id !== runId || status.sessionId !== sessionId || status.status !== 'completed') continue
+        const result = await answer(core, sessionId, runId)
+        if (this.current() !== core) return
+        this.transaction(() => {
+          const current = this.get(row.task)
+          if (!this.valid(current) || current.state === 'cancelled') return
+          const changed = this.db.prepare(`UPDATE occurrences SET state='completed',result=?,finished=?
+            WHERE seq=? AND dispatch=? AND state='needs_review'`).run(result, now, row.seq, row.dispatch)
+          if (changed.changes && this.dispatch) this.dispatch.mark(this.dispatch.note({
+            source: 'schedule', key: row.dispatch, lane: row.task, cancellable: false,
+          }), 'completed', '已从原运行记录找回结果。')
+        })
+      } catch { /* Keep the review marker until the exact receipt is available. */ }
     }
   }
 
@@ -352,6 +399,7 @@ export class Tasks {
     if(dispatch.startsWith('flow-'))return this.workflows?.policy(dispatch,now)??'cancel'
     if(dispatch.startsWith('project-'))return this.dispatch?.projects?.policy(dispatch,now)??'cancel'
     if(dispatch.startsWith('goal-'))return this.goalNotices?.policy(dispatch,now)??'hold'
+    if(dispatch.startsWith('phone-'))return this.phoneReminders?.policy(dispatch,now)??'cancel'
     const ref = this.db.prepare('SELECT task FROM occurrences WHERE dispatch=?').get(dispatch)
     const task = ref && this.get(ref.task)
     if (!task || !this.valid(task) || !task.binding || task.state === 'cancelled') return 'cancel'
@@ -365,6 +413,8 @@ export class Tasks {
     this.workflows?.tick(now)
     await this.dispatch?.reconcile(core)
     if(this.current()!==core)return
+    await this.reconcileReceipts(core, now)
+    if(this.current()!==core)return
     this.tickDispatch?.()
     await this.memory.tick(core, now)
     if(this.library?.next<=now)this.library.safeSync(now)
@@ -372,6 +422,7 @@ export class Tasks {
     this.dispatch?.projects?.tick(now)
     await this.continuity.tick(core,now)
     this.tickStudio?.()
+    this.tickReview?.(now)
     await this.claim(core, now)
     const rows = this.db.prepare('SELECT * FROM occurrences WHERE state IN ' + live +
       " ORDER BY CASE state WHEN 'cancelling' THEN 0 WHEN 'running' THEN 1 ELSE 2 END,seq").all()
@@ -393,12 +444,17 @@ export class Tasks {
       }
       catch (e) {
         if (this.current() !== core) return
-        // A lost start reply is retried with the same key. Never automatically
-        // replay an operation after a definitive failure.
-        if (e.message.endsWith('timed out.') && row.state === 'queued') continue
-        if (row.state === 'running') await core.call('run.cancel', { runId: 'scheduled-' + row.dispatch }).catch(() => {})
-        this.finish(this.get(row.task), row, 'failed', 'Task execution failed. Check the provider and workspace.', now)
-        if(this.dispatch)this.dispatch.mark(this.dispatch.note(desc),'failed','请核对模型及工作区。')
+        const fresh = this.db.prepare('SELECT * FROM occurrences WHERE seq=? AND dispatch=?').get(row.seq, row.dispatch)
+        if (!fresh || fresh.finished != null || fresh.state !== row.state) continue
+        // Only preflight is retryable. A missing status/replay reply does not
+        // prove failure and is never grounds to cancel another executor's run.
+        if (fresh.state === 'queued' && e.message?.endsWith('timed out.')) continue
+        const submitted = fresh.state !== 'queued'
+        if (submitted && now - fresh.started < receiptGrace) continue
+        const state = submitted ? 'needs_review' : 'failed'
+        this.finish(this.get(row.task), fresh, state, submitted ? reviewMessage
+          : 'Task execution failed. Check the provider and workspace.', now)
+        if(this.dispatch)this.dispatch.mark(this.dispatch.note(desc),state,submitted ? reviewMessage : '请核对模型及工作区。')
       }
     }
     this.notify(now)

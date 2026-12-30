@@ -15,7 +15,10 @@ tract-onnx = "0.21"
 # compiles the onig-backed module and then fails to link it, so the onig C
 # dependency (built by cc, which this workspace already needs for rusqlite) is
 # the honest option.
-tokenizers = "0.20"
+# Inference does not train suffix arrays. esaxx_fast enables the optional
+# esaxx-rs C++ trainer whose MSVC build forces /MT while our host and other
+# libraries use /MD. Keep the Rust trainer and the default regex backend.
+tokenizers = { version = "0.20", default-features = false, features = ["progressbar", "onig"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

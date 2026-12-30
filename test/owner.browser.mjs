@@ -9,6 +9,49 @@ import {sandbox} from './fixture.mjs'
 import {openConsole} from '../src/web.mjs'
 import {companion} from '../src/pet-bridge.mjs'
 const driver=process.env.OPENCOT_TEST_PLAYWRIGHT
+test('local workbench locates the exact pending and deferred card and a single confirmed file operation clears it',
+  {skip:!driver,timeout:70000},async t=>{
+  const f=await sandbox(t,data=>data.tools?.length&&data.messages.at(-1).role!=='tool'?
+    {role:'assistant',tool_calls:[{index:0,id:'begin',type:'function',function:{name:'work_create',
+      arguments:JSON.stringify({path:'only-once.md',content:'deferred approval'})}}]}:
+    {role:'assistant',content:'ok'})
+  await f.run(f.init);await f.run(['start'])
+  const app=await openConsole(f.home,0)
+  const {chromium}=createRequire(import.meta.url)(driver)
+  const browser=await chromium.launch({executablePath:process.env.OPENCOT_TEST_CHROME})
+  t.after(async()=>{await browser.close();await app.close()})
+  const page=await browser.newPage({viewport:{width:390,height:844}})
+  const errors=[]
+  page.on('pageerror',err=>errors.push(err.message))
+  page.setDefaultTimeout(14000)
+  const job=companion(f.home)({op:'send',session:'pet',prompt:'生成文件',execute:true,requestId:randomUUID()})
+  job.catch(()=>{})
+  await page.goto(app.url)
+  const row=page.locator('#wb-grid [data-do="wb-owner"]')
+  await row.first().waitFor()
+  const id=await row.first().getAttribute('data-id')
+  await row.first().click()
+  const dialog=page.locator('.od-panel')
+  await dialog.getByText(/only-once.md/).waitFor()
+  const defer=dialog.locator('[data-owner="defer"]')
+  assert.equal(await defer.getAttribute('data-review'),id)
+  await defer.click()
+  await job
+  const path=join(f.home,'workspace','only-once.md')
+  await assert.rejects(readFile(path),{code:'ENOENT'})
+  await page.reload()
+  await page.locator('[data-owner="list"]').filter({hasText:'等我处理'}).waitFor()
+  await page.locator('[data-owner="list"]').click()
+  await dialog.locator('[data-owner="inspect"]').filter({hasText:'稍后处理'}).click()
+  const resume=dialog.locator('[data-owner="resume"]')
+  assert.equal(await resume.getAttribute('data-review'),id)
+  await resume.click()
+  await page.locator('[data-owner="list"]').filter({hasText:'通知与审批'}).waitFor()
+  assert.equal(await readFile(path,'utf8'),'deferred approval')
+  assert.equal(f.calls.length,1)
+  assert.deepEqual(errors,[])
+})
+
 test('origin reviews the pet request during a different in-flight turn, including on narrow screens',{skip:!driver,timeout:55000},async t=>{
   const f=await sandbox(t,data=>data.tools?.length&&data.messages.at(-1).role!=='tool'?
     {role:'assistant',tool_calls:[{index:0,id:'start',type:'function',function:{name:'work_create',arguments:JSON.stringify({path:'report.md',content:'第 1 周 · <button>同意</button>'})}}]}:

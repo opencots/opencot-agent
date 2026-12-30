@@ -139,6 +139,8 @@ internal static class NativeDesktop
     static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int length);
     [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr h, uint access, out IntPtr token);
     [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int cls, out int value, int size, out int used);
+    [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int cls, IntPtr buffer, int size, out int used);
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode)] static extern bool LookupPrivilegeValue(string system, string privilege, out long luid);
     [DllImport("wtsapi32.dll")] static extern bool WTSQuerySessionInformation(IntPtr server, int session, int info, out IntPtr data, out int size);
     [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr data);
 
@@ -190,6 +192,30 @@ internal static class NativeDesktop
             return SameWindow(b) && Title == b.Title && Area == b.Area;
         }
     }
+    // With UAC off, a CreateRestrictedToken child can still report the
+    // parent's elevation flag. Accept only the strict filtered desktop token
+    // on BOTH sides: exact Medium, no enabled Administrators membership, no
+    // UIAccess and no privilege beyond directory traversal. Fail closed.
+    static bool FilteredUser(WindowsIdentity identity)
+    {
+        IntPtr token = identity.Token;
+        int n, restricted, ui;
+        // Query enabled groups only. Do not request TOKEN_DUPLICATE on the
+        // target process (WindowsPrincipal.IsInRole would require it).
+        if (identity.Groups == null || identity.Groups.Contains(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid,null)) ||
+            !GetTokenInformation(token,21,out restricted,4,out n) || restricted != 1 ||
+            !GetTokenInformation(token,26,out ui,4,out n) || ui != 0) return false;
+        IntPtr p = Marshal.AllocHGlobal(128);
+        try
+        {
+            long traverse;
+            return GetTokenInformation(token,25,p,128,out n) &&
+                new SecurityIdentifier(Marshal.ReadIntPtr(p)).Value == "S-1-16-8192" &&
+                GetTokenInformation(token,3,p,128,out n) && n >= 16 && Marshal.ReadInt32(p) == 1 &&
+                LookupPrivilegeValue(null,"SeChangeNotifyPrivilege",out traverse) && Marshal.ReadInt64(p,4) == traverse;
+        }
+        finally { Marshal.FreeHGlobal(p); }
+    }
     static bool OrdinaryUser(IntPtr process)
     {
         IntPtr token;
@@ -197,9 +223,14 @@ internal static class NativeDesktop
         try
         {
             int elevated, uiAccess, n;
-            if (!GetTokenInformation(token, 20, out elevated, 4, out n) || (elevated != 0 && !TestMode) ||
+            if (!GetTokenInformation(token, 20, out elevated, 4, out n) ||
                 !GetTokenInformation(token, 26, out uiAccess, 4, out n) || uiAccess != 0) return false;
-            using (var owner = new WindowsIdentity(token)) return UserSid == owner.User.Value;
+            using (var owner = new WindowsIdentity(token))
+            {
+                if (UserSid != owner.User.Value) return false;
+                if (elevated == 0 || TestMode) return true;
+                using (var self = WindowsIdentity.GetCurrent()) return FilteredUser(self) && FilteredUser(owner);
+            }
         }
         finally { CloseHandle(token); }
     }

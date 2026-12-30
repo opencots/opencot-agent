@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: MIT
 import {fileType,modality,verifyMedia} from './attachments.mjs'
-// Local-only ephemeral view of the active response. Never forward raw events,
+import {randomUUID} from 'node:crypto'
+import {setTimeout as wait} from 'node:timers/promises'
+// Ephemeral view of the active response. Never forward raw events,
 // provider reasoning, tool arguments, file paths or arbitrary event labels.
 const validId=s=>typeof s==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(s)
 const names={'tool.requested':'请求使用工具','tool.started':'正在执行工具','tool.completed':'工具已结束',
   'approval.requested':'等待主人确认','context.compacted':'上下文已整理','run.interrupted':'已中断'}
 const check=(ok,msg='请重新选择支持的文本或图片。')=>{if(!ok)throw Error(msg)}
+export function chatRequestKey(id,device){
+  check(validId(id),'无效的请求编号。')
+  const key=id.toLowerCase()
+  if(device===undefined)return key
+  check(typeof device==='string'&&/^[a-f0-9]{16}$/.test(device),'无效的设备编号。')
+  return `remote:${device}:${key}`
+}
 export function readUpload(upload) {
   if(Array.isArray(upload)){
     check(upload.length>0&&upload.length<=6&&upload.every(f=>!Array.isArray(f)))
@@ -47,11 +56,15 @@ export function readUpload(upload) {
 
 export class LiveChat {
   constructor(){this.entries=new Map()}
-  begin(session,id) {
-    check(validId(id)&&!this.entries.has(id),'无效或重复的请求编号。')
+  begin(session,id,device) {
+    const key=chatRequestKey(id,device)
+    check(!this.entries.has(key),'重复的请求编号。')
     const view={status:'queued',events:[],text:''}
     const controller=new AbortController()
-    let core,runId,sessionId,afterSeq=0,poll
+    let core,runId,sessionId,afterSeq=0,poll,generation=0
+    // A projection revision is independent of the private kernel cursor. A
+    // tool round, hand-off or corrected prefix replaces the projected text.
+    let feed={epoch:randomUUID(),seq:0,text:'',status:'queued'}
     const step=label=>{
       view.events.push({at:Date.now(),label})
       if(view.events.length>30)view.events.shift()
@@ -59,9 +72,11 @@ export class LiveChat {
     step('已收到提问')
     const advance=async()=>{
       if(!runId||!core||controller.signal.aborted)return
+      const current=generation
       const page=await core.call('event.replay',{sessionId,runId,afterSeq,limit:200},3500)
+      if(current!==generation||controller.signal.aborted)return
       for(const event of page.events){
-        if(event.runId!==runId||event.sessionId!==sessionId||!(event.sessionSeq>afterSeq))continue
+        if(event.runId!==runId||event.sessionId!==sessionId||!Number.isSafeInteger(event.sessionSeq)||event.sessionSeq<=afterSeq)continue
         afterSeq=event.sessionSeq
         if(Object.hasOwn(names,event.type))step(names[event.type])
         const p=event.payload
@@ -75,27 +90,82 @@ export class LiveChat {
           view.text=''
         }
       }
-      if(Number.isSafeInteger(page.next_cursor))afterSeq=Math.max(afterSeq,page.next_cursor)
+      // Never skip over filtered, malformed or late events on a replay page.
+      // Only the verified, strictly increasing per-run sequence advances it.
     }
-    const live={session,signal:controller.signal,
+    let prefix='',delegation=''
+    const live={session,shared:device!==undefined,signal:controller.signal,
+      expert:name=>{prefix='【'+name+'】';step('已委派 '+name)},
+      delegation:(name,phase)=>{
+        delegation='【'+name+'】'+phase
+        step(delegation)
+      },
       started:(instance,run,target)=>{
+        if(core!==instance||runId!==run||sessionId!==target){
+          generation++
+          afterSeq=0
+          view.text=''
+          feed={epoch:randomUUID(),seq:0,text:'',status:'running'}
+          poll=null
+        }
         core=instance;runId=run;sessionId=target
         view.status='running';step('模型已接收请求')
       },
       cancel:()=>{controller.abort(Error('已请求停止生成。'));return {status:'cancelling'}},
       snapshot:async()=>{
-        poll??=advance().finally(()=>{poll=null})
+        const current=generation
+        poll??=advance().finally(()=>{if(current===generation)poll=null})
         await poll
-        return controller.signal.aborted?{...view,status:'cancelling'}:view
+        const progress=delegation?{...view,text:delegation+(view.text?'\n'+view.text:'')}:
+          prefix?{...view,text:prefix+(view.text?'\n'+view.text:'正在处理…')}:view
+        return {...progress,events:[...progress.events],...(controller.signal.aborted?{status:'cancelling'}:{})}
       },
-      close:()=>{this.entries.delete(id)}
+      state:()=>({status:view.status,stopping:controller.signal.aborted,expert:!!(prefix||delegation)}),
+      frame:async cursor=>{
+        const before=feed
+        const {text,status}=await live.snapshot()
+        if(this.entries.get(key)!==live)return {ended:true}
+        // Another consumer may already have observed a newer generation.
+        if(before===feed&&(text!==feed.text||status!==feed.status)){
+          feed={epoch:feed.epoch,seq:feed.seq+1,text,status}
+        }
+        const append=before.epoch===cursor?.epoch&&before.seq===cursor.seq&&
+          before.text.length===cursor.offset&&before.epoch===feed.epoch&&feed.text.startsWith(before.text)
+        return {epoch:feed.epoch,seq:feed.seq,status:feed.status,reset:!append,
+          offset:append?cursor.offset:0,text:append?feed.text.slice(cursor.offset):feed.text}
+      },
+      close:()=>{generation++;if(this.entries.get(key)===live)this.entries.delete(key)}
     }
-    this.entries.set(id,live)
+    this.entries.set(key,live)
     return live
   }
-  async command(session,id,action){
-    check(validId(id)&&['progress','cancel'].includes(action),'无效请求。')
-    const item=this.entries.get(id)
+  // A paired peer may follow the public answer, never the sender's receipt
+  // key, cancellation capability, tool data or local-only activity.
+  state(session){
+    return [...this.entries.values()].find(item=>item.session===session&&item.shared)?.state()
+  }
+  async shared(session){
+    const live=[...this.entries.values()].find(item=>item.session===session&&item.shared)
+    if(!live)return null
+    const {status,text}=await live.snapshot()
+    if(![...this.entries.values()].includes(live))return null
+    return {status,text}
+  }
+  // Bounded long poll. Only the shared public projection crosses the
+  // workbench boundary. A missed frame or a reconnect gets a full reset.
+  async desktop(session,cursor){
+    const live=[...this.entries.values()].find(item=>item.session===session&&item.shared)
+    if(!live)return {ended:true}
+    const until=Date.now()+950
+    for(;;){
+      const frame=await live.frame(cursor)
+      if(frame.ended||frame.reset||frame.seq!==cursor?.seq||Date.now()>=until)return frame
+      await wait(65)
+    }
+  }
+  async command(session,id,action,device){
+    check(action==='progress'||(action==='cancel'&&device===undefined),'无效请求。')
+    const item=this.entries.get(chatRequestKey(id,device))
     if(!item||item.session!==session)return {status:'idle',text:'',events:[]}
     return action==='cancel'?item.cancel():item.snapshot()
   }
